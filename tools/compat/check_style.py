@@ -26,11 +26,27 @@ SIMPLIFY = 'StringOperationCanBeSimplified'
 # additionally checks source positions, messages, duplicate rows and ordering.
 DISCARDED = 'IgnoreResultOfCall'
 WRITES = 'WriteOnlyObject'
+REDUNDANT = 'RedundantOperationOnEmptyContainer'
+BALANCE = 'MismatchedCollectionQueryUpdate'
+LOGPOINT = 'JavaPrintToLogpoint'
 EXPECTED = {
     'results': {DISCARDED: 61, WRITES: 6, 'RedundantCast': 2},
     'discarded-chains': {DISCARDED: 13, WRITES: 2},
     'return-contracts': {DISCARDED: 49},
-    'write-only': {WRITES: 33, DISCARDED: 5},
+    'write-only': {WRITES: 33, DISCARDED: 5, REDUNDANT: 9, BALANCE: 1, LOGPOINT: 4},
+    'empty-containers': {REDUNDANT: 39, BALANCE: 14, WRITES: 35, DISCARDED: 20,
+                         'DataFlowIssue': 2, 'ConstantValue': 3, LOGPOINT: 2},
+    'container-flow': {REDUNDANT: 32, BALANCE: 46, DISCARDED: 16,
+                       'DataFlowIssue': 6, 'ConstantValue': 3, LOGPOINT: 10},
+    'collection-usage': {REDUNDANT: 19, BALANCE: 39, DISCARDED: 13,
+                         'DataFlowIssue': 3, 'ConstantValue': 5, LOGPOINT: 17},
+    'logpoints': {LOGPOINT: 11, 'ImplicitArrayToString': 2, 'unused': 1},
+    'logpoint-contexts': {LOGPOINT: 33, 'ConfusingMainMethod': 8, 'UnnecessaryReturn': 6,
+                          'ImplicitArrayToString': 1, 'unused': 24},
+    'entry-signatures': {'ConfusingMainMethod': 17, 'UnnecessaryReturn': 19,
+                         'ReturnFromFinallyBlock': 1, 'ImplicitArrayToString': 15, 'unused': 59},
+    'member-checks': {'UnnecessaryReturn': 3, 'unused': 90},
+    'construction': {'ImplicitArrayToString': 1, 'unused': 58},
     'assertion-results': {DISCARDED: 34},
     'casts': {'RedundantCast': 32},
     'cast-contexts': {'RedundantCast': 30, 'AccessStaticViaInstance': 6},

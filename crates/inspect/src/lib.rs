@@ -2,12 +2,13 @@
 //! only by the trusted build path, never by the live editor checks.
 mod api_usage;
 mod calls;
+mod console;
+mod containers;
 mod declarations;
 mod exceptions;
 mod flow;
 mod imports;
 mod language;
-mod logpoints;
 mod nullability;
 mod profile;
 mod sdk;
@@ -59,7 +60,7 @@ pub struct Problem {
     pub line: usize,
     pub column: usize,
     #[serde(skip)]
-    end_line: usize,
+    through: Position,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -251,8 +252,9 @@ impl<'a> Analyzer<'a> {
         report.problems.sort_by_key(|p| {
             (
                 p.severity != Severity::Error,
-                p.end_line,
+                p.through.line,
                 std::cmp::Reverse(p.line),
+                p.through.column,
                 p.column,
                 p.severity,
             )
@@ -283,6 +285,19 @@ impl Collector<'_> {
         );
     }
     fn add(&mut self, at: Position, default: Severity, id: Option<&str>, description: String) {
+        self.add_through(at, at, default, id, description);
+    }
+
+    /// Whole-declaration diagnostics sort by the extent of the evidence
+    /// while their public location stays on the declared identifier.
+    fn add_through(
+        &mut self,
+        at: Position,
+        through: Position,
+        default: Severity,
+        id: Option<&str>,
+        description: String,
+    ) {
         if self.problems.len() >= 1000 {
             return;
         }
@@ -324,7 +339,7 @@ impl Collector<'_> {
             line_text,
             line: at.line,
             column: at.column,
-            end_line: at.line,
+            through,
         });
     }
 }

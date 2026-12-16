@@ -3051,6 +3051,7 @@ dependencies = [
  "rivo-classpath",
  "rivo-core",
  "rivo-java",
+ "rivo-java-se",
  "rivo-syntax",
  "rivo-toolchain",
  "roxmltree",

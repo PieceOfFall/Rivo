@@ -7,6 +7,7 @@ pub(super) fn matches(part: &str, id: &str) -> bool {
         "IgnoreResultOfCall" => "ResultOfMethodCallIgnored",
         "EmptyStatementBody" => "StatementWithEmptyBody",
         "Deprecation" => "deprecation",
+        "UnnecessaryReturn" => "UnnecessaryReturnStatement",
         other => other,
     };
     part == suppression_id

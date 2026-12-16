@@ -20,7 +20,13 @@ pub struct Class {
     pub parameters: Vec<Parameter>,
     pub parents: Vec<Type>,
     pub declarations: Vec<Method>,
-    fields: Vec<(Box<str>, bool)>,
+    fields: Vec<Field>,
+}
+
+struct Field {
+    name: Box<str>,
+    is_static: bool,
+    signature: Box<str>,
 }
 
 pub struct Method {
@@ -51,8 +57,15 @@ impl Class {
     pub fn field_is_static(&self, name: &str) -> Option<bool> {
         self.fields
             .iter()
-            .find(|(field, _)| field.as_ref() == name)
-            .map(|(_, flag)| *flag)
+            .find(|field| field.name.as_ref() == name)
+            .map(|field| field.is_static)
+    }
+
+    /// Parse only the selected field. The enclosing class and unrelated
+    /// fields can be used without expanding any field signatures.
+    pub fn field_type(&self, name: &str) -> Option<Type> {
+        let field = self.fields.iter().find(|f| f.name.as_ref() == name)?;
+        super::parse::field_type(&field.signature)
     }
 
     pub fn methods<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Method> {
@@ -72,8 +85,13 @@ impl Class {
             }
             let (kind, rest) = line.split_once(' ')?;
             if kind == "F" {
-                let (flags, name) = rest.split_once(' ')?;
-                fields.push((name.into(), u32::from_str_radix(flags, 16).ok()? & 8 != 0));
+                let (flags, rest) = rest.split_once(' ')?;
+                let (name, signature) = rest.split_once(' ')?;
+                fields.push(Field {
+                    name: name.into(),
+                    is_static: u32::from_str_radix(flags, 16).ok()? & 8 != 0,
+                    signature: signature.into(),
+                });
             } else if kind == "M" {
                 let (flags, rest) = rest.split_once(' ')?;
                 let (name, text) = rest.split_once(' ')?;
@@ -286,6 +304,7 @@ mod tests {
         let mut methods = 0;
         let mut fields = 0;
         let mut static_fields = 0;
+        let mut unique_fields = HashSet::new();
         for key in 0..64 {
             let file = Shard::read(&mut data.archive, key).unwrap();
             for (name, range) in file.offsets {
@@ -328,7 +347,8 @@ mod tests {
                         }
                         methods += 1;
                     } else if kind == "F" {
-                        let (bits, field) = text.split_once(' ').unwrap();
+                        let (bits, rest) = text.split_once(' ').unwrap();
+                        let (field, signature) = rest.split_once(' ').unwrap();
                         assert!(matches!(bits, "0" | "8"), "{name} {text}");
                         assert!(!field.is_empty() && !field.contains(' '), "{name} {text}");
                         let mask = u32::from_str_radix(mask, 16).unwrap();
@@ -342,7 +362,10 @@ mod tests {
                             Some(bits == "8"),
                             "{name} {field}"
                         );
+                        let actual = class.field_type(field).unwrap();
+                        assert_eq!(Some(actual), super::super::parse::field_type(signature));
                         if class.public {
+                            unique_fields.insert((name.clone(), field.to_owned(), bits == "8"));
                             fields += 1;
                             static_fields += usize::from(bits == "8");
                         } else {
@@ -360,7 +383,9 @@ mod tests {
         assert_eq!(classes, 4486);
         assert!(methods > 30_000);
         assert_eq!((ancestors, inherited_fields), (11, 40));
-        assert_eq!((fields, static_fields), (6613, 6400));
+        assert_eq!((fields, static_fields), (6615, 6402));
+        assert_eq!(unique_fields.len(), 6613);
+        assert_eq!(unique_fields.iter().filter(|f| f.2).count(), 6400);
         println!("{classes} classes with {methods} public method records");
     }
 }

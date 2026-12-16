@@ -1,6 +1,7 @@
 //! Shared Java SE member selection. Checking a call may use a throws list
 //! common to multiple overloads. Navigation needs one declaration identity.
-use super::{Resolver, Ty, functional::platform};
+mod fields;
+use super::{Resolver, Ty, applicability::Phase, functional::platform};
 use crate::RefId;
 use rivo_java_se::generics::Method;
 use rivo_syntax::{Expr, UseKind};
@@ -73,40 +74,12 @@ impl Resolver<'_> {
         (!bound.ty.unknown()).then(|| bound.ty.display())
     }
 
-    /// A source binding takes precedence over a platform field. For SDK
-    /// fields, stay within the selected release and reject ambiguous owners.
-    pub fn api_field(&mut self, id: RefId, sdk: Option<u16>) -> Option<(String, bool)> {
-        let r = self.db.reference(id);
-        if r.kind != UseKind::Value || r.receiver == Expr::Unqualified {
-            return None;
-        }
-        let ty = self.receiver(id.file, r);
-        if ty.dims != 0 || ty.unknown() || !self.platform_type(&ty) {
-            return None;
-        }
-        let mut selected = None;
-        let mut limit = usize::MAX;
-        for view in platform::member_views(&ty, self.db.release(id.file).or(sdk)) {
-            if view.level > limit {
-                break;
-            }
-            if let Some(is_static) = view.decl.field_is_static(&r.name) {
-                if selected.is_some() {
-                    return None;
-                }
-                selected = Some((view.name, is_static));
-                limit = view.level;
-            }
-        }
-        selected
-    }
-
     /// Return the original declaring type and formal parameters, without
     /// replacing declaration variables by the caller's actual type arguments.
     pub fn api_method(&mut self, id: RefId, sdk: Option<u16>) -> Option<ApiMethod> {
         let r = self.db.reference(id);
         let release = self.db.release(id.file).or(sdk);
-        let (receiver, name, statics) = match r.kind {
+        let (mut receiver, name, statics) = match r.kind {
             UseKind::New => {
                 let ty = if let Expr::Typed(ty) = &r.receiver {
                     ty.as_str()
@@ -139,6 +112,24 @@ impl Resolver<'_> {
             }
             _ => return None,
         };
+        // A new expression with a class body has a distinct source type.
+        // Its one direct supertype supplies inherited SDK members, unless
+        // the body declares a competing source method with this name.
+        if r.kind == UseKind::Call
+            && receiver.dims == 0
+            && let Some(class) = receiver.local
+            && self.db.symbol(class).is_anonymous()
+        {
+            if self.db.unit(class.file).symbols.iter().any(|member| {
+                member.owner == Some(class.local)
+                    && member.kind == rivo_syntax::Kind::Method
+                    && member.name == name
+            }) {
+                return None;
+            }
+            let [parent] = self.immediate_parents(class, &receiver).try_into().ok()?;
+            receiver = parent;
+        }
         if receiver.dims != 0 || receiver.unknown() || !self.platform_type(&receiver) {
             return None;
         }
@@ -227,6 +218,62 @@ impl Resolver<'_> {
         })
     }
 
+    /// JLS 15.12.2 considers fixed arity before boxing and varargs.
+    /// In particular List<Integer>.remove(Integer) selects remove(Object)
+    /// without unboxing, while remove(int) deletes by position.
+    fn platform_phase(
+        &self,
+        release: Option<u16>,
+        view: &platform::View,
+        method: &Method,
+        args: &[Ty],
+    ) -> Option<(Phase, bool)> {
+        let params = &method.signature()?.inputs;
+        let applicable = |expand: bool| {
+            let mut phase = if expand {
+                Phase::Variable
+            } else {
+                Phase::Strict
+            };
+            let mut exact = true;
+            for (i, arg) in args.iter().enumerate() {
+                let param = params.get(i).or_else(|| params.last())?;
+                let mut expected = platform::expand(param, &view.args)?;
+                let tail = expand && i + 1 >= params.len();
+                if tail && !expected.unknown() {
+                    expected.dims = expected.dims.checked_sub(1)?;
+                }
+                // T[] can bind int[][] (T = int[]), but cannot bind int[].
+                if param.variable && expected.unknown() && !arg.unknown() && arg.name != "<null>" {
+                    let rank = param.dimensions.checked_sub(usize::from(tail))?;
+                    if rank > 0 && (arg.dims < rank || arg.dims == rank && arg.primitive_element())
+                    {
+                        return None;
+                    }
+                }
+                if arg.unknown() || expected.unknown() || arg.name == "<lambda>" {
+                    exact = false;
+                    continue;
+                }
+                self.conversion_at(arg, &expected, release)?;
+                if arg.primitive() != expected.primitive() {
+                    phase = phase.max(Phase::Loose);
+                }
+                exact &= arg.name == expected.name && arg.dims == expected.dims;
+            }
+            Some((phase, exact))
+        };
+        if args.len() == params.len()
+            && let Some(fixed) = applicable(false)
+        {
+            return Some(fixed);
+        }
+        if method.varargs && args.len() + 1 >= params.len() {
+            return applicable(true);
+        }
+        None
+    }
+
     /// The same selection serves API navigation, exception checking and
     /// generic result projection. Only the projected evidence can be merged
     /// when multiple declarations remain applicable.
@@ -239,10 +286,22 @@ impl Resolver<'_> {
         static_only: Option<bool>,
         select: impl Fn(&platform::View, usize) -> Option<T>,
     ) -> Option<T> {
-        let mut best = (usize::MAX, true, true, true);
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        enum Origin {
+            Member,
+            Interface,
+            Object,
+        }
+        let mut best = (Phase::Variable, true, Origin::Object, usize::MAX);
+        let mut interface_receiver = false;
         let mut result = None;
         for view in platform::member_views(receiver, release) {
-            if view.level > best.0 || view.level > 0 && name == "<init>" {
+            if view.level == 0 {
+                interface_receiver = view.decl.interface;
+            }
+            if (matches!(best, (Phase::Strict, false, Origin::Member, _)) && view.level > best.3)
+                || view.level > 0 && name == "<init>"
+            {
                 break;
             }
             for (declaration, method) in view
@@ -257,61 +316,31 @@ impl Resolver<'_> {
                 {
                     continue;
                 }
-                let params = &method.signature()?.inputs;
-                if args.len() != params.len() && !(method.varargs && args.len() + 1 >= params.len())
-                {
+                let Some((phase, exact)) = self.platform_phase(release, &view, method, args) else {
                     continue;
-                }
-                let mut exact = true;
-                let mut applicable = true;
-                for (index, arg) in args.iter().enumerate() {
-                    let param = params.get(index).or_else(|| params.last())?;
-                    let mut expected = platform::expand(param, &view.args)?;
-                    if method.varargs && index + 1 >= params.len() && arg.dims < expected.dims {
-                        expected.dims -= 1;
-                    }
-                    // An unbound method parameter still constrains array
-                    // rank. T[] accepts int[][] (T = int[]), but not int[].
-                    // In a variable arity invocation one dimension is optional.
-                    if param.variable
-                        && expected.unknown()
-                        && !arg.unknown()
-                        && arg.name != "<null>"
-                    {
-                        let rank = param.dimensions.saturating_sub(usize::from(
-                            method.varargs && index + 1 >= params.len(),
-                        ));
-                        if rank > 0
-                            && (arg.dims < rank || arg.dims == rank && arg.primitive_element())
-                        {
-                            applicable = false;
-                            break;
-                        }
-                    }
-                    if arg.unknown() || expected.unknown() || arg.name == "<lambda>" {
-                        exact = false;
-                        continue;
-                    }
-                    if self.conversion_at(arg, &expected, release).is_none() {
-                        applicable = false;
-                        break;
-                    }
-                    exact &= arg.name == expected.name && arg.dims == expected.dims;
-                }
-                if !applicable {
-                    continue;
-                }
-                // An inherited class implementation takes precedence over
-                // an otherwise matching abstract interface declaration.
-                let rank = (view.level, method.varargs, !exact, view.decl.interface);
+                };
+                // A superclass implementation can be farther away than
+                // the interface it implements. An interface-typed receiver
+                // still resolves to its own declaration (JLS 8.4.8).
+                // The generic signature of an interface also points to
+                // Object. That edge is not a shortcut to an overridden
+                // toString/equals/hashCode in a concrete superclass.
+                let origin = if view.level > 0 && view.name == "java.lang.Object" {
+                    Origin::Object
+                } else if !interface_receiver && view.decl.interface {
+                    Origin::Interface
+                } else {
+                    Origin::Member
+                };
+                let rank = (phase, !exact, origin, view.level);
                 if rank > best {
                     continue;
                 }
-                let selected = select(&view, declaration)?;
+                let selected = select(&view, declaration);
                 if rank < best {
                     best = rank;
-                    result = Some(selected);
-                } else if result.as_ref() != Some(&selected) {
+                    result = selected;
+                } else if result != selected {
                     result = None;
                 }
             }

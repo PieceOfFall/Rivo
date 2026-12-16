@@ -7,8 +7,10 @@ mod array_guards;
 mod assignments;
 mod casts;
 mod common_names;
+mod containers;
 mod contracts;
 mod control;
+mod declarations;
 mod discarded;
 mod effects;
 mod guarded_reads;
@@ -232,5 +234,54 @@ public class Use {
             );
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn logpoint_suggestions_depend_on_executable_siblings_and_not_indentation() -> Result<()> {
+    let body = r#"package tester;
+public class PrintScope {
+    void sole(String arg) {
+        System.out.println(arg);
+    }
+    void nested(String arg) {
+        if(arg.isEmpty()) System.out.println("empty");
+    }
+    public static void main(String[] args) {
+        String a=args[0];System.out.println(a);
+        System.out.println(args[0]);System.out.println(args[1]);
+        java.util.Arrays.asList(args).forEach(x -> System.out.println(x));
+        if(args.length>0){System.out.println("first");System.out.println("last");}
+        if(args.length>1) System.out.println("then");else System.out.println("else");
+        java.lang.System.out.println(new Object());
+    }
+}"#;
+    let (_root, engine) = workspace(&[("PrintScope.java", body)])?;
+    let rows = findings(&engine, "PrintScope", "warning").await?;
+    let calls: Vec<_> = rows
+        .iter()
+        .filter(|r| r["inspectionId"] == "JavaPrintToLogpoint")
+        .map(|p| (p["line"].as_u64().unwrap(), p["column"].as_u64().unwrap()))
+        .collect();
+    let position = |line: usize, index: usize| {
+        let source = body.lines().nth(line - 1).unwrap();
+        (
+            line as u64,
+            source.match_indices("println").nth(index).unwrap().0 as u64 + 1,
+        )
+    };
+    assert_eq!(
+        calls,
+        [
+            position(10, 0),
+            position(11, 0),
+            position(11, 1),
+            position(12, 0),
+            position(13, 0),
+            position(14, 0),
+            position(15, 0)
+        ],
+        "{rows:?}"
+    );
     Ok(())
 }

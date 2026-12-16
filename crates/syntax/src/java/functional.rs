@@ -156,11 +156,19 @@ pub(super) fn reference(x: &mut Extractor<'_>, node: Node<'_>) {
         qualifier.kind(),
         "type_identifier" | "generic_type" | "scoped_type_identifier" | "array_type"
     );
+    let kind = match member.kind() {
+        "new" if let Some(token) = super::anonymous::terminal_type(qualifier) => {
+            FunctionalKind::ConstructorRef {
+                token: token.start_byte() as u32,
+            }
+        }
+        _ => FunctionalKind::MethodRef { type_qualifier },
+    };
     let target = target(x, node).unwrap_or(Target::Unknown);
     x.unit.functions.push((
         offset,
         FunctionalSite {
-            kind: FunctionalKind::MethodRef { type_qualifier },
+            kind,
             result,
             target,
         },

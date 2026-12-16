@@ -47,6 +47,14 @@ pub fn parse_field(text: &str) -> Option<Type> {
     p.input.is_empty().then_some(field)
 }
 
+/// The catalog stores both generic Signature attributes and erased field
+/// descriptors. Only the latter may have a scalar primitive at the root.
+pub(super) fn field_type(text: &str) -> Option<Type> {
+    let mut p = Parser::new(text)?;
+    let field = p.ty(0, false)?;
+    p.input.is_empty().then_some(field)
+}
+
 pub fn parse_class(text: &str) -> Option<ClassSignature> {
     let mut p = Parser::new(text)?;
     let parameters = p.parameters()?;

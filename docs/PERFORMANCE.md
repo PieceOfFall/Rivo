@@ -28,6 +28,22 @@ python3 benchmarks/roundtrip.py --samples 100
 python3 benchmarks/index.py fixtures/spring-petclinic fixtures/RuoYi-Java8 fixtures/RuoYi-Vue fixtures/spring-framework
 ```
 
+### JDK 8 的 10 万行工程
+
+2026-12-16 在 Linux x86_64、4 核配额下，使用 Temurin 8u514 和启用语法缓存 v35 的 release 版本。通过真实 stdio MCP 调用 `python3 benchmarks/roundtrip.py --files 1000 --samples 160 --idle-seconds 5`。这批生成代码有 19,000 个符号、92,000 个引用，无语法错误。
+
+* 从启动到协议就绪为 7.93 ms。首次建索引 209.19 ms。新进程从磁盘载入了全部 1,000 个文件，耗时 28.97 ms。磁盘缓存 8.10 MiB。
+* 初始 RSS 11.7 MiB，恢复索引后 47.6 MiB，查询和编辑完成后 52.8 MiB。随后 5 秒的 CPU 读数为 0%，低于该采样窗口的计时分辨率。
+* 下表每项有 160 次测量。生成文件的类型和依赖比较简单，真实项目的加载和诊断开销另列。
+
+| 操作 | P50 | P95 | 最大值 |
+|---|---:|---:|---:|
+| 符号搜索 | 0.074 ms | 0.189 ms | 3.872 ms |
+| 定义跳转 | 0.093 ms | 0.193 ms | 0.336 ms |
+| 查找引用 | 0.165 ms | 0.339 ms | 5.644 ms |
+| 单文件重建 | 2.753 ms | 4.921 ms | 15.731 ms |
+| 增量诊断 | 2.544 ms | 4.692 ms | 9.203 ms |
+
 ## 工程和调用开销
 
 使用 [测试策略](TEST_STRATEGY.md) 指定的工程版本。在样本所在目录的上级运行时，把下列路径替换为实际检出位置。检查 Java 8 工程时将 `JAVA_HOME` 指向 JDK 8，独立设置 `RIVO_TOOLS_JAVA_HOME`。检查 Spring Framework 样本时使用 JDK 25。
@@ -40,6 +56,17 @@ python3 benchmarks/inspections.py fixtures/spring-framework --files 9302 --batch
 ```
 
 整批检查通过 MCP 调用 `lint_files`。冷、暖两轮都新建进程。暖轮使用冷轮写入的磁盘缓存，仍需解析控制流并生成诊断。用 `--compare-bin /path/to/previous/rivo` 交替测量两个版本时，驱动会校验逐文件响应是否相同。诊断规则发生变化时，先用 `--report` 分别保存并核对差异。
+
+### Java 集合与成员检查
+
+2026-12-16 在同一台 Linux 机器上用 JDK 25 检查 Spring Framework 的 9,302 个 Java 文件，命令见上方 `inspections.py`，每批 80 个文件。三轮各有独立的空缓存。六次扫描均给出相同的 6,164 条诊断，文件无遗漏、超时或错误级别的报告。表内为各阶段三次测量的中位数，全部进程的最高 RSS 为 346.0 MiB。
+
+| 阶段 | 墙钟时间 | CPU 时间 | 峰值 RSS |
+|---|---:|---:|---:|
+| 冷扫描 | 18.51 s | 25.73 s | 345.4 MiB |
+| 暖扫描 | 15.40 s | 15.66 s | 338.6 MiB |
+
+与 `adbe83a` 的 5,123 条诊断比较，新增 1,839 条、减少 798 条。差异主要来自未使用的构造器、方法和参数，以及对 Lambda 输入的处理。新增的两个 `DataFlowIssue` 都指向测试中故意对空列表执行的 `get(1)`。此处只验证扫描的完整性和重复性，框架在运行时创建的对象还可能引发误报。IDEA 响应一致性见[独立回放](MCP_COMPATIBILITY.md#java-8-全工具回放)。
 
 ### 2026-12-16 参考读数
 

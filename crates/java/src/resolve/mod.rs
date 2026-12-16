@@ -376,25 +376,41 @@ impl<'a> Resolver<'a> {
             return Resolved::inferred(projected);
         }
         let member = self.member(file, &receiver, reference, &args);
+        if reference.kind == UseKind::Value
+            && unit.lang == rivo_syntax::Lang::Java
+            && member.def.is_none()
+            && member.ambiguous.is_empty()
+            && member.ty.unknown()
+            && !bare
+            && let Some(ty) = self.field_result(&receiver, name, db.release(file))
+        {
+            return Resolved::inferred(ty);
+        }
         if !bare || member.def.is_some() || !member.ambiguous.is_empty() || !member.ty.unknown() {
             return member;
         }
         if let Some(captured) = self.captured(file, reference, &args) {
             return captured;
         }
-        for import in &unit.imports {
-            if !import.is_static {
-                continue;
+        if reference.kind == UseKind::Value && unit.lang == rivo_syntax::Lang::Java {
+            if let Some(field) = self.imported_field(file, reference) {
+                return field;
             }
-            let Some((class, item)) = import.path.rsplit_once('.') else {
-                continue;
-            };
-            if item != "*" && item != name {
-                continue;
-            }
-            let member = self.member(file, &Ty::named(class), reference, &args);
-            if member.def.is_some() {
-                return member;
+        } else {
+            for import in &unit.imports {
+                if !import.is_static {
+                    continue;
+                }
+                let Some((class, item)) = import.path.rsplit_once('.') else {
+                    continue;
+                };
+                if item != "*" && item != name {
+                    continue;
+                }
+                let member = self.member(file, &Ty::named(class), reference, &args);
+                if member.def.is_some() {
+                    return member;
+                }
             }
         }
         if reference.kind == UseKind::Value || unit.lang == rivo_syntax::Lang::Kotlin {

@@ -151,9 +151,24 @@ fn fields_expose_storage_class_and_follow_the_projects_release() {
     for release in [8, 11, 17, 21, 25] {
         let number = generics::class("java.lang.Integer", Some(release)).unwrap();
         assert_eq!(number.field_is_static("MAX_VALUE"), Some(true));
+        assert_eq!(number.field_type("MAX_VALUE").unwrap().name, "int");
+        assert_eq!(
+            number.field_type("TYPE").unwrap().to_string(),
+            "java.lang.Class<java.lang.Integer>"
+        );
+        let spi = generics::class("javax.imageio.spi.ImageReaderSpi", Some(release)).unwrap();
+        assert_eq!(
+            spi.field_type("STANDARD_INPUT_TYPE").unwrap().to_string(),
+            if release == 8 {
+                "java.lang.Class[]"
+            } else {
+                "java.lang.Class<?>[]"
+            }
+        );
         let point = generics::class("java.awt.Point", Some(release)).unwrap();
         assert_eq!(point.field_is_static("x"), Some(false));
         assert_eq!(point.field_is_static("missing"), None);
+        assert_eq!(point.field_type("missing"), None);
         let text =
             generics::class("javax.accessibility.AccessibleExtendedText", Some(release)).unwrap();
         assert!(text.interface);

@@ -9,7 +9,9 @@ const BREAK_LABEL: &str = "UnnecessaryLabelOnBreakStatement";
 const NEXT_LABEL: &str = "UnnecessaryLabelOnContinueStatement";
 const BREAK: &str = "UnnecessaryBreak";
 const NEXT: &str = "UnnecessaryContinue";
-pub(super) const RULES: [&str; 4] = [BREAK_LABEL, NEXT_LABEL, BREAK, NEXT];
+const RETURN: &str = "UnnecessaryReturn";
+const FINALLY: &str = "ReturnFromFinallyBlock";
+pub(super) const RULES: [&str; 6] = [BREAK_LABEL, NEXT_LABEL, BREAK, NEXT, RETURN, FINALLY];
 
 fn ends_block(node: Node<'_>) -> bool {
     let mut cursor = node.next_sibling();
@@ -20,6 +22,72 @@ fn ends_block(node: Node<'_>) -> bool {
         cursor = next.next_sibling();
     }
     true
+}
+
+/// A bare return is redundant only when normal completion would also
+/// exit the same method. In particular, don't cross a loop or finally.
+pub(super) fn terminal_return(
+    report: &mut Collector<'_>,
+    node: Node<'_>,
+    text: &str,
+) -> Result<()> {
+    let mut tail = !children(node).any(|n| n.is_named());
+    let mut child = node;
+    for parent in std::iter::successors(node.parent(), |p| p.parent()).take(128) {
+        let target = match parent.kind() {
+            "block" | "constructor_body" | "switch_block_statement_group" | "switch_block" => {
+                tail &= ends_block(child);
+                None
+            }
+            "if_statement"
+            | "labeled_statement"
+            | "synchronized_statement"
+            | "try_statement"
+            | "try_with_resources_statement"
+            | "catch_clause"
+            | "switch_rule" => None,
+            "switch_expression" if crate::source::switch_statement(parent) => None,
+            "finally_clause" => {
+                return warn(
+                    report,
+                    node,
+                    text,
+                    node.start_byte(),
+                    FINALLY,
+                    "'return' inside 'finally' block".into(),
+                );
+            }
+            "lambda_expression" => Some("a 'void' method"),
+            "method_declaration"
+                if parent
+                    .child_by_field_name("type")
+                    .is_some_and(|t| t.kind() == "void_type") =>
+            {
+                Some("a 'void' method")
+            }
+            "constructor_declaration" => Some("a constructor"),
+            "class_body" | "method_declaration" | "compact_constructor_declaration" => break,
+            _ => {
+                tail = false;
+                None
+            }
+        };
+        if let Some(target) = target {
+            if tail {
+                return warn(
+                    report,
+                    node,
+                    text,
+                    node.start_byte(),
+                    RETURN,
+                    format!("'return' is unnecessary as the last statement in {target}"),
+                );
+            }
+            break;
+        }
+        child = parent;
+    }
+    Ok(())
 }
 
 fn label_of(target: Node<'_>) -> Option<Node<'_>> {

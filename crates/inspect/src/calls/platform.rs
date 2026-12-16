@@ -1,5 +1,6 @@
 //! Java SE calls where callers are expected to use the result. The owner
 //! comes from release-specific overload resolution, never a spelling match.
+use crate::containers::Family;
 use rivo_classpath::Platform;
 use rivo_java::ApiMethod;
 use std::{collections::HashSet, sync::LazyLock};
@@ -86,48 +87,6 @@ const MEMBERS: &[Selection] = &[
     },
     Selection {
         owners: &[
-            "java.util.List",
-            "java.util.Set",
-            "java.util.Collection",
-            "java.util.ArrayList",
-            "java.util.LinkedList",
-            "java.util.HashSet",
-            "java.util.TreeSet",
-            "java.util.AbstractCollection",
-            "java.util.AbstractList",
-            "java.util.AbstractSet",
-        ],
-        names: &[
-            "size",
-            "isEmpty",
-            "contains",
-            "containsAll",
-            "get",
-            "stream",
-            "parallelStream",
-            "subList",
-            "toArray",
-        ],
-    },
-    Selection {
-        owners: &[
-            "java.util.Map",
-            "java.util.HashMap",
-            "java.util.TreeMap",
-            "java.util.AbstractMap",
-        ],
-        names: &[
-            "size",
-            "isEmpty",
-            "containsKey",
-            "containsValue",
-            "keySet",
-            "entrySet",
-            "values",
-        ],
-    },
-    Selection {
-        owners: &[
             "java.util.Optional",
             "java.util.OptionalInt",
             "java.util.OptionalLong",
@@ -135,6 +94,30 @@ const MEMBERS: &[Selection] = &[
         ],
         names: &["isPresent", "isEmpty", "orElse"],
     },
+];
+
+const COLLECTION: &[&str] = &[
+    "size",
+    "isEmpty",
+    "contains",
+    "containsAll",
+    "get",
+    "stream",
+    "parallelStream",
+    "subList",
+    "toArray",
+    "toString",
+    "hashCode",
+    "peek",
+];
+const MAP: &[&str] = &[
+    "size",
+    "isEmpty",
+    "containsKey",
+    "containsValue",
+    "keySet",
+    "entrySet",
+    "values",
 ];
 
 static NAMES: LazyLock<Option<HashSet<Box<str>>>> = LazyLock::new(|| {
@@ -145,6 +128,7 @@ static NAMES: LazyLock<Option<HashSet<Box<str>>>> = LazyLock::new(|| {
             .flat_map(|policy| policy.names.iter().copied())
             .map(Box::from),
     );
+    names.extend(COLLECTION.iter().chain(MAP).copied().map(Box::from));
     Some(names)
 });
 
@@ -152,7 +136,7 @@ pub(super) fn possible(name: &str) -> bool {
     NAMES.as_ref().is_none_or(|names| names.contains(name))
 }
 
-pub(super) fn check(api: &ApiMethod) -> Option<&str> {
+pub(super) fn check(api: &ApiMethod, release: Option<u16>) -> Option<&str> {
     let owner = api.owner.as_str();
     let name = api.name.as_str();
     let arity = api.params.len();
@@ -163,10 +147,16 @@ pub(super) fn check(api: &ApiMethod) -> Option<&str> {
             _ => !matches!(name, "forEach" | "forEachOrdered" | "close"),
         }
     } else {
-        (name != "toArray" || arity == 0)
-            && MEMBERS
-                .iter()
-                .any(|group| group.owners.contains(&owner) && group.names.contains(&name))
+        MEMBERS
+            .iter()
+            .any(|group| group.owners.contains(&owner) && group.names.contains(&name))
+            || (name != "toArray" || arity == 0)
+                && (COLLECTION.contains(&name) || MAP.contains(&name))
+                && match Family::platform(owner, release) {
+                    Some(Family::Collection) => COLLECTION.contains(&name),
+                    Some(Family::Map) => MAP.contains(&name),
+                    None => false,
+                }
     };
     checked.then(|| owner.rsplit('.').next().unwrap_or(owner))
 }

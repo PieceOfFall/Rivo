@@ -43,6 +43,19 @@ impl Resolver<'_> {
         )
     }
 
+    /// Resolve a named constructor reference against the functional
+    /// interface. Keep the class token bound to its class for source edits.
+    pub fn constructor_reference(&mut self, site: crate::RefId) -> Option<SymbolId> {
+        let unit = self.db.unit(site.file);
+        let reference = self.db.reference(site);
+        let offset = unit.constructor_reference_at(reference.at.start)?;
+        let target = &unit.functional_site(offset)?.result;
+        let owner = reference.owner();
+        let ty = self.expr_ty_at(site.file, owner, target, offset);
+        let inputs = self.functional_inputs(site.file, owner, offset)?;
+        self.select_constructor(site.file, &ty, &inputs, &[])
+    }
+
     /// Return the declaring class of a constructor, including an implicit
     /// default constructor. An ordinary class use is not a constructor site.
     pub fn constructor_owner(&self, caller: SymbolId) -> Option<SymbolId> {
@@ -124,11 +137,7 @@ impl Resolver<'_> {
     /// A this(...) call can only be in the same class. A super(...) call
     /// must be in an immediate subclass. Use indexed type references to
     /// avoid inspecting every method in a large project.
-    pub(super) fn delegated_by(
-        &mut self,
-        target: SymbolId,
-        budget: &Budget,
-    ) -> Result<Vec<SymbolId>> {
+    pub fn delegated_by(&mut self, target: SymbolId, budget: &Budget) -> Result<Vec<SymbolId>> {
         let Some(class) = self.constructor_owner(target) else {
             return Ok(vec![]);
         };

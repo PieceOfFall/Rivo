@@ -1,6 +1,7 @@
 //! Conservative unused-declaration checks. Dynamic framework entry points,
 //! possible bindings and unresolved calls are evidence against a warning.
 mod spring;
+mod usage;
 use crate::{Collector, Severity};
 use anyhow::Result;
 use rivo_java::{Resolver, SymbolId};
@@ -9,15 +10,32 @@ use std::collections::HashSet;
 
 const REFERENCE_LIMIT: usize = 512;
 
+fn deprecated_method(unit: &Unit, s: &Symbol) -> bool {
+    s.kind == Kind::Method
+        && s.annotated("Deprecated").is_some_and(|a| {
+            matches!(
+                rivo_java::annotations::imported(unit, &a.name),
+                "Deprecated" | "java.lang.Deprecated"
+            )
+        })
+}
+
 fn possibly_invoked_by_framework(unit: &Unit, s: &Symbol) -> bool {
     s.annotations
         .iter()
-        .any(|a| s.kind != Kind::Method || crate::nullability::declared(unit, a).is_none())
+        .any(|a| match rivo_java::annotations::imported(unit, &a.name) {
+            "SuppressWarnings" | "java.lang.SuppressWarnings" => false,
+            "Deprecated" | "java.lang.Deprecated" if s.kind == Kind::Method => false,
+            // An injection constructor alone doesn't make its class reachable.
+            "javax.inject.Inject" | "jakarta.inject.Inject" if s.kind == Kind::Constructor => false,
+            _ => s.kind != Kind::Method || crate::nullability::declared(unit, a).is_none(),
+        })
 }
 
 fn candidate(r: &Resolver<'_>, id: SymbolId, active: &HashSet<u32>, level: Option<u16>) -> bool {
     let s = r.db.symbol(id);
-    if possibly_invoked_by_framework(r.db.unit(id.file), s)
+    let unit = r.db.unit(id.file);
+    if possibly_invoked_by_framework(unit, s)
         || s.name == "_"
         || s.name.starts_with("ignored")
         || s.has_flag("native")
@@ -35,13 +53,18 @@ fn candidate(r: &Resolver<'_>, id: SymbolId, active: &HashSet<u32>, level: Optio
         return false;
     }
     if s.kind.is_type() {
-        return s.owner.is_none() && !active.contains(&id.local);
+        return !active.contains(&id.local)
+            && !unit.is_local_type(id.local)
+            && (s.owner.is_none()
+                || (s.kind == Kind::Class && s.has_flag("static") && !s.is_anonymous()));
     }
     let Some(owner) = r.db.owner_type(id) else {
         return false;
     };
     let parent = r.db.symbol(owner);
-    if !parent.annotations.is_empty() || parent.kind == Kind::Annotation {
+    if possibly_invoked_by_framework(r.db.unit(owner.file), parent)
+        || parent.kind == Kind::Annotation
+    {
         return false;
     }
     match s.kind {
@@ -51,6 +74,17 @@ fn candidate(r: &Resolver<'_>, id: SymbolId, active: &HashSet<u32>, level: Optio
             }
             if s.has_flag("private") || s.has_flag("static") {
                 return true;
+            }
+            // Object contracts are overrides even without @Override and
+            // without the SDK's Object.java in the project index.
+            if (s.params.is_empty()
+                && matches!(
+                    s.name.as_str(),
+                    "toString" | "hashCode" | "clone" | "finalize"
+                ))
+                || (s.name == "equals" && r.erased_parameters(id) == ["Object"])
+            {
+                return false;
             }
             if parent
                 .parents
@@ -65,6 +99,7 @@ fn candidate(r: &Resolver<'_>, id: SymbolId, active: &HashSet<u32>, level: Optio
                     .iter()
                     .any(|&other| r.overrides(id, other) || r.overrides(other, id))
         }
+        Kind::Constructor => parent.kind == Kind::Class && !parent.is_anonymous(),
         Kind::Field | Kind::Constant => !matches!(parent.kind, Kind::Enum | Kind::Record),
         _ => false,
     }
@@ -73,6 +108,7 @@ fn candidate(r: &Resolver<'_>, id: SymbolId, active: &HashSet<u32>, level: Optio
 fn label(r: &Resolver<'_>, id: SymbolId, s: &Symbol) -> String {
     let mut category = match s.kind {
         Kind::Method => "Method",
+        Kind::Constructor => "Constructor",
         Kind::Field | Kind::Constant => "Field",
         Kind::Interface => "Interface",
         Kind::Enum => "Enum",
@@ -85,7 +121,7 @@ fn label(r: &Resolver<'_>, id: SymbolId, s: &Symbol) -> String {
         category = format!("Private {}", category.to_ascii_lowercase());
     }
     let mut ident = s.name.clone();
-    if s.kind == Kind::Method {
+    if s.kind.callable() {
         ident.push('(');
         let params = s
             .params
@@ -107,11 +143,7 @@ impl Collector<'_> {
         method: &Symbol,
         root: tree_sitter::Node<'_>,
     ) -> Result<()> {
-        if method.params.is_empty()
-            || method.has_flag("abstract")
-            || method.has_flag("public")
-            || method.has_flag("protected")
-        {
+        if method.params.is_empty() || method.has_flag("abstract") {
             return Ok(());
         }
         let Some(body) = crate::declarations::declaration(root, method)
@@ -137,7 +169,6 @@ impl Collector<'_> {
         for param in &method.params {
             if param.name == "_"
                 || param.name.starts_with("ignored")
-                || param.name.starts_with("unused")
                 || present.contains(param.name.as_str())
                 || !unit.parameter_annotations(param).is_empty()
             {
@@ -159,6 +190,7 @@ impl Collector<'_> {
         file: u32,
         level: Option<u16>,
         root: tree_sitter::Node<'_>,
+        text: &str,
     ) -> Result<()> {
         if self
             .profile
@@ -172,9 +204,15 @@ impl Collector<'_> {
         let active = unit
             .symbols
             .iter()
-            .filter(|s| is_main(s, unit.lang, level) || possibly_invoked_by_framework(unit, s))
+            .filter(|s| {
+                is_main(s, unit.lang, level)
+                    || deprecated_method(unit, s)
+                    || (s.annotated("Override").is_none() && possibly_invoked_by_framework(unit, s))
+            })
             .filter_map(|s| s.owner)
             .collect::<HashSet<_>>();
+        // A containing type precedes its members in the syntax unit.
+        let mut unused_types = HashSet::new();
         for (n, s) in unit.symbols.iter().enumerate() {
             if n % 32 == 0 {
                 self.budget.check()?;
@@ -183,61 +221,38 @@ impl Collector<'_> {
                 file,
                 local: n as u32,
             };
-            if !candidate(r, id, &active, level) {
+            if !candidate(r, id, &active, level)
+                || crate::suppression::java(root, text, s.at.start as usize, "unused")
+            {
                 continue;
             }
-            let refs = db.references_named(&s.name);
-            if refs.len() > REFERENCE_LIMIT {
-                continue;
-            }
-            // Ignore same-name overloads when they are bound. If a reference
-            // cannot be resolved, do not infer the target is unused.
-            let seen = refs.iter().any(|&site| {
-                let v = db.reference(site);
-                if s.kind == Kind::Method
-                    && !matches!(
-                        v.kind,
-                        UseKind::Call | UseKind::MethodRef | UseKind::MethodLookup
-                    )
-                {
-                    return false;
-                }
-                if s.kind.is_type()
-                    && !matches!(
-                        v.kind,
-                        UseKind::Type | UseKind::New | UseKind::Value | UseKind::ClassLookup
-                    )
-                {
-                    return false;
-                }
-                if matches!(v.kind, UseKind::MethodLookup | UseKind::ClassLookup) {
-                    return r.lookup_may_reference(site, id);
-                }
-                r.definition(site).is_none_or(|d| {
-                    d.symbol == id
-                        || (s.kind.is_type()
-                            && db.symbol(d.symbol).kind == Kind::Constructor
-                            && db.owner_type(d.symbol) == Some(id))
-                })
-            });
-            if seen
-                && s.kind == Kind::Method
+            if s.kind.callable()
                 && db.owner_type(id).is_some_and(|owner| {
                     !matches!(db.symbol(owner).kind, Kind::Interface | Kind::Annotation)
                 })
             {
                 self.unused_parameters(unit, s, root)?;
             }
-            if !seen && s.kind == Kind::Method && spring::invoked(r, id, self.budget)? {
+            if deprecated_method(unit, s)
+                || (s.kind == Kind::Constructor && !usage::check_constructor(db, id, &unused_types))
+            {
                 continue;
             }
-            if !seen {
-                let at = self.lines.position(s.at.start as usize)?;
-                let len = self.problems.len();
-                self.add(at, Severity::Warning, Some("unused"), label(r, id, s));
-                if let Some(problem) = self.problems.get_mut(len) {
-                    problem.end_line = s.declaration.end_line as usize;
+            if usage::unreferenced(r, id, level, self.budget)? {
+                if s.kind.is_type() {
+                    unused_types.insert(id.local);
                 }
+                let at = self.lines.position(s.at.start as usize)?;
+                self.add_through(
+                    at,
+                    rivo_core::Position {
+                        line: s.declaration.end_line as usize,
+                        column: s.declaration.end_column as usize,
+                    },
+                    Severity::Warning,
+                    Some("unused"),
+                    label(r, id, s),
+                );
             }
         }
         Ok(())

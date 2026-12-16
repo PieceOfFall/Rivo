@@ -218,3 +218,183 @@ fn method_local_inheritance_uses_the_subclass_scope_in_each_sibling_block() -> R
     }
     Ok(())
 }
+
+#[test]
+fn widening_precedes_boxing_in_platform_overload_selection() -> Result<()> {
+    let (_dir, db) = project(
+        "java.util.List<Integer> xs = new java.util.ArrayList<>();
+         Integer boxed = Integer.valueOf(1);
+         xs.remove(boxed); xs.remove(Integer.valueOf(0)); xs.remove(1);
+         new java.util.ArrayList<Integer>().remove(boxed);
+         java.lang.String.valueOf(boxed);",
+    )?;
+    let mut r = Resolver::new(&db);
+    for (i, expected) in ["Object", "Object", "int", "Object"].iter().enumerate() {
+        let id = call(&db, "remove", i);
+        let api = r
+            .api_method(id, None)
+            .with_context(|| format!("remove {i}, {:?}", r.call_types(id)))?;
+        assert_eq!(
+            api.params[0].trim_start_matches("java.lang."),
+            *expected,
+            "remove {i}"
+        );
+    }
+    let api = r
+        .api_method(call(&db, "valueOf", 2), None)
+        .context("String.valueOf(Integer)")?;
+    assert_eq!(api.params[0].trim_start_matches("java.lang."), "Object");
+    Ok(())
+}
+
+#[test]
+fn a_concrete_superclass_method_implements_a_nearer_interface_contract() -> Result<()> {
+    let (_dir, db) = project(
+        "java.util.ArrayList<String> list = new java.util.ArrayList<>();
+         list.containsAll(java.util.Arrays.asList(args));
+         java.util.List<String> asInterface = list;
+         asInterface.containsAll(list);
+         java.util.Set<String> set = new java.util.HashSet<>();
+         set.hashCode();
+         new java.util.HashSet<String>().hashCode();
+         list.toString();",
+    )?;
+    let mut r = Resolver::new(&db);
+    for (name, ordinal, owner) in [
+        ("containsAll", 0, "java.util.AbstractCollection"),
+        ("containsAll", 1, "java.util.List"),
+        ("hashCode", 0, "java.util.Set"),
+        ("hashCode", 1, "java.util.AbstractSet"),
+        ("toString", 0, "java.util.AbstractCollection"),
+    ] {
+        let api = r.api_method(call(&db, name, ordinal), None).context(name)?;
+        assert_eq!(api.owner, owner, "{name}/{ordinal}");
+    }
+    Ok(())
+}
+
+#[test]
+fn anonymous_receivers_inherit_sdk_methods_but_keep_source_overrides() -> Result<()> {
+    let (_dir, db) = project(
+        r#"new java.util.ArrayList<String>() {{ add("x"); }}.clear();
+        new java.util.ArrayList<String>() { public void clear() {} }.clear();"#,
+    )?;
+    let mut r = Resolver::new(&db);
+    let inherited = call(&db, "clear", 0);
+    let declared = call(&db, "clear", 1);
+    let api = r
+        .api_method(inherited, None)
+        .context("anonymous initializer")?;
+    assert_eq!(api.owner, "java.util.ArrayList");
+    assert!(r.api_method(declared, None).is_none());
+    assert!(r.definition(declared).is_some());
+    Ok(())
+}
+
+#[test]
+fn java8_console_fields_bind_to_printstream_before_resolving_overloads() -> Result<()> {
+    let (_dir, db) =
+        project(r#"System.out.print("ok");System.err.print(args);System.out.print(new char[0]);"#)?;
+    let mut r = Resolver::new(&db);
+    for (index, param) in ["java.lang.String", "java.lang.Object", "char[]"]
+        .into_iter()
+        .enumerate()
+    {
+        let id = call(&db, "print", index);
+        assert_eq!(r.receiver_type(id).as_deref(), Some("java.io.PrintStream"));
+        let method = r.api_method(id, None).context(param)?;
+        assert_eq!(method.owner, "java.io.PrintStream");
+        assert_eq!(method.params, [param]);
+    }
+    Ok(())
+}
+
+#[test]
+fn java8_fields_keep_primitive_generic_and_array_types_and_reject_future_fields() -> Result<()> {
+    let (_dir, db) = project(
+        "int limit=Integer.MAX_VALUE; Class<Integer> integer=Integer.TYPE; int x=new java.awt.Point().x; Object[] types=javax.imageio.spi.ImageWriterSpi.STANDARD_OUTPUT_TYPE; Object bad=java.time.LocalDate.EPOCH;",
+    )?;
+    let mut r = Resolver::new(&db);
+    for (name, ty) in [
+        ("MAX_VALUE", Some("int")),
+        ("TYPE", Some("Class<Integer>")),
+        ("x", Some("int")),
+        ("STANDARD_OUTPUT_TYPE", Some("Class[]")),
+        ("EPOCH", None),
+    ] {
+        let site = call(&db, name, 0);
+        assert_eq!(r.inferred_type(site).as_deref(), ty, "{name}");
+        assert!(r.definition(site).is_none(), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn java8_static_field_imports_are_scoped_and_project_receivers_win() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fs::write(
+        root.path().join("Types.java"),
+        r#"
+import static java.lang.System.out;
+import static java.lang.Integer.*;
+class Types {
+    void show(Local System) {
+        out.print("ok");
+        System.out.print("ok");
+        long n=MAX_VALUE;
+    }
+    static class Local { Sink out; }
+    static class Sink { void print(String value){} }
+}"#,
+    )?;
+    let db = Index::new(Project::open(root.path())?).refresh(&Budget::seconds(10))?;
+    let mut r = Resolver::new(&db);
+    let imported = call(&db, "print", 0);
+    let local = call(&db, "print", 1);
+    assert_eq!(
+        r.receiver_type(imported).as_deref(),
+        Some("java.io.PrintStream")
+    );
+    assert_eq!(
+        r.inferred_type(call(&db, "MAX_VALUE", 0)).as_deref(),
+        Some("int")
+    );
+    assert!(r.api_method(local, Some(8)).is_none());
+    let target = r.definition(local).context("local sink method")?.symbol;
+    assert_eq!(db.symbol(target).name, "print");
+    Ok(())
+}
+
+#[test]
+fn static_field_imports_respect_precedence_and_reject_ambiguous_names() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    for (name, imports) in [
+        (
+            "Specific",
+            "import static java.lang.Long.MAX_VALUE; import static java.lang.Integer.*;",
+        ),
+        (
+            "Preferred",
+            "import static java.lang.Integer.*; import static java.lang.Long.MAX_VALUE;",
+        ),
+        (
+            "Ambiguous",
+            "import static java.lang.Integer.*; import static java.lang.Long.*;",
+        ),
+    ] {
+        fs::write(
+            root.path().join(format!("{name}.java")),
+            format!("{imports} class {name} {{ long value=MAX_VALUE; }}"),
+        )?;
+    }
+    let db = Index::new(Project::open(root.path())?).refresh(&Budget::seconds(10))?;
+    let mut r = Resolver::new(&db);
+    let uses = db.references_named("MAX_VALUE");
+    assert_eq!(uses.len(), 3);
+    for &site in uses {
+        let path = db.path(site.file);
+        let expected = (!path.ends_with("Ambiguous.java")).then_some("long");
+        assert_eq!(r.inferred_type(site).as_deref(), expected, "{path}");
+    }
+    Ok(())
+}

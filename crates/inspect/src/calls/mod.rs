@@ -59,9 +59,12 @@ impl Collector<'_> {
             declared: contracts::possible(resolver.db, site),
             enhanced: self.enhanced,
         };
-        let writes = call.child_by_field_name("object").is_some_and(|n| {
-            matches!(n.kind(), "object_creation_expression" | "method_invocation")
-        });
+        let writes = call
+            .child_by_field_name("object")
+            .map(crate::source::unparen)
+            .is_some_and(|n| {
+                matches!(n.kind(), "object_creation_expression" | "method_invocation")
+            });
         if parent.kind() == "expression_statement"
             && let Some(receiver) = call.child_by_field_name("object")
             && receiver.kind() == "identifier"
@@ -136,7 +139,7 @@ fn expected_owner(
         return contracts::declared(resolver, site.file, target.symbol, root, call, enhanced);
     }
     if platform && let Some(api) = resolver.api_method(site, None) {
-        let owner = platform::check(&api)?;
+        let owner = platform::check(&api, resolver.db.release(site.file))?;
         if api.name.starts_with("parse") && contracts::used_for_validation(call, text) {
             return None;
         }

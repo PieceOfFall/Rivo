@@ -1,7 +1,7 @@
 use super::{Analysis, Effects, Node, children};
 use anyhow::Result;
 use rivo_java::RefId;
-use rivo_syntax::{Lang, UseKind, expression};
+use rivo_syntax::{Lang, expression};
 
 impl Analysis<'_, '_> {
     pub(super) fn visit(&mut self, n: Node<'_>, effects: &mut Effects, depth: usize) -> Result<()> {
@@ -79,16 +79,7 @@ impl Analysis<'_, '_> {
         if n.kind() == "identifier" {
             return self.r.db.reference_at(file, start);
         }
-        let refs = &self.r.db.unit(file).refs;
-        let first = refs.partition_point(|r| r.at.start < start);
-        let i = refs[first..]
-            .iter()
-            .take_while(|r| r.at.end <= n.end_byte() as u32)
-            .position(|r| r.kind == UseKind::New)?;
-        Some(RefId {
-            file,
-            local: (first + i) as u32,
-        })
+        crate::source::constructor(self.r.db, file, n)
     }
 
     fn call(&mut self, n: Node<'_>, effects: &mut Effects) {

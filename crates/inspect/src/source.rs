@@ -1,13 +1,38 @@
 use crate::{Collector, Severity, unnecessary_imports};
 use anyhow::Result;
 use rivo_core::Position;
-use rivo_java::{Resolver, Snapshot, SymbolId};
-use rivo_syntax::{Kind, Lang, Span, expression, syntax_tree};
+use rivo_java::{RefId, Resolver, Snapshot, SymbolId};
+use rivo_syntax::{Kind, Lang, Span, UseKind, expression, syntax_tree};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
 };
 use tree_sitter::Node;
+
+pub(super) fn unparen(mut value: Node<'_>) -> Node<'_> {
+    while value.kind() == "parenthesized_expression" {
+        let Some(inner) = crate::flow::children(value).next() else {
+            break;
+        };
+        value = inner;
+    }
+    value
+}
+
+/// A qualified, parameterized type can correspond to several references.
+/// Only its terminal name is tagged as a constructor.
+pub(super) fn constructor(db: &Snapshot, file: u32, ty: Node<'_>) -> Option<RefId> {
+    let refs = &db.unit(file).refs;
+    let first = refs.partition_point(|r| r.at.start < ty.start_byte() as u32);
+    let i = refs[first..]
+        .iter()
+        .take_while(|r| r.at.end <= ty.end_byte() as u32)
+        .position(|r| r.kind == UseKind::New)?;
+    Some(RefId {
+        file,
+        local: (first + i) as u32,
+    })
+}
 
 fn mismatch(r: &Resolver<'_>, id: SymbolId, from: &str, to: &str) -> String {
     let from = r.java_type_text(id, from);
@@ -114,6 +139,27 @@ impl Collector<'_> {
                     ),
                 );
             }
+            if unit.lang == Lang::Java
+                && level.is_some_and(|v| v < 25)
+                && s.kind == Kind::Method
+                && s.name == "main"
+                && !rivo_syntax::is_main(s, Lang::Java, level)
+                && let Some(tree) = &tree
+                && !crate::suppression::java(
+                    tree.root_node(),
+                    text,
+                    s.at.start as usize,
+                    "ConfusingMainMethod",
+                )
+            {
+                self.add(
+                    at,
+                    Severity::Warning,
+                    Some("ConfusingMainMethod"),
+                    "Method 'main()' does not have signature 'public static void main(String[])'"
+                        .into(),
+                );
+            }
             if s.kind != Kind::Local {
                 defined.check(
                     self,
@@ -150,6 +196,8 @@ impl Collector<'_> {
                     && s.kind == Kind::Field
                     && s.has_flag("private")
                     && s.annotations.is_empty()))
+                // Functional inputs have a fixed arity even when the body ignores one.
+                && !matches!(s.value, rivo_syntax::Expr::LambdaInput(..))
                 && !refs.contains(s.name.as_str())
                 && !tree
                     .as_ref()
@@ -205,7 +253,7 @@ impl Collector<'_> {
         if let Some(tree) = tree {
             self.library_usage(&mut resolver, file, text, tree.root_node(), project_files)?;
             self.check_tree(&mut resolver, file, text, level, tree.root_node())?;
-            self.unused_declarations(&mut resolver, file, level, tree.root_node())?;
+            self.unused_declarations(&mut resolver, file, level, tree.root_node(), text)?;
         }
         Ok(())
     }
@@ -255,13 +303,10 @@ impl Collector<'_> {
     ) -> Result<()> {
         let unit = r.db.unit(file);
         let results = self.result_check_enabled();
+        let containers = crate::containers::enabled(self);
         let style = crate::style::Checks::new(self, text);
         let level = level.filter(|&v| v < crate::language::LATEST_FEATURE);
-        let logpoints = self
-            .profile
-            .level("JavaPrintToLogpoint", Severity::DebuggerSuggestion)
-            .is_some_and(|s| s >= self.minimum)
-            && text.contains("println");
+        let console = crate::console::enabled(self) && text.contains("print");
         let mut stack = vec![(root, None)];
         let mut steps = 0;
         while let Some((node, mut method)) = stack.pop() {
@@ -303,9 +348,15 @@ impl Collector<'_> {
                         crate::exceptions::check(self, r, owner.symbol, node, text, &[])?;
                     }
                 }
+                "variable_declarator" if containers => {
+                    crate::containers::local(self, r, file, node, text)?;
+                }
                 "method_invocation" => {
-                    if logpoints {
-                        self.logpoint(r, file, node, text)?;
+                    if containers {
+                        crate::containers::check(self, r, file, node, text)?;
+                    }
+                    if console {
+                        self.console(r, file, node, text)?;
                     }
                     if results {
                         self.discarded_result(r, file, root, node, text)?;

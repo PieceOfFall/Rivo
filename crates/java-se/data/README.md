@@ -18,7 +18,7 @@ The checked-in table was derived from [Eclipse Temurin](https://adoptium.net/) O
 | File | SHA-256 |
 |---|---|
 | lib/ct.sym | 9cd195ce99c96c3e0e9f22df37906a6a56bce37030574bb4ce00d3c399d942c0 |
-| java-se-8-25.zip | 7506598894b104eb613fec1e2886170a80ec7106e6257bb66dca4a8914bd23df |
+| java-se-8-25.zip | ad983dbebc186803b80685e9601a7ef60403ff5b90b9ca0cd153cdfecdf2aa9d |
 
 ## Format and scope
 
@@ -28,7 +28,7 @@ Each of 64 deflated text entries contains blank-line-separated groups. The first
 
 The separate `hierarchy.txt` entry encodes public ancestor reachability for 4,486 types. Each row starts with a qualified type name, its public availability mask and an incomplete-ancestry mask. Each remaining word pairs an ancestor's zero-based row number with the mask of releases where that relation holds. Masks are hexadecimal, with bit N set for release N. The graph follows package-private intermediate types when the input exposes them. Incomplete paths, unknown types and relationships that depend on an unspecified release provide no negative evidence. The 64 member shards and this hierarchy are byte-identical to the earlier 523,102-byte archive.
 
-The additional 64 entries under `types/` use the same class hash. Each class block stores release masks for its class or interface declaration and 38,372 distinct public method records. Of these, 4,246 are constructors and 5,464 have declared exceptions. An M row stores the static, abstract and varargs bits, the method name, and a JVM Signature attribute or descriptor. C and I rows hold the class signature or direct parents. An F row stores the static bit and field name. There are 6,613 masked field records including 6,400 static fields. The complete archive occupies 1,054,712 bytes.
+The additional 64 entries under `types/` use the same class hash. Each class block stores release masks for its class or interface declaration and 38,372 distinct public method records. Of these, 4,246 are constructors and 5,464 have declared exceptions. An M row stores the static, abstract and varargs bits, the method name, and a JVM Signature attribute or descriptor. C and I rows hold the class signature or direct parents. An F row stores the static bit, field name and generic signature or erased descriptor. The 6,613 public field names on public classes include 6,400 static fields. Two fields in the Image I/O API have a raw array type on Java 8 and a generic array type from Java 9 onwards. Separate release masks preserve these differences in 6,615 rows. The complete archive occupies 1,059,906 bytes.
 
 Lowercase `c` and `i` mark 11 non-public ancestors on public inheritance paths. Each record is limited to releases that actually reach it. The member resolver can follow those edges to read 85 public method and 40 field records, including StringBuilder's inherited substring methods. Top-level type lookup, constructor resolution and the public hierarchy exclude these types.
 
@@ -38,4 +38,4 @@ Regenerate twice and compare the artifacts before changing the baseline. Re-run 
 
 ## Type inference
 
-The Java resolver and API release checker share an in-process cache of these read-only shards. For a parameterized receiver the resolver can instantiate a declared generic method and project type arguments through its parents. The separate erased lookup uses owner, name and arity. It requires every compatible overload, including varargs, to return the same type. A void result, an erased Object or a missing descriptor cannot select an outer overload. This lookup does not verify the SDK's presence or load project classes. Verify availability separately for the configured release.
+The Java resolver and API release checker share an in-process cache of these read-only shards. For a parameterized receiver the resolver can instantiate a declared generic method and project type arguments through its parents. Field types use the same projections. This allows an expression like `System.out.print(value)` to select a `PrintStream` overload without opening a JDK archive. An explicit static field import has priority over a wildcard. Competing wildcard imports from different declaring classes remain ambiguous. The separate erased lookup uses owner, name and arity. It requires every compatible overload, including varargs, to return the same type. A void result, an erased Object or a missing descriptor cannot select an outer overload. This lookup does not verify the SDK's presence or load project classes. Verify availability separately for the configured release.

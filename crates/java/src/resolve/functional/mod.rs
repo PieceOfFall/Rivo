@@ -59,7 +59,7 @@ impl Resolver<'_> {
         let Some(site) = self.db.unit(file).functional_site(offset) else {
             return true;
         };
-        if matches!(site.kind, rivo_syntax::FunctionalKind::MethodRef { .. }) {
+        if !matches!(site.kind, rivo_syntax::FunctionalKind::Lambda(_)) {
             return true;
         }
         self.descriptor(target, release)

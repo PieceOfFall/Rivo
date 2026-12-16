@@ -463,7 +463,7 @@ python3 tools/compat/check_style.py --java-home "$JDK21_HOME"
 python3 tools/compat/check_style.py --java-home "$JDK25_HOME"
 ```
 
-实测 Temurin 8u514、21.0.13 和 25.0.5 均通过。后两者使用 `javac --release 8`。每轮共 767 个样例，生成 818 个 Java 8 类文件。可用 `--suite` 选择下表中的一组或多组。
+实测 Temurin 8u514、21.0.13 和 25.0.5 均通过。后两者使用 `javac --release 8`。每轮共 22 组、1,276 个样例，生成 1,377 个 Java 8 类文件。可用 `--suite` 选择下表中的一组或多组。
 
 | 选项 | 样例 | Java 8 类文件 | IDEA 请求 |
 |---|---:|---:|---:|
@@ -481,6 +481,16 @@ python3 tools/compat/check_style.py --java-home "$JDK25_HOME"
 | `return-contracts` | 78 | 88 | 102 |
 | `assertion-results` | 36 | 44 | 48 |
 | `write-only` | 64 | 65 | 85 |
+| `empty-containers` | 87 | 90 | 114 |
+| `container-flow` | 73 | 75 | 97 |
+| `collection-usage` | 63 | 65 | 84 |
+| `logpoints` | 60 | 61 | 78 |
+| `logpoint-contexts` | 73 | 74 | 97 |
+| `entry-signatures` | 59 | 59 | 77 |
+| `member-checks` | 50 | 81 | 65 |
+| `construction` | 44 | 54 | 59 |
+
+[集合测试](../crates/engine/tests/analysis/java_inspections/containers.rs)分别检查局部空状态和生命周期内的读写关系。分支、循环、别名、集合视图和未知方法均有对照。[声明测试](../crates/engine/tests/analysis/java_inspections/declarations.rs)检查 Java 8 入口、输出流、末尾返回和抑制范围。[成员测试](../crates/engine/tests/analysis/java_inspections/declarations/members.rs)检查重载、声明可见性、委托、函数接口和嵌套访问。额外的同名源文件只参与编译与索引，不增加请求数。
 
 [转换测试](../crates/engine/tests/analysis/java_inspections/casts.rs)经 `lint_files` 核对诊断位置、文本、抑制范围、严重级别和必须保留的转换。原始 `Map`、含通配符的反射构造器和类型变量数组各有一个删除转换后 javac 拒绝编译的对照。常规数组向上转换删除后仍可编译。三套 JDK 均以 Java 8 语义验证。
 

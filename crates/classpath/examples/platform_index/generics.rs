@@ -33,10 +33,12 @@ impl Index {
                 continue;
             }
             if !member.descriptor.starts_with('(') {
-                // Preserve the field's static modifier, never its value.
+                // Only the static bit and declared type are needed. Never
+                // record a field's value or an initializer.
                 let flags = member.flags & 8;
+                let signature = member.signature.unwrap_or(member.descriptor);
                 *group
-                    .entry(format!("F {flags:x} {}", member.name))
+                    .entry(format!("F {flags:x} {} {signature}", member.name))
                     .or_default() |= mask;
                 continue;
             }

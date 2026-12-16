@@ -21,7 +21,13 @@ impl Lang {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub enum FunctionalKind {
     Lambda(u16),
-    MethodRef { type_qualifier: bool },
+    MethodRef {
+        type_qualifier: bool,
+    },
+    /// Terminal type token in a named constructor reference (Type::new).
+    ConstructorRef {
+        token: u32,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -44,7 +50,7 @@ impl FunctionalSite {
     pub fn accepts_arity(&self, count: usize) -> bool {
         match self.kind {
             FunctionalKind::Lambda(n) => n as usize == count,
-            FunctionalKind::MethodRef { .. } => true,
+            FunctionalKind::MethodRef { .. } | FunctionalKind::ConstructorRef { .. } => true,
         }
     }
 }
@@ -374,6 +380,15 @@ impl Unit {
         self.exceptions
             .binary_search_by_key(&local, |(key, _)| *key)
             .map_or(&[], |i| self.exceptions[i].1.as_ref())
+    }
+
+    /// For a named constructor reference, the target descriptor belongs
+    /// to the new keyword, not the type token used for lookup and rename.
+    pub fn constructor_reference_at(&self, token: u32) -> Option<u32> {
+        let i = self.functions.partition_point(|(at, _)| *at < token);
+        let (offset, site) = self.functions.get(i)?;
+        matches!(site.kind, FunctionalKind::ConstructorRef {token: start} if token == start)
+            .then_some(*offset)
     }
 
     /// Functional sites form a sparse, ordered index in source byte coordinates.

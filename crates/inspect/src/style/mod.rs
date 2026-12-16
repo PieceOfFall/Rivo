@@ -8,7 +8,7 @@ mod monitors;
 mod sizes;
 mod strings;
 
-use crate::{Collector, Severity, flow::children, suppression};
+use crate::{Collector, Severity, flow::children, source::unparen, suppression};
 use anyhow::Result;
 use rivo_java::Resolver;
 use tree_sitter::Node;
@@ -108,6 +108,7 @@ impl Checks {
                 }
                 Ok(())
             }
+            "return_statement" if self.jumps => jumps::terminal_return(report, node, text),
             "continue_statement" | "break_statement" if self.jumps => {
                 jumps::check(report, node, text)
             }
@@ -147,16 +148,6 @@ impl Checks {
             _ => Ok(()),
         }
     }
-}
-
-fn unparen(mut value: Node<'_>) -> Node<'_> {
-    while value.kind() == "parenthesized_expression" {
-        let Some(inner) = children(value).next() else {
-            break;
-        };
-        value = inner;
-    }
-    value
 }
 
 fn warn(

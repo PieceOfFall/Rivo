@@ -7,10 +7,14 @@ use crate::{
 use tree_sitter::Node;
 
 pub(crate) fn type_token(creation: Node<'_>) -> Option<Node<'_>> {
-    let mut ty = field(creation, "type")?;
+    terminal_type(field(creation, "type")?)
+}
+
+pub(super) fn terminal_type(mut ty: Node<'_>) -> Option<Node<'_>> {
     for _ in 0..32 {
         ty = match ty.kind() {
-            "type_identifier" => return Some(ty),
+            "type_identifier" | "identifier" => return Some(ty),
+            "field_access" => field(ty, "field")?,
             "generic_type" => ty.named_child(0)?,
             "scoped_type_identifier" | "annotated_type" => {
                 ty.named_child(ty.named_child_count().checked_sub(1)? as u32)?

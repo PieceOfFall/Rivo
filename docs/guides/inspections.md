@@ -34,6 +34,25 @@ public class Example {
 
 `ConstantValue` 还检查已经确定结果的空值比较。条件恒定通常是普通警告，变量当前值确定为空的提示是弱警告。`unused` 包括部分未使用的类、方法、字段、局部变量和参数。使用反射、依赖注入、序列化或生成代码时，应先核对实际调用方。
 
+### 未使用的方法和构造器
+
+`unused` 会检查参数是否在本方法中被读取，包括在 Lambda 中捕获的参数。Java 8 的有效 `main` 和覆写方法保留约定的参数。对常见的公开方法名，跨文件查找可能因候选文件过多而停止，参数检查仍可独立执行。
+
+```java
+import java.util.function.IntFunction;
+
+class RecordKey {
+    RecordKey(int id) { System.out.print(id); }
+    RecordKey(String name) { System.out.print(name); }
+
+    static IntFunction<RecordKey> factory() {
+        return RecordKey::new;
+    }
+}
+```
+
+`IntFunction` 提供一个 `int` 参数。只看这个工程，构造引用使用了第一个构造器，第二个构造器会得到未使用提示。若类只有一个非私有构造器，还会结合类本身的引用来判断。反射和框架注入可能在运行时选择其他构造器，删除前请先核对调用方。
+
 ## 注解与检查配置
 
 识别已解析的 Java 源码中 JetBrains 和 Spring 的部分方法契约。例如 `@Contract("null -> true")` 表示当方法返回 false 时，可以排除参数为 null。返回 true 时还需要检查其他可能。分析不执行该方法。
@@ -119,3 +138,28 @@ Java 8 工程不必先下载依赖源码。只要检查器能在模块类路径�
 `SizeReplaceableByIsEmpty` 先查接收者的零参数方法。Java 8 的 `String` 有 `isEmpty()`，Java 8 的 `CharSequence` 和 `StringBuilder` 没有这个方法。严格模式保留参考 IDE 对某些自定义方法的只读提示。增强模式会额外检查返回类型是否为 `boolean` 或 `Boolean`。自定义容器的两个方法是否语义等价仍需由使用者确认。
 
 `StringOperationCanBeSimplified` 检查部分冗余字符串构造、`toString()` 和截取操作。`ReplaceAllNonRegex` 同时检查模式和替换文本，避免把正则表达式或替换串中的分组引用当作普通文本。所有提示均为只读结果。可通过[对照样例和 JDK 8 检查脚本](../TEST_STRATEGY.md#java-8-声明控制流与字符串)复现。
+
+### 空集合、别名和删除重载
+
+```java
+import java.util.ArrayList;
+import java.util.List;
+
+class Example {
+    static void update() {
+        List<Integer> items = new ArrayList<>(16);
+        items.remove(Integer.valueOf(0));
+        items.remove(0);
+    }
+}
+```
+
+初始容量 16 不会创建元素。按值删除没有效果，按索引删除则会越界。两处都有 `RedundantOperationOnEmptyContainer`，第二处还会报告 `DataFlowIssue`。复制其他集合时不能假定初始大小为零。一次确定执行的 `clear()` 可以恢复空集合判断。对于局部变量，`MismatchedCollectionQueryUpdate` 还会检查是否只有写入、只有查询，或一直在空集合上做无效更新。
+
+### 入口、退出和控制台
+
+* 在 Java 8 工程中，`ConfusingMainMethod` 会提示无法用作标准入口的 `main`。有效的入口可以用 `String[]` 或 `String...` 接收参数。
+* `UnnecessaryReturn` 检查去掉无返回值的 `return` 后是否仍会退出同一个方法、构造器或 Lambda。`finally` 内的返回另由 `ReturnFromFinallyBlock` 提示。
+* 检查配置中的 `UnnecessaryReturn` 对应源码抑制名 `UnnecessaryReturnStatement`，可使用 `//noinspection UnnecessaryReturnStatement` 抑制紧随其后的语句。
+* `ImplicitArrayToString` 检查输出流实际收到的数组类型。打印 `int[]` 会看到对象标识，可以用 `Arrays.toString(values)` 查看元素。打印一维 `char[]` 有单独的重载。
+* `JavaPrintToLogpoint` 是调试建议。它会检查 `System.out.println` 所在的语句和分支，保留可定位的执行位置。
