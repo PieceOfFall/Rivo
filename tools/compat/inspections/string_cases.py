@@ -1,0 +1,81 @@
+"""Java 8 string operations, empty collections and lookalike user methods."""
+from functools import partial
+
+from . import null_cases
+
+
+def predicate(condition, before="String s = args[0];"):
+    return f'{before} return {condition} ? 7 : 3;'
+
+
+BODIES = {
+    'LengthZero': predicate('s.length() == 0'),
+    'LengthNotZero': predicate('s.length()!=0'),
+    'LengthPositive': predicate('s.length() > 0'),
+    'LengthNegative': predicate('s.length() < 0'),
+    'LengthLessOne': predicate('s.length() < 1'),
+    'LengthAtMost': predicate('s.length() <= 0'),
+    'LengthAtLeast': predicate('s.length() >= 1'),
+    'LengthTwo': predicate('s.length() == 2'),
+    'LengthParentheses': predicate('(s.length()) == (0)'),
+    'LengthUnary': predicate('!(s.length() == 0)'),
+    'LengthLeft': predicate('0 == s.length()'),
+    'LengthLeftNot': predicate('0 != s.length()'),
+    'LengthLeftLess': predicate('0 < s.length()'),
+    'LengthLeftOne': predicate('1 <= s.length()'),
+    'LengthLong': predicate('s.length() == 0L'),
+    'LengthMath': predicate('s.length() > 1 - 1'),
+    'LengthConstant': predicate('s.length() == n', 'String s=args[0]; final int n=0;'),
+    'LengthChained': predicate('s.trim().length() == 0'),
+    'LengthElement': predicate('args[0].length()==0', ''),
+    'LengthArray': predicate('args.length == 0', ''),
+    'LengthSequence': predicate('s.length()==0', 'CharSequence s = args[0];'),
+    'LengthBuilder': predicate('s.length()==0', 'StringBuilder s = new StringBuilder(args[0]);'),
+    'LengthUser': predicate('s.length()==0', 'class S {int length(){return args.length;}} S s=new S();'),
+    'LengthUserEmpty': predicate('s.length()==0', 'class S {int length(){return args.length;} boolean isEmpty(){return false;}} S s=new S();'),
+    'LengthSuppressed': 'String s=args[0];\n//noinspection SizeReplaceableByIsEmpty\nreturn s.length()==0?7:3;',
+    'LengthNullOr': predicate('s == null || s.length()==0'),
+    'LengthNullAnd': predicate('s != null && s.length() != 0'),
+    'LengthLiteral': predicate('"".length() == 0', ''),
+    'SizeList': predicate('s.size() == 0', 'java.util.List<String> s=java.util.Arrays.asList(args);'),
+    'SizeSet': predicate('s.size() > 0', 'java.util.Set<String> s=new java.util.HashSet<>(java.util.Arrays.asList(args));'),
+    'SizeMap': predicate('s.size()==0', 'java.util.Map<String,String> s=System.getenv();'),
+    'SizeCollection': predicate('s.size()!=0', 'java.util.Collection<String> s=java.util.Arrays.asList(args);'),
+    'SizeListCall': predicate('java.util.Arrays.asList(args).size() == 0', ''),
+    'SizeUser': predicate('s.size()==0', 'class S {int size(){return args.length;}} S s=new S();'),
+    'SizeUserEmpty': predicate('s.size()==0', 'class S {int size(){return args.length;} boolean isEmpty(){return false;}} S s=new S();'),
+    'ValueSelf': 'String s=args[0]; return s.toString().length();',
+    'ValueField': 'return args[0].trim().toString().length();',
+    'ValueObject': 'Object s=args[0]; return s.toString().length();',
+    'ValueStringOf': 'return String.valueOf(args[0]).length();',
+    'ValueNew': 'return new String(args[0]).length();',
+    'ValueLiteral': 'return "test".toString().length();',
+    'ValueSuppressed': '//noinspection StringOperationCanBeSimplified\nreturn args[0].toString().length();',
+    'CutZero': 'return args[0].substring(0).length();',
+    'CutAll': 'String s=args[0]; return s.substring(0,s.length()).length();',
+    'CutTail': 'String s=args[0]; return s.substring(1,s.length()).length();',
+    'CutOther': 'String s=args[0]; return s.substring(0,args[1].length()).length();',
+    'CutNone': 'String s=args[0]; return s.substring(s.length()).length();',
+    'CutOne': 'return args[0].substring(1).length();',
+    'ConcatEmpty': 'return args[0].concat("").length();',
+    'TrimTwice': 'return args[0].trim().trim().length();',
+    'ReplaceSame': 'return args[0].replace("x","x").length();',
+    'ReplaceLiteral': 'return args[0].replaceAll("hello","hi").length();',
+    'ReplaceSpaces': 'return args[0].replaceAll(" ","_").length();',
+    'ReplaceChar': 'return args[0].replaceAll("x","y").length();',
+    'ReplaceDot': 'return args[0].replaceAll(".","b").length();',
+    'ReplaceWild': 'return args[0].replaceAll("a+","b").length();',
+    'ReplaceDigit': r'return args[0].replaceAll("\\d","b").length();',
+    'ReplaceEscaped': r'return args[0].replaceAll("\\.","b").length();',
+    'ReplaceEscapedSpace': r'return args[0].replaceAll("\\s","b").length();',
+    'ReplaceGroup': 'return args[0].replaceAll("a","$0").length();',
+    'ReplaceDynamic': 'return args[0].replaceAll(args[1],"x").length();',
+    'ReplaceDynamicValue': 'return args[0].replaceAll("x",args[1]).length();',
+    'ReplaceFirst': 'return args[0].replaceFirst("hello","hi").length();',
+    'ReplaceUnicode': 'return args[0].replaceAll("中文","英文").length();',
+    'ReplaceEmpty': 'return args[0].replaceAll("","test").length();',
+    'ReplaceSuppressed': '//noinspection ReplaceAllNonRegex\nreturn args[0].replaceAll("x","z").length();',
+}
+
+extend = partial(null_cases.extend, bodies=BODIES)
+cases = partial(null_cases.cases, bodies=BODIES)

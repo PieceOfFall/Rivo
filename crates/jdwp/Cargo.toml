@@ -1,0 +1,15 @@
+[package]
+name = "rivo-jdwp"
+description = "Bounded local JVM debugger wire protocol"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

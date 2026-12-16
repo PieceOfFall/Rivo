@@ -1,0 +1,23 @@
+[package]
+name = "rivo-profiler"
+description = "Headless JVM profiling and bounded, offline JFR analysis"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+rivo-core.workspace = true
+rivo-java.workspace = true
+rivo-java-se.workspace = true
+rivo-process.workspace = true
+rivo-project.workspace = true
+rivo-run.workspace = true
+rivo-toolchain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true

@@ -1,0 +1,56 @@
+"""JDK 8 loop invariants, continue targets, jumps, and suppression keys."""
+from functools import partial
+
+from . import null_cases
+
+BODIES = {
+    'IfHiddenBody': '//noinspection StatementWithEmptyBody\nif(args.length==1){}return 1;',
+    'IfHiddenEmpty': '//noinspection EmptyStatement\nif(args.length==2){}return 2;',
+    'IfBothSemi': 'if(args.length>2);else;return 3;',
+    'IfMultiSemi': 'if(args.length>1){;;}return 4;',
+    'AloneSemi': ';return args.length;',
+    'BeforeIf': 'if(args.length>3)return 3; ;return args.length;',
+    'SemiAfterLoop': 'for(String arg:args)System.err.println(arg);;return 1;',
+    'EmptySynchronized': '//noinspection EmptySynchronizedStatement\nsynchronized(Runnable.class){}return 5;',
+    'HiddenSync': '//noinspection SynchronizationOnLocalVariableOrMethodParameter\nsynchronized(args){}return 6;',
+    'ContinueFor': 'for(String s:args){if(s==null)continue;else return 1;}return 0;',
+    'ContinueIfLoop': 'while(args.length>3){if(args[0]==null)continue;else break;}return args.length;',
+    'ContinueSwitch': 'for(int i=0;i<args.length;i++){switch(args[i]){case "skip":continue;default:return i;}}return 0;',
+    'ContinueBlock': 'for(String s:args){if(s.isEmpty()){System.out.print(s);continue;}}return 1;',
+    'ContinueWithFinally': 'for(String s:args){try{if(s.isEmpty())continue;}finally{System.out.print(s);}}return 2;',
+    'BreakSwitchTail': 'switch(args[0]){case "1":return 0;case "2":break;default:break;}return args.length;',
+    'BreakBlockMid': 'here:{if(args.length>2)break here;return 1;}return 2;',
+    'BreakIf': 'here:if(args.length>2){System.err.print(args.length);break here;}return 1;',
+    'BreakInnerLabel': 'outer:for(String s:args){switch(s){case "end":break outer;default:System.err.print(s);}}return 0;',
+    'ContinueOverSwitch': 'outer:for(String s:args){switch(s){case "skip":continue outer;default:System.err.print(s);}}return 0;',
+    'ContinueLabel': 'x:for(String s:args){if(s==null)continue x;System.err.print(s);}return 2;',
+    'CountNormal': 'int n=args.length;while(n>0){n--;}return n;',
+    'CountOutput': 'int n=args.length;while(n>0){System.out.println(n);}return n;',
+    'CountBreak': 'int n=args.length;while(n>0){if(n==10)break;}return n;',
+    'CountReturn': 'int n=args.length;while(n>0){if(n==1)return n;}return 0;',
+    'CountThrow': 'int n=args.length;while(n>0){if(n==1)throw new Error();}return n;',
+    'CountContinue': 'int n=args.length;while(n>0){if(n==1)continue;n--;}return n;',
+    'CountFor': 'int n=args.length;for(int i=0;n>1;i++){System.err.print(i);}return n;',
+    'CountForBoth': 'int n=args.length;for(int i=0;i<n;i++){System.err.print(n);}return n;',
+    'CountForEither': 'int n=args.length;for(int i=0;i<5&&n!=0;i++){System.err.print(i);}return n;',
+    'CountForOr': 'int n=args.length;for(int i=0;i<5||n!=0;i++){System.err.print(i);}return n;',
+    'CountDo': 'int n=args.length;do{System.err.print(n);}while(n>0);return n;',
+    'CountArrayLength': 'while(args.length>0){args[0]="";}return 2;',
+    'CountArray': 'while(args[0]!=null){System.out.print(3);}return 0;',
+    'CountArraySet': 'while(args[0]!=null){args[0]=null;}return 0;',
+    'CountString': 'String s=args[0];while(s.length()>3){System.err.print(s);}return 0;',
+    'CountList': 'java.util.List<String> list=java.util.Arrays.asList(args);while(!list.isEmpty()){System.err.print(list);}return 1;',
+    'CountGetter': 'while(System.nanoTime()<5){System.err.print(5);}return 1;',
+    'CountIncr': 'int n=args.length;while(n-->0){System.err.print(n);}return n;',
+    'CountCondition': 'int n=args.length;String s=args[0];while(n>0&&s!=null){System.err.print(2);}return 1;',
+    'CountHidden': '//noinspection LoopConditionNotUpdatedInsideLoop\nwhile(args.length>2){System.err.print(2);}return 1;',
+    'ForeverDo': 'do{System.err.print(args.length);}while(true);',
+    'ForeverWhile': 'while(true){System.err.print(args.length);}',
+    'ForeverIf': 'while(true){if(args.length==1)return 1;}',
+    'ForeverThrow': 'while(true){if(args.length>2)throw new Error();}',
+    'ForeverFor': 'for(;true;){System.err.print(args.length);}',
+    'ForeverBreak': 'while(true){if(args.length==1)break;}return 0;',
+}
+
+extend = partial(null_cases.extend, bodies=BODIES)
+cases = partial(null_cases.cases, bodies=BODIES)

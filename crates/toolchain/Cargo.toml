@@ -1,0 +1,23 @@
+[package]
+name = "rivo-toolchain"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+directories = "6"
+regex.workspace = true
+rivo-core.workspace = true
+rivo-process.workspace = true
+rivo-project.workspace = true
+serde.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
+sha2 = "0.11"
+serde_json.workspace = true

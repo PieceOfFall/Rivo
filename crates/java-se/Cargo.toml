@@ -1,0 +1,16 @@
+[package]
+name = "rivo-java-se"
+description = "Offline Java SE API signatures and JVM descriptor decoding"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+parking_lot.workspace = true
+rivo-core.workspace = true
+zip.workspace = true

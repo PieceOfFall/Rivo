@@ -1,0 +1,13 @@
+// Supply the default toolchain while leaving an explicit project choice intact.
+allprojects { project ->
+    [Test, JavaExec].each { type ->
+        project.tasks.withType(type).configureEach {
+            environment 'JAVA_HOME', System.getProperty('rivo.project.java.home')
+        }
+    }
+    project.pluginManager.withPlugin('java-base') {
+        project.extensions.getByType(org.gradle.api.plugins.JavaPluginExtension)
+            .toolchain.languageVersion.convention(JavaLanguageVersion.of(
+                Integer.parseInt(System.getProperty('rivo.project.java'))))
+    }
+}

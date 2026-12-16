@@ -1,0 +1,23 @@
+[package]
+name = "rivo-data"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+rivo-core.workspace = true
+rivo-db-core.workspace = true
+rivo-process.workspace = true
+tokio.workspace = true
+tempfile.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+encoding_rs = "0.8"
+calamine = "0.40"
+rust_xlsxwriter = "0.106"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }

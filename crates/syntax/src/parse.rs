@@ -1,0 +1,213 @@
+use crate::{Diagnostic, Kind, Lang, Span, Symbol, Unit};
+use anyhow::{Context, Result, ensure};
+use rivo_core::{Budget, MAX_FILE_BYTES};
+use std::ops::ControlFlow;
+use tree_sitter::{Node, ParseOptions, Parser, Tree};
+
+pub fn syntax_tree(lang: Lang, src: &str, budget: &Budget) -> Result<Tree> {
+    budget.check()?;
+    ensure!(
+        src.len() as u64 <= MAX_FILE_BYTES,
+        "Source file exceeds size limit"
+    );
+    let first = parse_once(lang, src, budget)?;
+    if first.root_node().has_error()
+        && let Some(adjusted) = crate::recovery::retry(lang, src, &first)
+        && let recovered = parse_once(lang, &adjusted, budget)?
+        && !recovered.root_node().has_error()
+    {
+        return Ok(recovered);
+    }
+    if lang == Lang::Kotlin
+        && let Some(corrected) = crate::kotlin_recovery::retry(&first, src, budget)?
+    {
+        return Ok(corrected);
+    }
+    Ok(first)
+}
+pub(super) fn parse_once(lang: Lang, src: &str, budget: &Budget) -> Result<Tree> {
+    let mut parser = Parser::new();
+    let language = match lang {
+        Lang::Java => tree_sitter_java::LANGUAGE,
+        Lang::Kotlin => tree_sitter_kotlin_ng::LANGUAGE,
+    };
+    parser.set_language(&language.into())?;
+    let mut stop = |_: &tree_sitter::ParseState| {
+        if budget.check().is_err() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    let adjusted = match lang {
+        Lang::Kotlin => crate::kotlin_recovery::lexer_input(src),
+        Lang::Java => None,
+    };
+    let src = adjusted.as_deref().unwrap_or(src);
+    let opts = ParseOptions::new().progress_callback(&mut stop);
+    let tree = parser.parse_with_options(&mut |i, _| &src.as_bytes()[i..], None, Some(opts));
+    budget.check()?;
+    tree.context("Failed to parse source")
+}
+
+pub(crate) fn child<'a>(node: Node<'a>, kind: &str) -> Option<Node<'a>> {
+    node.named_children(&mut node.walk())
+        .find(|n| n.kind() == kind)
+}
+pub(crate) fn field<'a>(node: Node<'a>, kind: &str) -> Option<Node<'a>> {
+    node.child_by_field_name(kind)
+}
+pub(crate) struct Extractor<'s> {
+    pub src: &'s str,
+    pub unit: Unit,
+}
+impl<'s> Extractor<'s> {
+    pub fn text(&self, node: Node<'_>) -> &'s str {
+        &self.src[node.byte_range()]
+    }
+    pub fn at(&self, node: Node<'_>) -> Span {
+        let p = node.start_position();
+        let byte = node.start_byte();
+        let prefix = &self.src[byte - p.column..byte];
+        Span {
+            start: byte as u32,
+            end: node.end_byte() as u32,
+            line: (p.row + 1) as u32,
+            column: (1 + prefix.encode_utf16().count()) as u32,
+        }
+    }
+    pub fn symbol(&self, kind: Kind, node: Node<'_>, name: Node<'_>, owner: Option<u32>) -> Symbol {
+        let mut first = node;
+        if let Some(prev) = node.prev_named_sibling()
+            && matches!(
+                prev.kind(),
+                "block_comment" | "multiline_comment" | "line_comment"
+            )
+            && (self.text(prev).starts_with("/**") || self.text(prev).starts_with("///"))
+        {
+            first = prev;
+            while self.text(first).starts_with("///")
+                && let Some(line) = first.prev_named_sibling()
+                && line.kind() == "line_comment"
+                && self.text(line).starts_with("///")
+            {
+                first = line;
+            }
+        }
+        let start = self.at(first);
+        let end = node.end_position();
+        let end_column = self.src[node.end_byte() - end.column..node.end_byte()]
+            .encode_utf16()
+            .count() as u32
+            + 1;
+        let declaration = crate::DeclarationRange {
+            start_line: start.line,
+            start_column: start.column,
+            end_line: end.row as u32 + 1,
+            end_column,
+        };
+        Symbol {
+            declaration,
+            name: self.text(name).trim_matches('`').to_owned(),
+            kind,
+            at: self.at(name),
+            extent: node.start_byte() as u32..node.end_byte() as u32,
+            owner,
+            ty: String::new(),
+            params: vec![],
+            type_params: vec![],
+            parents: vec![],
+            annotations: vec![],
+            flags: vec![],
+            value: Default::default(),
+        }
+    }
+    pub fn add(&mut self, symbol: Symbol) -> u32 {
+        let id = self.unit.symbols.len() as u32;
+        self.unit.symbols.push(symbol);
+        id
+    }
+}
+
+pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
+    let tree = syntax_tree(lang, source, budget)?;
+    let unit = Unit {
+        lang,
+        hash: *blake3::hash(source.as_bytes()).as_bytes(),
+        package: String::new(),
+        imports: vec![],
+        hidden_instance_members: false,
+        type_attrs: Default::default(),
+        parameter_attrs: Default::default(),
+        type_bounds: Default::default(),
+        local_types: Vec::new(),
+        anonymous_sites: Default::default(),
+        symbols: vec![],
+        functions: Default::default(),
+        exceptions: Vec::new(),
+        delegates: Vec::new(),
+        lookups: Vec::new(),
+        refs: vec![],
+        diagnostics: vec![],
+    };
+    let mut extract = Extractor { src: source, unit };
+    let mut stack = vec![(tree.root_node(), None)];
+    let mut steps = 0;
+    while let Some((node, owner)) = stack.pop() {
+        steps += 1;
+        if steps % 512 == 0 {
+            budget.check()?
+        }
+        if (node.is_error() || node.is_missing())
+            && extract.unit.diagnostics.len() < 256
+            && !crate::recovery::empty_collection(lang, node, source)
+        {
+            let message = if node.is_missing() {
+                format!("Missing {}", node.kind())
+            } else {
+                format!(
+                    "Unexpected syntax near {}",
+                    extract.text(node).chars().take(60).collect::<String>()
+                )
+            };
+            let at = extract.at(node);
+            extract.unit.diagnostics.push(Diagnostic { at, message });
+        }
+        crate::uses::record(&mut extract, node, owner);
+        let before = extract.unit.symbols.len();
+        let next = match lang {
+            Lang::Java => crate::java::visit(&mut extract, node, owner),
+            Lang::Kotlin => crate::kotlin::visit(&mut extract, node, owner),
+        };
+        // A Java field declaration can contain multiple declarators.
+        // Each initializer belongs to its field, even on a shared line.
+        let fields = lang == Lang::Java && node.kind() == "field_declaration";
+        let mut declared = before..extract.unit.symbols.len();
+        let start = stack.len();
+        for kid in node
+            .children(&mut node.walk())
+            .filter(|n| n.is_named() || n.is_missing())
+        {
+            let child_owner = if fields
+                && kid.kind() == "variable_declarator"
+                && kid.child_by_field_name("name").is_some()
+            {
+                declared.next().map(|i| i as u32).or(next)
+            } else {
+                next
+            };
+            stack.push((kid, child_owner));
+        }
+        stack[start..].reverse();
+    }
+    // A method reference is visited before any lambdas in its qualifier.
+    extract
+        .unit
+        .functions
+        .sort_unstable_by_key(|&(offset, _)| offset);
+    extract.unit.functions.shrink_to_fit();
+    if lang == Lang::Java && source.contains("\\u") {
+        crate::java_identifiers::normalize(&mut extract.unit, budget)?;
+    }
+    Ok(extract.unit)
+}

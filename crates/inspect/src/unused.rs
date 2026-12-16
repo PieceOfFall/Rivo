@@ -1,0 +1,245 @@
+//! Conservative unused-declaration checks. Dynamic framework entry points,
+//! possible bindings and unresolved calls are evidence against a warning.
+mod spring;
+use crate::{Collector, Severity};
+use anyhow::Result;
+use rivo_java::{Resolver, SymbolId};
+use rivo_syntax::{Expr, Kind, Lang, Symbol, Unit, UseKind, is_main};
+use std::collections::HashSet;
+
+const REFERENCE_LIMIT: usize = 512;
+
+fn possibly_invoked_by_framework(unit: &Unit, s: &Symbol) -> bool {
+    s.annotations
+        .iter()
+        .any(|a| s.kind != Kind::Method || crate::nullability::declared(unit, a).is_none())
+}
+
+fn candidate(r: &Resolver<'_>, id: SymbolId, active: &HashSet<u32>, level: Option<u16>) -> bool {
+    let s = r.db.symbol(id);
+    if possibly_invoked_by_framework(r.db.unit(id.file), s)
+        || s.name == "_"
+        || s.name.starts_with("ignored")
+        || s.has_flag("native")
+        || matches!(
+            s.name.as_str(),
+            "serialVersionUID"
+                | "serialPersistentFields"
+                | "readObject"
+                | "writeObject"
+                | "readResolve"
+                | "writeReplace"
+                | "readObjectNoData"
+        )
+    {
+        return false;
+    }
+    if s.kind.is_type() {
+        return s.owner.is_none() && !active.contains(&id.local);
+    }
+    let Some(owner) = r.db.owner_type(id) else {
+        return false;
+    };
+    let parent = r.db.symbol(owner);
+    if !parent.annotations.is_empty() || parent.kind == Kind::Annotation {
+        return false;
+    }
+    match s.kind {
+        Kind::Method => {
+            if is_main(s, Lang::Java, level) {
+                return false;
+            }
+            if s.has_flag("private") || s.has_flag("static") {
+                return true;
+            }
+            if parent
+                .parents
+                .iter()
+                .any(|p| r.db.types_named(&r.type_name(owner, p)).is_empty())
+            {
+                return false;
+            }
+            let same_name = r.db.named(&s.name);
+            same_name.len() <= REFERENCE_LIMIT
+                && !same_name
+                    .iter()
+                    .any(|&other| r.overrides(id, other) || r.overrides(other, id))
+        }
+        Kind::Field | Kind::Constant => !matches!(parent.kind, Kind::Enum | Kind::Record),
+        _ => false,
+    }
+}
+
+fn label(r: &Resolver<'_>, id: SymbolId, s: &Symbol) -> String {
+    let mut category = match s.kind {
+        Kind::Method => "Method",
+        Kind::Field | Kind::Constant => "Field",
+        Kind::Interface => "Interface",
+        Kind::Enum => "Enum",
+        Kind::Record => "Record",
+        Kind::Annotation => "Annotation",
+        _ => "Class",
+    }
+    .to_owned();
+    if s.has_flag("private") {
+        category = format!("Private {}", category.to_ascii_lowercase());
+    }
+    let mut ident = s.name.clone();
+    if s.kind == Kind::Method {
+        ident.push('(');
+        let params = s
+            .params
+            .iter()
+            .map(|p| r.java_type_text(id, &p.ty))
+            .collect::<Vec<_>>();
+        ident.push_str(&params.join(", "));
+        ident.push(')');
+    }
+    format!("{category} '{ident}' is never used")
+}
+
+impl Collector<'_> {
+    /// References are sorted by byte offset. Search the actual method body,
+    /// including captured reads, rather than other functions with similar names.
+    fn unused_parameters(
+        &mut self,
+        unit: &Unit,
+        method: &Symbol,
+        root: tree_sitter::Node<'_>,
+    ) -> Result<()> {
+        if method.params.is_empty()
+            || method.has_flag("abstract")
+            || method.has_flag("public")
+            || method.has_flag("protected")
+        {
+            return Ok(());
+        }
+        let Some(body) = crate::declarations::declaration(root, method)
+            .and_then(|d| d.child_by_field_name("body"))
+        else {
+            return Ok(());
+        };
+        let first = unit
+            .refs
+            .partition_point(|r| r.at.start < body.start_byte() as u32);
+        let last = unit
+            .refs
+            .partition_point(|r| r.at.start < body.end_byte() as u32);
+        let mut present = HashSet::new();
+        for (index, reference) in unit.refs[first..last].iter().enumerate() {
+            if index.is_multiple_of(512) {
+                self.budget.check()?;
+            }
+            if reference.kind == UseKind::Value && reference.receiver == Expr::Unqualified {
+                present.insert(reference.name.as_str());
+            }
+        }
+        for param in &method.params {
+            if param.name == "_"
+                || param.name.starts_with("ignored")
+                || param.name.starts_with("unused")
+                || present.contains(param.name.as_str())
+                || !unit.parameter_annotations(param).is_empty()
+            {
+                continue;
+            }
+            self.add(
+                self.lines.position(param.at.start as usize)?,
+                Severity::Warning,
+                Some("unused"),
+                format!("Parameter '{}' is never used", param.name),
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn unused_declarations(
+        &mut self,
+        r: &mut Resolver<'_>,
+        file: u32,
+        level: Option<u16>,
+        root: tree_sitter::Node<'_>,
+    ) -> Result<()> {
+        if self
+            .profile
+            .level("unused", Severity::Warning)
+            .is_none_or(|s| s < self.minimum)
+        {
+            return Ok(());
+        }
+        let db = r.db;
+        let unit = db.unit(file);
+        let active = unit
+            .symbols
+            .iter()
+            .filter(|s| is_main(s, unit.lang, level) || possibly_invoked_by_framework(unit, s))
+            .filter_map(|s| s.owner)
+            .collect::<HashSet<_>>();
+        for (n, s) in unit.symbols.iter().enumerate() {
+            if n % 32 == 0 {
+                self.budget.check()?;
+            }
+            let id = SymbolId {
+                file,
+                local: n as u32,
+            };
+            if !candidate(r, id, &active, level) {
+                continue;
+            }
+            let refs = db.references_named(&s.name);
+            if refs.len() > REFERENCE_LIMIT {
+                continue;
+            }
+            // Ignore same-name overloads when they are bound. If a reference
+            // cannot be resolved, do not infer the target is unused.
+            let seen = refs.iter().any(|&site| {
+                let v = db.reference(site);
+                if s.kind == Kind::Method
+                    && !matches!(
+                        v.kind,
+                        UseKind::Call | UseKind::MethodRef | UseKind::MethodLookup
+                    )
+                {
+                    return false;
+                }
+                if s.kind.is_type()
+                    && !matches!(
+                        v.kind,
+                        UseKind::Type | UseKind::New | UseKind::Value | UseKind::ClassLookup
+                    )
+                {
+                    return false;
+                }
+                if matches!(v.kind, UseKind::MethodLookup | UseKind::ClassLookup) {
+                    return r.lookup_may_reference(site, id);
+                }
+                r.definition(site).is_none_or(|d| {
+                    d.symbol == id
+                        || (s.kind.is_type()
+                            && db.symbol(d.symbol).kind == Kind::Constructor
+                            && db.owner_type(d.symbol) == Some(id))
+                })
+            });
+            if seen
+                && s.kind == Kind::Method
+                && db.owner_type(id).is_some_and(|owner| {
+                    !matches!(db.symbol(owner).kind, Kind::Interface | Kind::Annotation)
+                })
+            {
+                self.unused_parameters(unit, s, root)?;
+            }
+            if !seen && s.kind == Kind::Method && spring::invoked(r, id, self.budget)? {
+                continue;
+            }
+            if !seen {
+                let at = self.lines.position(s.at.start as usize)?;
+                let len = self.problems.len();
+                self.add(at, Severity::Warning, Some("unused"), label(r, id, s));
+                if let Some(problem) = self.problems.get_mut(len) {
+                    problem.end_line = s.declaration.end_line as usize;
+                }
+            }
+        }
+        Ok(())
+    }
+}

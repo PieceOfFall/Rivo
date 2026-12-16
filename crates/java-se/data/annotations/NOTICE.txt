@@ -1,0 +1,8 @@
+This software includes code from IntelliJ IDEA
+Copyright (C) JetBrains s.r.o.
+https://www.jetbrains.com/idea/
+
+Rivo uses only the Java SDK external annotation metadata from the IntelliJ
+Community source distribution. The table is a modified representation,
+generated from the source files listed in source-blobs.txt. Its inclusion
+does not imply endorsement by JetBrains. See Apache-2.0.txt.

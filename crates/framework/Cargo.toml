@@ -1,0 +1,25 @@
+[package]
+name = "rivo-framework"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+regex.workspace = true
+saphyr-parser.workspace = true
+sqlparser.workspace = true
+globset.workspace = true
+rivo-java.workspace = true
+rivo-syntax.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+anyhow.workspace = true
+quick-xml.workspace = true
+rivo-core.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,26 @@
+[package]
+name = "rivo-coverage"
+description = "Collect JVM line coverage and retain queryable reports"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+regex.workspace = true
+roxmltree.workspace = true
+rivo-classpath.workspace = true
+rivo-core.workspace = true
+rivo-java.workspace = true
+rivo-project.workspace = true
+rivo-process.workspace = true
+rivo-run.workspace = true
+rivo-toolchain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+uuid.workspace = true

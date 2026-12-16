@@ -1,0 +1,32 @@
+[package]
+name = "rivo-java"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rivo-java-se.workspace = true
+rivo-project.workspace = true
+rivo-syntax.workspace = true
+postcard = { version = "1", features = ["alloc"] }
+anyhow.workspace = true
+blake3.workspace = true
+parking_lot.workspace = true
+rayon.workspace = true
+redb.workspace = true
+rivo-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tree-sitter.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+inotify.workspace = true
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+notify.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

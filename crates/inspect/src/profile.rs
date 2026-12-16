@@ -1,0 +1,80 @@
+use crate::Severity;
+use anyhow::Result;
+use rivo_core::{Budget, Project};
+use roxmltree::{Document, ParsingOptions};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub struct Profile {
+    rules: BTreeMap<String, Option<Severity>>,
+}
+impl Profile {
+    pub fn read(p: &Project, budget: &Budget) -> Result<Self> {
+        let mut profile = Self::default();
+        let paths = p.direct_files(".idea/inspectionProfiles", budget)?;
+        let selected =
+            if let Some(text) = p.snapshot(".idea/inspectionProfiles/profiles_settings.xml")? {
+                let doc = Document::parse_with_options(
+                    &text,
+                    ParsingOptions {
+                        nodes_limit: 100_000,
+                        ..Default::default()
+                    },
+                )?;
+                doc.descendants()
+                    .find(|n| n.attribute("name") == Some("PROJECT_PROFILE"))
+                    .and_then(|n| n.attribute("value"))
+                    .map(str::to_string)
+            } else {
+                None
+            }
+            .unwrap_or_else(|| "Project Default".into());
+        for path in paths {
+            if path.extension().is_none_or(|s| s != "xml")
+                || !path
+                    .file_stem()
+                    .is_some_and(|v| v.to_string_lossy().replace('_', " ") == selected)
+            {
+                continue;
+            }
+            let raw = p.text(path)?;
+            let doc = Document::parse_with_options(
+                &raw,
+                ParsingOptions {
+                    nodes_limit: 200_000,
+                    ..Default::default()
+                },
+            )?;
+            for tool in doc
+                .descendants()
+                .filter(|n| n.has_tag_name("inspection_tool"))
+            {
+                if let Some(id) = tool.attribute("class") {
+                    let level = if tool.attribute("enabled") == Some("false")
+                        || tool.attribute("enabled_by_default") == Some("false")
+                    {
+                        None
+                    } else {
+                        match tool.attribute("level") {
+                            Some("ERROR") => Some(Severity::Error),
+                            Some("DEBUGGER_SUGGESTION") => Some(Severity::DebuggerSuggestion),
+                            Some("WEAK WARNING" | "WEAK_WARNING") => Some(Severity::WeakWarning),
+                            _ => Some(Severity::Warning),
+                        }
+                    };
+                    profile.rules.insert(id.into(), level);
+                }
+            }
+        }
+        Ok(profile)
+    }
+    pub(crate) fn promotes_warnings(&self) -> bool {
+        self.rules
+            .values()
+            .any(|level| *level == Some(Severity::Error))
+    }
+
+    pub(crate) fn level(&self, id: &str, default: Severity) -> Option<Severity> {
+        self.rules.get(id).cloned().unwrap_or(Some(default))
+    }
+}

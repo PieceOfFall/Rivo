@@ -1,0 +1,23 @@
+[package]
+name = "rivo-format"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+globset.workspace = true
+rivo-core.workspace = true
+rivo-syntax.workspace = true
+rivo-inspect.workspace = true
+rivo-toolchain.workspace = true
+rivo-process.workspace = true
+tokio.workspace = true
+tempfile.workspace = true
+roxmltree.workspace = true
+similar.workspace = true
+tree-sitter.workspace = true
+serde_json.workspace = true

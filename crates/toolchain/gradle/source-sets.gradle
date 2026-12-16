@@ -1,0 +1,63 @@
+// Gradle's public JVM API is the authority for variants and file ordering.
+// Rust validates this temporary export and controls caching and execution.
+import groovy.json.JsonOutput
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+
+if (gradle.parent != null) return
+
+gradle.projectsEvaluated {
+    def selected = System.getProperty('rivo.model.project')
+    def projects = gradle.rootProject.allprojects.findAll {
+        (!selected || selected == it.path) && it.extensions.findByName('sourceSets')?.findByName('main') != null
+    }
+    def launch = System.getProperty('rivo.model.launch') == 'true'
+    def destination = new File(System.getProperty('rivo.model.output'))
+    gradle.rootProject.tasks.register('rivoExportSourceSets') { task ->
+        if (launch) {
+            projects.each { p -> task.dependsOn(p.sourceSets.main.runtimeClasspath) }
+        }
+        task.doLast {
+            def rows = projects.collect { p ->
+                def main = p.sourceSets.main
+                def test = p.sourceSets.findByName('test')
+                def target = { source ->
+                    if (source == null) return null
+                    def compiler = p.tasks.findByName(source.compileJavaTaskName)
+                    if (compiler == null) return null
+                    def release = compiler.options.hasProperty('release') ? compiler.options.release.orNull : null
+                    JavaVersion.toVersion(release ?: compiler.targetCompatibility).majorVersion.toInteger()
+                }
+                def paths = [:]
+                def collect = { key, files, configuration ->
+                    def ids = [:]
+                    p.configurations.getByName(configuration).incoming.artifacts.artifacts.each { a ->
+                        def id = a.id.componentIdentifier
+                        if (id instanceof ModuleComponentIdentifier) {
+                            ids[a.file] = [name: id.group + ':' + id.module, version: id.version]
+                        } else if (id instanceof ProjectComponentIdentifier) {
+                            ids[a.file] = [project: id.projectPath]
+                        }
+                    }
+                    paths[key] = files.files.collect { file ->
+                        [file: file.absolutePath] + (ids[file] ?: [:])
+                    }
+                }
+                collect('runtime', main.runtimeClasspath, main.runtimeClasspathConfigurationName)
+                if (!launch) {
+                    collect('compile', main.compileClasspath, main.compileClasspathConfigurationName)
+                    if (test != null) {
+                        collect('testCompile', test.compileClasspath, test.compileClasspathConfigurationName)
+                        collect('test', test.runtimeClasspath, test.runtimeClasspathConfigurationName)
+                    }
+                }
+                [name: p.name, path: p.path, dir: p.projectDir.absolutePath,
+                 release: target(main), test_release: target(test),
+                 test_outputs: test == null ? [] : test.output.files*.absolutePath,
+                 sources: main.allSource.srcDirs*.absolutePath, outputs: main.output.files*.absolutePath,
+                 tests: test == null ? [] : test.allSource.srcDirs*.absolutePath, paths: paths]
+            }
+            destination.setText(JsonOutput.toJson([version: gradle.gradleVersion, modules: rows]), 'UTF-8')
+        }
+    }
+}

@@ -1,0 +1,55 @@
+//! The strict Java tree displays a method with the class's name under
+//! the same path as a constructor. Only the presentation layer shares this
+//! identity. The resolver and enhanced mode retain the real declarations.
+use super::{Resolver, Snapshot, SymbolId};
+use crate::resolve::Ty;
+use rivo_syntax::{Kind, Lang};
+
+impl Snapshot {
+    pub(in crate::resolve) fn named_like_owner(&self, id: SymbolId) -> Option<SymbolId> {
+        let s = self.symbol(id);
+        if s.kind != Kind::Method || self.unit(id.file).lang != Lang::Java {
+            return None;
+        }
+        self.owner_type(id)
+            .filter(|&owner| self.symbol(owner).name == s.name)
+    }
+
+    pub(in crate::resolve) fn call_identity(&self, id: SymbolId, strict: bool) -> SymbolId {
+        if self.symbol(id).kind == Kind::Constructor {
+            self.owner_type(id).unwrap_or(id)
+        } else if strict {
+            self.named_like_owner(id).unwrap_or(id)
+        } else {
+            id
+        }
+    }
+
+    pub(in crate::resolve) fn tree_signature(&self, id: SymbolId, strict: bool) -> String {
+        let symbol = self.symbol(id);
+        if symbol.kind == Kind::Field {
+            return self.fqn(id);
+        }
+        let short = self.short_signature(id);
+        if strict && let Some(owner) = self.owner_type(id) {
+            let class = self.symbol(owner);
+            if class.is_anonymous()
+                && let Some(parent) = class.parents.first()
+            {
+                let base = parent.split('<').next().unwrap_or(parent).trim();
+                return format!("anonymous {}.{short}", super::display_type(base));
+            }
+        }
+        self.fqn(self.call_identity(id, strict)) + &short[symbol.name.len()..]
+    }
+}
+
+impl Resolver<'_> {
+    pub(in crate::resolve) fn call_parameters(&self, id: SymbolId) -> Vec<Ty> {
+        let s = self.db.symbol(id);
+        s.params
+            .iter()
+            .map(|p| self.ty(id.file, s.owner, &p.ty, &Default::default()))
+            .collect()
+    }
+}

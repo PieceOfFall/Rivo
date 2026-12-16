@@ -1,0 +1,38 @@
+[package]
+name = "rivo-classpath"
+description = "Offline JVM classpath, JAR, SDK source and bytecode navigation"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+directories = "6"
+flate2 = {version = "1", default-features = false, features=["zlib-rs"]}
+memchr = "2.8"
+parking_lot.workspace = true
+postcard = { version = "1", features = ["alloc"] }
+serde.workspace = true
+rivo-core.workspace = true
+rivo-java.workspace = true
+rivo-process.workspace = true
+rivo-project.workspace = true
+rivo-syntax.workspace = true
+rivo-toolchain.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+url = "2"
+zip.workspace = true
+rivo-java-se.workspace = true
+
+[features]
+sdk-index-builder = []
+
+[[example]]
+name = "platform_index"
+required-features = ["sdk-index-builder"]

@@ -1,0 +1,134 @@
+//! Relate a parsed SDK declaration to a JVM method without conflating
+//! overloaded members. Binary names stay internal to the graph.
+use super::graph::{Graph, Method};
+use rivo_java::{Resolver, Snapshot, SymbolId, display_call_type};
+use rivo_java_se::{descriptor, generics};
+
+fn erased(descriptor: &str) -> Option<Vec<String>> {
+    let mut rest = descriptor::parameters(descriptor)?;
+    let mut types = Vec::new();
+    while !rest.is_empty() {
+        let ty = descriptor::decode(descriptor::take_type(&mut rest)?)?;
+        types.push(display_call_type(&ty));
+    }
+    Some(types)
+}
+
+impl Graph {
+    fn owner_id(&self, mut name: String) -> Option<u32> {
+        name = name.replace('.', "/");
+        loop {
+            if let Some(id) = self.id(&name)
+                && self.class(id).is_some()
+            {
+                return Some(id);
+            }
+            let i = name.rfind('/')?;
+            name.replace_range(i..i + 1, "$");
+        }
+    }
+
+    pub(super) fn key(&self, db: &Snapshot, id: SymbolId) -> Option<u32> {
+        let symbol = db.symbol(id);
+        let owner = self.owner_id(db.fqn(db.owner_type(id)?))?;
+        let name = self.id(&symbol.name)?;
+        let candidates: Vec<_> = self
+            .methods_named(name)
+            .iter()
+            .copied()
+            .filter(|&key| {
+                let m = self.methods[key as usize];
+                m.owner == owner
+                    && descriptor::arity(self.text(m.descriptor)) == Some(symbol.params.len())
+            })
+            .collect();
+        match candidates.as_slice() {
+            [] => None,
+            &[key] => Some(key),
+            _ => {
+                let signature = db.call_signature(id);
+                let parameters = Resolver::new(db)
+                    .erased_parameters(id)
+                    .iter()
+                    .map(|p| display_call_type(p))
+                    .collect::<Vec<_>>();
+                let mut filtered = candidates.into_iter().filter(|&key| {
+                    let m = self.methods[key as usize];
+                    self.signature(m).as_ref() == Some(&signature)
+                        || erased(self.text(m.descriptor)).as_ref() == Some(&parameters)
+                });
+                let key = filtered.next()?;
+                filtered.next().is_none().then_some(key)
+            }
+        }
+    }
+
+    pub(super) fn anonymous(&self, owner: u32) -> bool {
+        self.text(owner)
+            .rsplit_once('$')
+            .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    }
+
+    fn owner_name(&self, owner: u32) -> Option<String> {
+        if self.anonymous(owner) {
+            let class = self.class(owner)?;
+            let parent = class
+                .parents
+                .iter()
+                .map(|&p| self.text(p))
+                .find(|&p| p != "java/lang/Object")
+                .unwrap_or("java/lang/Object");
+            Some(format!("anonymous {}", parent.rsplit(['/', '$']).next()?))
+        } else {
+            Some(self.text(owner).replace(['/', '$'], "."))
+        }
+    }
+
+    pub(super) fn signature(&self, m: Method) -> Option<String> {
+        let owner = self.owner_name(m.owner)?;
+        let name = self.text(m.name);
+        let head = match name {
+            "<clinit>" => return Some(owner),
+            "<init>" => owner,
+            _ => format!("{owner}.{name}"),
+        };
+        let mut params = if let Some(sig) = generics::parse_method(self.text(m.signature)) {
+            sig.inputs
+                .iter()
+                .map(|t| display_call_type(&t.to_string()))
+                .collect()
+        } else {
+            erased(self.text(m.descriptor))?
+        };
+        // Signature omits the enclosing instance and enum identity. An
+        // erased constructor descriptor, on the other hand, carries both.
+        if name == "<init>"
+            && m.signature == m.descriptor
+            && let Some(class) = self.class(m.owner)
+        {
+            if class.inner
+                && let Some((parent, _)) = self.text(m.owner).rsplit_once('$')
+                && self.text(m.descriptor).starts_with(&format!("(L{parent};"))
+                && !params.is_empty()
+            {
+                params.remove(0);
+            } else if class.flags & 0x4000 != 0
+                && self.text(m.descriptor).starts_with("(Ljava/lang/String;I")
+                && params.len() >= 2
+            {
+                params.drain(..2);
+            }
+        }
+        if m.flags & 0x0080 != 0
+            && let Some(last) = params.last_mut()
+            && let Some(base) = last.strip_suffix("[]")
+        {
+            *last = format!("{base}...");
+        }
+        if params.len() > 7 {
+            params.truncate(7);
+            params.push("...".into());
+        }
+        Some(format!("{head}({})", params.join(", ")))
+    }
+}

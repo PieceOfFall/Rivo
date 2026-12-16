@@ -1,0 +1,11 @@
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.io.OutputStream;
+import java.nio.charset.Charset;
+class CharsetCalls {
+    String changed(ByteArrayOutputStream stream, Charset cs){return stream.toString(cs);}
+    String old(ByteArrayOutputStream stream) throws Exception {return stream.toString("UTF-8");}
+    PrintStream changed(OutputStream out, Charset cs){return new PrintStream(out,true,cs);}
+    PrintStream old(OutputStream out) throws Exception {return new PrintStream(out,true,"UTF-8");}
+    String old(ByteArrayOutputStream stream, int high){return stream.toString(high);}
+}

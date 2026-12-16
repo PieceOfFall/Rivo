@@ -1,0 +1,232 @@
+//! Check project-wide unused declarations and debugger suggestions through MCP tools.
+use anyhow::Result;
+use rivo_engine::{Config, Engine};
+use serde_json::{Value, json};
+use std::{fs, sync::Arc};
+mod array_guards;
+mod assignments;
+mod contracts;
+mod control;
+mod discarded;
+mod loops;
+mod nullability;
+mod parameter_flow;
+mod spring_reflection;
+mod strings;
+mod style;
+mod type_use;
+
+fn workspace(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, Arc<Engine>)> {
+    let root = tempfile::tempdir()?;
+    fs::create_dir_all(root.path().join("src/tester"))?;
+    fs::create_dir(root.path().join(".idea"))?;
+    fs::write(
+        root.path().join(".idea/misc.xml"),
+        r#"<project><component name="ProjectRootManager" languageLevel="JDK_1_8" project-jdk-name="temurin8" project-jdk-type="JavaSDK"/></project>"#,
+    )?;
+    for (name, src) in files {
+        fs::write(root.path().join("src/tester").join(name), src)?;
+    }
+    let e = Engine::new(&[root.path().into()], Config::default())?;
+    Ok((root, e))
+}
+
+async fn findings(e: &Arc<Engine>, file: &str, level: &str) -> Result<Vec<Value>> {
+    let value = e
+        .call(
+            "lint_files",
+            json!({"files":[format!("src/tester/{file}.java")],"min_severity":level}),
+            Default::default(),
+        )
+        .await?;
+    Ok(value["items"][0]["problems"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default())
+}
+
+#[tokio::test]
+async fn logpoints_are_bound_to_the_output_stream_and_respect_filters() -> Result<()> {
+    let (root, e) = workspace(&[(
+        "Entry.java",
+        r#"package tester;
+public class Entry {
+    public static void main(String[] args) {
+        System.out.print("no");
+        System.out.println(args.length);
+        System.err.println("no");
+        System.out.println();
+        System.out.printf("%s", "no");
+        //noinspection JavaPrintToLogpoint
+        System.out.println("suppressed");
+        String text = "System.out.println(0)";
+        java.lang.System.out.println(text);
+    }
+}
+"#,
+    )])?;
+    let diagnostics = findings(&e, "Entry", "warning").await?;
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    for (row, line, col) in [(&diagnostics[0], 5, 20), (&diagnostics[1], 12, 30)] {
+        assert_eq!(row["inspectionId"], "JavaPrintToLogpoint");
+        assert_eq!(row["severity"], "DEBUGGER_SUGGESTION");
+        assert_eq!(
+            row["description"],
+            "'System.out.println()' call can be replaced with a logpoint"
+        );
+        assert_eq!(row["line"], line);
+        assert_eq!(row["column"], col);
+    }
+    for level in ["strong_warning", "error"] {
+        assert!(findings(&e, "Entry", level).await?.is_empty());
+    }
+    let dir = root.path().join(".idea/inspectionProfiles");
+    fs::create_dir_all(&dir)?;
+    fs::write(
+        dir.join("Project_Default.xml"),
+        r#"<profile><inspection_tool class="JavaPrintToLogpoint" enabled="false"/></profile>"#,
+    )?;
+    assert!(findings(&e, "Entry", "warning").await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn shadowed_system_and_overridden_contracts_are_not_ide_warnings() -> Result<()> {
+    let (_root, e) = workspace(&[(
+        "Entry.java",
+        r#"package tester;
+class System {
+    static java.io.PrintStream out = java.lang.System.out;
+}
+public class Entry implements Runnable {
+    public static void main(String[] args) {
+        System.out.println("custom stream");
+        new Entry().run();
+    }
+    @Override public void run() {}
+}"#,
+    )])?;
+    let rows = findings(&e, "Entry", "warning").await?;
+    assert!(rows.is_empty(), "{rows:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn unused_members_respect_java8_entry_points_overloads_and_overrides() -> Result<()> {
+    let (_root, e) = workspace(&[
+        (
+            "Api.java",
+            r#"package tester;
+public interface Api {
+    String convert(String in);
+}"#,
+        ),
+        (
+            "Use.java",
+            r#"package tester;
+public class Use {
+    public static void main(String[] args) {
+        Api api = new Demo();
+        String result = api.convert("value");
+        java.lang.System.out.print(result);
+    }
+}"#,
+        ),
+        (
+            "Demo.java",
+            r#"package tester;
+public class Demo implements Api {
+    public String convert(String word) { return word; }
+    public String convert(int code) { return String.valueOf(code); }
+    private String cache;
+    private static int count(String word) { return word.length(); }
+}"#,
+        ),
+        (
+            "Abandoned.java",
+            r#"package tester;
+public class Abandoned {
+    public int run(Api api) { return api.convert("value").length(); }
+}"#,
+        ),
+    ])?;
+    assert!(findings(&e, "Use", "warning").await?.is_empty());
+    assert!(findings(&e, "Api", "warning").await?.is_empty());
+    let rows = findings(&e, "Demo", "strong_warning").await?;
+    assert_eq!(
+        rows.iter()
+            .map(|v| v["description"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "Method 'convert(int)' is never used",
+            "Private field 'cache' is never used",
+            "Private method 'count(java.lang.String)' is never used"
+        ]
+    );
+    assert!(
+        rows.iter()
+            .all(|v| v["severity"] == "WARNING" && v["inspectionId"] == "unused")
+    );
+    let rows = findings(&e, "Abandoned", "warning").await?;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(
+        rows[0]["description"],
+        "Method 'run(tester.Api)' is never used"
+    );
+    assert_eq!(rows[1]["description"], "Class 'Abandoned' is never used");
+    assert!(findings(&e, "Abandoned", "error").await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn mismatch_reports_qualified_type_and_expression_before_unused_method() -> Result<()> {
+    let (_root, e) = workspace(&[(
+        "Wrong.java",
+        "package tester;\npublic class Wrong {\n   public String run() { return 1; }\n}",
+    )])?;
+    let rows = findings(&e, "Wrong", "warning").await?;
+    assert_eq!(
+        rows[0]["description"],
+        "Incompatible types. Found: 'int', required: 'java.lang.String'"
+    );
+    assert_eq!(rows[0]["column"], 33);
+    assert_eq!(rows[1]["description"], "Method 'run()' is never used");
+    assert_eq!(rows[2]["description"], "Class 'Wrong' is never used");
+    Ok(())
+}
+
+#[tokio::test]
+async fn abstract_and_implicitly_public_contracts_do_not_have_unused_formals() -> Result<()> {
+    let (_root, engine) = workspace(&[
+        (
+            "Handler.java",
+            r#"package tester;
+public interface Handler {
+    Object format(Object value, String[] args, Object cell, Object workbook);
+}"#,
+        ),
+        (
+            "Use.java",
+            r#"package tester;
+public class Use {
+    static Object call(Handler handler) {
+        return handler.format(null, null, null, null);
+    }
+    static int size(String[] args) {
+        try { return args[0].length(); }
+        catch (RuntimeException ex) { return 0; }
+    }
+}"#,
+        ),
+    ])?;
+    for file in ["Handler", "Use"] {
+        for row in findings(&engine, file, "warning").await? {
+            let text = row["description"].as_str().unwrap();
+            assert!(
+                !text.starts_with("Parameter ") && text != "Variable 'ex' is never used",
+                "{row}"
+            );
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,242 @@
+//! Resolve libraries in a temporary scope. The source snapshot used for
+//! refactoring and normal workspace queries never gains dependency files.
+use crate::{Content, Libraries, catalog::Catalog};
+use anyhow::{Result, ensure};
+use rivo_core::{Budget, Project};
+use rivo_java::{RefId, Resolver, Snapshot, Source};
+use rivo_syntax::{Expr, Lang, Span, Unit, UseKind};
+use serde_json::Value;
+use std::{collections::BTreeSet, sync::Arc};
+
+struct Lookup {
+    file: u32,
+    constructing: bool,
+    candidates: BTreeSet<String>,
+}
+
+fn lookup(db: &Snapshot, path: &str, line: usize, column: usize) -> Option<Lookup> {
+    let file = db.file(path).ok()?;
+    let unit = db.unit(file);
+    let hit = |s: &Span, n: &str| {
+        s.line as usize == line
+            && (s.column as usize..s.column as usize + n.encode_utf16().count()).contains(&column)
+    };
+    let mut candidates = BTreeSet::new();
+    let mut constructing = false;
+    if let Some((local, reference)) = unit
+        .refs
+        .iter()
+        .enumerate()
+        .find(|(_, r)| hit(&r.at, &r.name))
+    {
+        constructing = reference.kind == UseKind::New;
+        let id = RefId {
+            file,
+            local: local as u32,
+        };
+        let mut resolver = Resolver::new(db);
+        if matches!(reference.kind, UseKind::Type | UseKind::New)
+            || (reference.kind == UseKind::Value && reference.name.starts_with(char::is_uppercase))
+        {
+            candidates.insert(
+                resolver
+                    .inferred_type(id)
+                    .unwrap_or_else(|| reference.name.to_string()),
+            );
+        } else if reference.receiver == Expr::Unqualified {
+            for import in &unit.imports {
+                if import.is_static
+                    && let Some((owner, name)) = import.path.rsplit_once('.')
+                    && (name == "*" || name == reference.name)
+                {
+                    candidates.insert(owner.to_owned());
+                }
+            }
+        } else if let Some(receiver) = resolver.call_types(id).0 {
+            candidates.insert(receiver);
+        }
+    } else if let Some(import) = unit.imports.iter().find(|i| hit(&i.at, &i.path)) {
+        candidates.insert(import.path.clone());
+    }
+    (!candidates.is_empty() && candidates.len() <= 12).then_some(Lookup {
+        file,
+        constructing,
+        candidates,
+    })
+}
+
+pub(super) fn qualify(catalog: &Catalog, unit: &Unit, raw: &str) -> BTreeSet<String> {
+    let name = raw.split(['<', '[', '?']).next().unwrap_or(raw).trim();
+    let mut matches = BTreeSet::new();
+    for class in [name.to_owned(), format!("{}.{name}", unit.package)] {
+        if catalog.get(&class).is_some() {
+            matches.insert(class);
+            return matches;
+        }
+    }
+    for import in &unit.imports {
+        if let Some(package) = import.path.strip_suffix(".*") {
+            let target = format!("{package}.{name}");
+            if catalog.get(&target).is_some() {
+                matches.insert(target);
+            }
+        } else if import
+            .alias
+            .as_deref()
+            .or_else(|| import.path.rsplit('.').next())
+            == Some(name)
+            && catalog.get(&import.path).is_some()
+        {
+            return BTreeSet::from([import.path.clone()]);
+        }
+    }
+    let auto = format!("java.lang.{name}");
+    if catalog.get(&auto).is_some() {
+        matches.insert(auto);
+    }
+    matches
+}
+
+impl Libraries {
+    /// Plain source directories do not imply a configured SDK in IDEA.
+    pub fn source_info(
+        &self,
+        p: &Project,
+        db: &Snapshot,
+        d: rivo_java::Definition,
+        include_declaration: bool,
+        budget: &Budget,
+    ) -> Result<Value> {
+        let configured = p
+            .snapshot(".idea/misc.xml")?
+            .is_some_and(|s| s.contains("project-jdk-name"))
+            || ["pom.xml", "build.gradle", "build.gradle.kts"]
+                .iter()
+                .any(|name| p.require_file(name).is_ok());
+        let index = if configured {
+            Some(self.index(p, budget)?)
+        } else {
+            None
+        };
+        db.java_info(p, d, include_declaration, budget, &|unit, name| {
+            let mut targets = qualify(index.as_ref()?, unit, name);
+            (targets.len() == 1).then(|| targets.pop_first().unwrap())
+        })
+    }
+
+    pub async fn documentation(
+        &self,
+        p: &Project,
+        db: &Snapshot,
+        path: &str,
+        line: usize,
+        column: usize,
+        budget: &Budget,
+    ) -> Result<Option<Value>> {
+        let Some(lookup) = lookup(db, path, line, column) else {
+            return Ok(None);
+        };
+        let (libraries, project, timer) = (self.clone(), p.clone(), budget.clone());
+        let release = db.release(lookup.file);
+        let constructing = lookup.constructing;
+        let current = db.files[lookup.file as usize].clone();
+        let unit = current.unit.clone();
+        let caller = current.path.clone();
+        let contents = tokio::task::spawn_blocking(move || -> Result<_> {
+            let index = libraries.index(&project, &timer)?;
+            let mut paths = BTreeSet::new();
+            for candidate in lookup.candidates {
+                paths.extend(qualify(&index, &unit, &candidate));
+            }
+            ensure!(paths.len() <= 12, "Too many possible library targets");
+            // Binary dependencies and their attachments have already been
+            // resolved against the caller's compile classpath. A workspace
+            // search result must not reintroduce a test or runtime-only JAR.
+            let java = unit.lang == Lang::Java;
+            let mut plain_dirs = None;
+            let mut eligible = Vec::new();
+            for name in paths {
+                let Some(loc) = index.get(&name) else {
+                    continue;
+                };
+                let root = &index.archives.roots[loc.root];
+                if java && !root.sdk() {
+                    if loc.binary() || !index.standalone.contains(&name) {
+                        continue;
+                    }
+                    if plain_dirs.is_none() {
+                        let model = rivo_project::ProjectModel::discover(&project, &timer)?;
+                        let mut allowed = Vec::new();
+                        if model.system == rivo_project::BuildSystem::Plain
+                            && let Some(module) = model.module_for(std::path::Path::new(&caller))
+                        {
+                            for dir in ["lib", "libs"] {
+                                allowed.push(project.root().join(&module.dir).join(dir));
+                            }
+                        }
+                        plain_dirs = Some(allowed);
+                    }
+                    if !plain_dirs.as_ref().is_some_and(|dirs| {
+                        dirs.iter()
+                            .any(|dir| root.path.parent() == Some(dir.as_path()))
+                    }) {
+                        continue;
+                    }
+                }
+                eligible.push(loc);
+            }
+            eligible
+                .into_iter()
+                .map(|loc| {
+                    Ok((
+                        index.archives.path(loc),
+                        Content::load(&loc.entry, index.archives.content(loc, &timer)?)?,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .await??;
+        if contents.is_empty() {
+            return Ok(None);
+        }
+        let mut texts = Vec::new();
+        for (path, content) in contents {
+            texts.push((path, content.render(budget).await?));
+        }
+        let timer = budget.clone();
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let mut sources = vec![current];
+            for (path, text) in &texts {
+                let lang = Lang::for_path(path).unwrap_or(Lang::Java);
+                sources.push(Source {
+                    path: path.clone(),
+                    bytes: text.len() as u64,
+                    unit: Arc::new(rivo_syntax::parse(lang, text, &timer)?),
+                });
+            }
+            let db = Snapshot::for_navigation(sources, &timer)?;
+            let Ok(target) = Resolver::new(&db).at(db.path(0), line, column) else {
+                return Ok(None);
+            };
+            // The archive search can find the class after constructor
+            // overload selection failed. A class alone is not evidence that
+            // the requested SDK constructor exists for this Java target.
+            if target.symbol.file == 0
+                || (constructing
+                    && db.symbol(target.symbol).kind.is_type()
+                    && rivo_java_se::is_platform_type(&db.fqn(target.symbol)))
+                || !crate::sdk_docs::visible(
+                    db.unit(target.symbol.file),
+                    target.symbol.local,
+                    release,
+                    &timer,
+                )?
+            {
+                return Ok(None);
+            }
+            let text = &texts[target.symbol.file as usize - 1].1;
+            Ok(Some(db.symbol_info_from(text, target, 1)?))
+        })
+        .await?
+    }
+}

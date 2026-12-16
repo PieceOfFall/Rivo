@@ -1,0 +1,297 @@
+pub(crate) mod anonymous;
+mod functional;
+pub(crate) mod reflection;
+mod type_annotations;
+use crate::{
+    Annotation, Import, Kind, Parameter, Symbol,
+    parse::{Extractor, child, field},
+};
+use tree_sitter::Node;
+
+pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Option<u32> {
+    match node.kind() {
+        "class_body" => return anonymous::declare(x, node, owner).or(owner),
+        "lambda_expression" => functional::visit(x, node, owner),
+        "method_reference" => functional::reference(x, node),
+        "package_declaration" => {
+            if let Some(name) = node
+                .named_children(&mut node.walk())
+                .find(|n| matches!(n.kind(), "identifier" | "scoped_identifier"))
+            {
+                x.unit.package = x.text(name).to_string();
+            }
+        }
+        "import_declaration" => {
+            if let Some(name) = node
+                .named_children(&mut node.walk())
+                .find(|n| matches!(n.kind(), "identifier" | "scoped_identifier"))
+            {
+                let mut path = x.text(name).to_string();
+                if child(node, "asterisk").is_some() {
+                    path.push_str(".*");
+                }
+                let is_static = node
+                    .children(&mut node.walk())
+                    .any(|n| n.kind() == "static");
+                x.unit.imports.push(Import {
+                    path,
+                    is_static,
+                    alias: None,
+                    at: x.at(name),
+                });
+            }
+        }
+        "field_declaration" | "constant_declaration" | "local_variable_declaration" => {
+            let kind = match node.kind() {
+                "local_variable_declaration" => Kind::Local,
+                "constant_declaration" => Kind::Constant,
+                _ => Kind::Field,
+            };
+            let ty = field(node, "type").map(|n| x.text(n)).unwrap_or("");
+            for var in node
+                .named_children(&mut node.walk())
+                .filter(|n| n.kind() == "variable_declarator")
+            {
+                let Some(name) = field(var, "name") else {
+                    continue;
+                };
+                let mut sym = x.symbol(kind, node, name, owner);
+                sym.ty = ty.to_string();
+                sym.value = crate::uses::expr(x, field(var, "value"));
+                if let Some(d) = field(var, "dimensions") {
+                    sym.ty.push_str(x.text(d));
+                }
+                if kind == Kind::Local {
+                    sym.extent.end = scope_end(node);
+                }
+                enrich(x, node, &mut sym);
+                x.add(sym);
+            }
+        }
+        "catch_formal_parameter" | "enhanced_for_statement" | "resource" => {
+            if let Some(name) = field(node, "name") {
+                let mut sym = x.symbol(Kind::Local, node, name, owner);
+                sym.ty = field(node, "type")
+                    .or_else(|| child(node, "catch_type"))
+                    .map(|n| x.text(n))
+                    .unwrap_or("")
+                    .into();
+                if let Some(dims) = field(node, "dimensions") {
+                    sym.ty.push_str(x.text(dims));
+                }
+                if node.kind() != "enhanced_for_statement" {
+                    sym.extent.end = scope_end(node);
+                }
+                x.add(sym);
+            }
+        }
+        _ => {
+            let kind = match node.kind() {
+                "class_declaration" => Kind::Class,
+                "record_declaration" => Kind::Record,
+                "interface_declaration" => Kind::Interface,
+                "enum_declaration" => Kind::Enum,
+                "annotation_type_declaration" => Kind::Annotation,
+                "method_declaration" | "annotation_type_element_declaration" => Kind::Method,
+                "constructor_declaration" | "compact_constructor_declaration" => Kind::Constructor,
+                "enum_constant" => Kind::Constant,
+                _ => return owner,
+            };
+            let Some(name) = field(node, "name") else {
+                return owner;
+            };
+            let mut symbol = x.symbol(kind, node, name, owner);
+            if let Some(ty) = field(node, "type") {
+                symbol.ty = x.text(ty).to_string();
+                if let Some(d) = field(node, "dimensions") {
+                    symbol.ty.push_str(x.text(d));
+                }
+            }
+            if let Some(params) = field(node, "parameters") {
+                for p in params.named_children(&mut params.walk()) {
+                    if let Some(param) = parameter(x, p) {
+                        if let Some(modifiers) = child(p, "modifiers") {
+                            let attrs: Vec<_> = modifiers
+                                .named_children(&mut modifiers.walk())
+                                .filter_map(|m| annotation(x, m))
+                                .collect();
+                            if !attrs.is_empty() {
+                                x.unit.parameter_attrs.insert(param.at.start, attrs);
+                            }
+                        }
+                        let annotated = !x.unit.parameter_annotations(&param).is_empty();
+                        type_annotations::record(x, p, param.at, annotated);
+                        symbol.params.push(param)
+                    }
+                }
+            }
+            if let Some(params) = field(node, "type_parameters") {
+                for param in params.named_children(&mut params.walk()) {
+                    let Some(name) = child(param, "type_identifier") else {
+                        continue;
+                    };
+                    let key = x.text(name).to_string();
+                    if let Some(bounds) = child(param, "type_bound") {
+                        for item in bounds
+                            .named_children(&mut bounds.walk())
+                            .filter_map(bound_type)
+                        {
+                            let ty = x.text(item).to_string();
+                            x.unit
+                                .type_bounds
+                                .entry(symbol.at.start)
+                                .or_default()
+                                .push((key.clone(), ty));
+                        }
+                    }
+                    symbol.type_params.push(key);
+                }
+            }
+            if let Some(parent) = field(node, "superclass").and_then(|p| p.named_child(0)) {
+                symbol.parents.push(x.text(parent).into());
+            }
+            if let Some(parents) = field(node, "interfaces")
+                .or_else(|| child(node, "extends_interfaces"))
+                .and_then(|p| child(p, "type_list"))
+            {
+                symbol.parents.extend(
+                    parents
+                        .named_children(&mut parents.walk())
+                        .map(|n| x.text(n).to_string()),
+                );
+            }
+            enrich(x, node, &mut symbol);
+            if kind == Kind::Method {
+                type_annotations::record(x, node, symbol.at, !symbol.annotations.is_empty());
+            }
+            let id = x.add(symbol);
+            if kind.is_type()
+                && node.parent().is_some_and(|parent| {
+                    matches!(
+                        parent.kind(),
+                        "block"
+                            | "constructor_body"
+                            | "switch_block_statement_group"
+                            | "switch_block"
+                    )
+                })
+            {
+                x.unit.local_types.push((id, scope_end(node)));
+            }
+            if kind == Kind::Constructor
+                && let Some(call) = field(node, "body")
+                    .and_then(|body| child(body, "explicit_constructor_invocation"))
+                && let Some(token) = field(call, "constructor")
+            {
+                let arguments =
+                    crate::uses::arguments(x, field(call, "arguments")).into_boxed_slice();
+                x.unit.delegates.push((
+                    id,
+                    crate::ConstructorCall::Source {
+                        current: token.kind() == "this",
+                        arguments,
+                    },
+                ));
+            }
+            if kind.callable()
+                && let Some(list) = child(node, "throws")
+            {
+                let types = list
+                    .named_children(&mut list.walk())
+                    .filter_map(bound_type)
+                    .map(|n| x.text(n).to_owned())
+                    .collect();
+                x.unit.record_exceptions(id, types);
+            }
+            return Some(id);
+        }
+    }
+    owner
+}
+
+// Comments and annotations may appear before any type in an intersection.
+fn bound_type(node: Node<'_>) -> Option<Node<'_>> {
+    match node.kind() {
+        "annotated_type" => node.named_children(&mut node.walk()).find(|n| {
+            matches!(
+                n.kind(),
+                "type_identifier" | "generic_type" | "scoped_type_identifier"
+            )
+        }),
+        "type_identifier" | "generic_type" | "scoped_type_identifier" => Some(node),
+        _ => None,
+    }
+}
+
+fn parameter(x: &Extractor<'_>, p: Node<'_>) -> Option<Parameter> {
+    let (name, mut ty) = match p.kind() {
+        "formal_parameter" => (field(p, "name")?, x.text(field(p, "type")?).to_owned()),
+        "spread_parameter" => {
+            let name = child(p, "variable_declarator").and_then(|d| field(d, "name"))?;
+            let ty = p
+                .named_children(&mut p.walk())
+                .find(|n| !matches!(n.kind(), "modifiers" | "annotation" | "marker_annotation"))?;
+            (name, format!("{}...", x.text(ty)))
+        }
+        _ => return None,
+    };
+    if let Some(d) = field(p, "dimensions") {
+        ty.push_str(x.text(d));
+    }
+    Some(Parameter {
+        name: x.text(name).into(),
+        ty,
+        at: x.at(name),
+    })
+}
+fn annotation(x: &Extractor<'_>, node: Node<'_>) -> Option<Annotation> {
+    if !matches!(node.kind(), "annotation" | "marker_annotation") {
+        return None;
+    }
+    let name = field(node, "name")?;
+    let args = field(node, "arguments").map(|a| x.text(a)).unwrap_or("");
+    let args = args
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .unwrap_or(args);
+    Some(Annotation {
+        name: x.text(name).into(),
+        args: args.into(),
+        at: x.at(node),
+    })
+}
+
+fn enrich(x: &Extractor<'_>, node: Node<'_>, symbol: &mut Symbol) {
+    if let Some(container) = child(node, "modifiers") {
+        for m in container.children(&mut container.walk()) {
+            match m.kind() {
+                "annotation" | "marker_annotation" => {
+                    if let Some(a) = annotation(x, m) {
+                        symbol.annotations.push(a)
+                    }
+                }
+                "line_comment" | "block_comment" => {}
+                _ => symbol.flags.push(x.text(m).to_owned()),
+            }
+        }
+    }
+}
+
+fn scope_end(node: Node<'_>) -> u32 {
+    let mut p = node;
+    while let Some(parent) = p.parent() {
+        if matches!(
+            parent.kind(),
+            "block"
+                | "for_statement"
+                | "catch_clause"
+                | "try_with_resources_statement"
+                | "constructor_body"
+                | "switch_block"
+        ) {
+            return parent.end_byte() as u32;
+        }
+        p = parent;
+    }
+    node.end_byte() as u32
+}

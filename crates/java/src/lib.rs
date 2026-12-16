@@ -1,0 +1,13 @@
+//! JVM project snapshots, symbol lookup and semantic analysis.
+pub mod annotations;
+pub mod documentation;
+mod index;
+pub mod lombok;
+pub use index::{CallPattern, Index, IndexStats, RefId, Snapshot, Source, SymbolId};
+
+mod navigation;
+mod resolve;
+pub use resolve::{
+    ApiMethod, CallKey, CallNode, CallOptions, CallProvider, CallQuery, Definition, Direction,
+    ExternalCall, Resolver, Usages, display_call_type,
+};

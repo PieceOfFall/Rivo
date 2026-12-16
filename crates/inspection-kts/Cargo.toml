@@ -1,0 +1,21 @@
+[package]
+name = "rivo-inspection-kts"
+description = "Standalone Kotlin compiler integration for PSI and local inspection scripts"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64 = "0.22"
+blake3.workspace = true
+rivo-core.workspace = true
+rivo-process.workspace = true
+rivo-toolchain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
