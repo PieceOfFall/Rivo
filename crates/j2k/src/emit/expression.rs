@@ -50,13 +50,33 @@ impl Writer<'_> {
         }
     }
     fn declared(&self, n: Node<'_>) -> Option<&str> {
-        if n.kind() != "identifier" {
+        Some(self.text(self.declaration(n)?.child_by_field_name("type")?))
+    }
+    pub(super) fn declaration<'n>(&self, n: Node<'n>) -> Option<Node<'n>> {
+        let explicit =
+            n.kind() == "field_access" && n.child_by_field_name("object")?.kind() == "this";
+        let name = if explicit {
+            self.text(n.child_by_field_name("field")?)
+        } else if n.kind() == "identifier" {
+            self.text(n)
+        } else {
             return None;
-        }
-        let name = self.text(n);
+        };
         let mut parent = n.parent();
         while let Some(ctx) = parent {
             let mut candidates = Vec::new();
+            if explicit && ctx.kind() != "class_body" {
+                parent = ctx.parent();
+                continue;
+            }
+            if ctx.kind() == "enhanced_for_statement"
+                && self.name(ctx).ok() == Some(name)
+                && ctx
+                    .child_by_field_name("body")
+                    .is_some_and(|b| b.start_byte() <= n.start_byte())
+            {
+                return Some(ctx);
+            }
             if let Some(args) = ctx.child_by_field_name("parameters") {
                 candidates.extend(named(args))
             }
@@ -72,9 +92,9 @@ impl Writer<'_> {
                     || node
                         .children_by_field_name("declarator", &mut node.walk())
                         .any(|v| self.name(v).is_ok_and(|s| s == name)))
-                    && let Some(ty) = node.child_by_field_name("type")
+                    && node.child_by_field_name("type").is_some()
                 {
-                    return Some(self.text(ty));
+                    return Some(*node);
                 }
             }
             parent = ctx.parent();
@@ -97,10 +117,19 @@ impl Writer<'_> {
         if self
             .declared(n)
             .is_some_and(|t| !types::primitive(t) && t != "var")
+            && !self
+                .declaration(n)
+                .is_some_and(|d| self.known_nonnull(n, d))
         {
             out.push_str("!!")
         }
         Ok(out)
+    }
+    pub(super) fn standard_math(&self, receiver: Node<'_>) -> bool {
+        self.text(receiver) == "java.lang.Math"
+            || (self.text(receiver) == "Math"
+                && self.layout.builtin_math
+                && self.declaration(receiver).is_none())
     }
     fn invoke(&self, n: Node<'_>) -> Result<String> {
         let holder = n.child_by_field_name("object");
@@ -113,7 +142,7 @@ impl Writer<'_> {
                 ("System.out", "println" | "print", _) => {
                     return Ok(format!("{name}{}", self.arguments(args)?));
                 }
-                ("Math", "abs" | "max" | "min", _) => {
+                (_, "abs" | "max" | "min", _) if self.standard_math(receiver) => {
                     return Ok(format!("kotlin.math.{name}{}", self.arguments(args)?));
                 }
                 ("Integer", "parseInt", 1) => {
@@ -182,7 +211,13 @@ impl Writer<'_> {
         let right = field(n, "right")?;
         let op = self.text(field(n, "operator")?);
         let a = self.expr(left)?;
-        let b = self.expr(right)?;
+        let mut b = self.expr(right)?;
+        if matches!(op, "+=" | "-=" | "*=" | "/=" | "%=")
+            && self.declared(left) == Some("long")
+            && matches!(self.declared(right), Some("int" | "byte" | "short"))
+        {
+            b.push_str(".toLong()");
+        }
         let symbol = match op {
             "==" | "!=" if self.reference_value(left) && self.reference_value(right) => {
                 if op == "==" { "===" } else { "!==" }
@@ -275,12 +310,27 @@ impl Writer<'_> {
                     Ok(format!("{op}{v}"))
                 }
             }
-            "ternary_expression" => Ok(format!(
-                "(if ({}) {} else {})",
-                self.expr(field(n, "condition")?)?,
-                self.expr(field(n, "consequence")?)?,
-                self.expr(field(n, "alternative")?)?
-            )),
+            "ternary_expression" => {
+                let choice = format!(
+                    "if ({}) {} else {}",
+                    self.expr(field(n, "condition")?)?,
+                    self.expr(field(n, "consequence")?)?,
+                    self.expr(field(n, "alternative")?)?
+                );
+                if n.parent().is_some_and(|p| {
+                    matches!(
+                        p.kind(),
+                        "return_statement"
+                            | "parenthesized_expression"
+                            | "variable_declarator"
+                            | "argument_list"
+                    )
+                }) {
+                    Ok(choice)
+                } else {
+                    Ok(format!("({choice})"))
+                }
+            }
             "instanceof_expression" if n.child_by_field_name("name").is_none() => Ok(format!(
                 "{} is {}",
                 self.expr(field(n, "left")?)?,

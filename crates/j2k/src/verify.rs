@@ -1,7 +1,7 @@
 use crate::batch::Batch;
 use anyhow::{Result, ensure};
 use rivo_core::{Budget, Project};
-use rivo_java::{RefId, Resolver, Snapshot};
+use rivo_java::{RefId, Resolver, Snapshot, SymbolId};
 use rivo_project::ProjectModel;
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -42,6 +42,15 @@ impl Stage {
     }
 }
 
+fn schedule(scheduled: &mut BTreeSet<u32>, file: u32) -> Result<bool> {
+    let fresh = scheduled.insert(file);
+    ensure!(
+        scheduled.len() <= 2048,
+        "Too many source dependencies to verify in one conversion"
+    );
+    Ok(fresh)
+}
+
 pub(super) fn stage(
     p: &Project,
     model: &ProjectModel,
@@ -69,13 +78,32 @@ pub(super) fn stage(
         Ok(())
     };
     let mut changed = BTreeSet::new();
-    let mut queue = VecDeque::new();
+    let mut scheduled = BTreeSet::new();
+    let mut resolver = Resolver::new(db);
     for edit in &batch.changes {
         budget.check()?;
         if edit.before.is_some() {
             let file = db.file(&rivo_core::slash(&edit.path))?;
-            queue.push_back(file);
+            schedule(&mut scheduled, file)?;
             changed.insert(file);
+            if edit.after.is_none() {
+                // A caller can be unchanged and still lose its JVM signature
+                // or a Kotlin synthetic property. Check it even when external
+                // edits were explicitly disabled.
+                for (index, symbol) in db.unit(file).symbols.iter().enumerate() {
+                    if !symbol.kind.is_type() || symbol.owner.is_some() {
+                        continue;
+                    }
+                    let id = SymbolId {
+                        file,
+                        local: index as u32,
+                    };
+                    let uses = resolver.usages(id.into(), budget)?;
+                    for r in uses.references.into_iter().chain(uses.ambiguous) {
+                        schedule(&mut scheduled, r.file)?;
+                    }
+                }
+            }
         }
         if let Some(text) = &edit.after {
             save(&edit.path, text)?;
@@ -83,22 +111,13 @@ pub(super) fn stage(
     }
     // Include source dependencies by resolved reference, without running a
     // wrapper or giving a project-specified annotation processor control.
-    let mut resolver = Resolver::new(db);
-    let mut seen = BTreeSet::new();
+    let mut queue = scheduled.iter().copied().collect::<VecDeque<_>>();
     while let Some(file) = queue.pop_front() {
         budget.check()?;
-        if !seen.insert(file) {
-            continue;
-        }
-        ensure!(
-            seen.len() <= 2048,
-            "Too many source dependencies to verify in one conversion"
-        );
         if !changed.contains(&file) {
             let src = &db.files[file as usize];
             save(Path::new(&src.path), &src.checked_text(p)?)?;
         }
-        let mut next = BTreeSet::new();
         for local in 0..db.unit(file).refs.len() {
             if local % 128 == 0 {
                 budget.check()?
@@ -106,12 +125,11 @@ pub(super) fn stage(
             if let Some(d) = resolver.definition(RefId {
                 file,
                 local: local as u32,
-            }) && !seen.contains(&d.symbol.file)
+            }) && schedule(&mut scheduled, d.symbol.file)?
             {
-                next.insert(d.symbol.file);
+                queue.push_back(d.symbol.file);
             }
         }
-        queue.extend(next);
     }
     let classpath = rivo_toolchain::classpath_dirs(p, model, true)?;
     Ok(Some(Stage {

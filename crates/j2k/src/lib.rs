@@ -3,6 +3,7 @@
 mod batch;
 mod callers;
 mod emit;
+mod hierarchy;
 mod verify;
 
 use anyhow::{Context, Result, ensure};

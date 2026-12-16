@@ -20,22 +20,48 @@ impl Writer<'_> {
         Ok(())
     }
 
+    // Keep single Java statements on one line. Never flatten an explicit
+    // block or an inner if, which could make an else bind to another branch.
+    fn simple_statement(&self, n: Node<'_>) -> Result<Option<String>> {
+        Ok(Some(match n.kind() {
+            "expression_statement" => self.expr(first(n)?)?,
+            "throw_statement" => format!("throw {}", self.expr(first(n)?)?),
+            "return_statement" => {
+                if let Some(v) = n.named_child(0) {
+                    format!("return {}", self.expr(v)?)
+                } else {
+                    "return".into()
+                }
+            }
+            "break_statement" | "continue_statement" if n.named_child_count() == 0 => {
+                n.kind().trim_end_matches("_statement").to_owned()
+            }
+            _ => return Ok(None),
+        }))
+    }
     pub(super) fn statement(&mut self, n: Node<'_>) -> Result<()> {
+        if let Some(line) = self.simple_statement(n)? {
+            self.line(line);
+            return Ok(());
+        }
         self.budget.check()?;
         match n.kind() {
             "line_comment" | "block_comment" => self.line(self.text(n)),
             "local_variable_declaration" => self.local(n)?,
-            "expression_statement" => self.line(self.expr(first(n)?)?),
-            "throw_statement" => self.line(format!("throw {}", self.expr(first(n)?)?)),
-            "return_statement" => {
-                if let Some(value) = n.named_child(0) {
-                    self.line(format!("return {}", self.expr(value)?))
-                } else {
-                    self.line("return")
-                }
-            }
             "if_statement" => {
                 let cond = self.expr(field(n, "condition")?)?;
+                let alternative = n.child_by_field_name("alternative");
+                if let Some(yes) = self.simple_statement(field(n, "consequence")?)? {
+                    if let Some(other) = alternative {
+                        if let Some(no) = self.simple_statement(other)? {
+                            self.line(format!("if {cond} {yes} else {no}"));
+                            return Ok(());
+                        }
+                    } else {
+                        self.line(format!("if {cond} {yes}"));
+                        return Ok(());
+                    }
+                }
                 self.line(format!("if {cond} {{"));
                 self.depth += 1;
                 self.contents(field(n, "consequence")?)?;
@@ -61,15 +87,15 @@ impl Writer<'_> {
             }
             "enhanced_for_statement" => {
                 let source = self.deref(field(n, "value")?)?;
-                self.braced(
-                    &format!("for ({} in {source})", identifier(self.name(n)?)),
-                    field(n, "body")?,
-                )?;
+                let header = format!("for ({} in {source})", identifier(self.name(n)?));
+                let body = field(n, "body")?;
+                if let Some(line) = self.simple_statement(body)? {
+                    self.line(format!("{header} {line}"));
+                } else {
+                    self.braced(&header, body)?;
+                }
             }
             "for_statement" => self.counted_loop(n)?,
-            "break_statement" | "continue_statement" if n.named_child_count() == 0 => {
-                self.line(self.text(n).trim_end_matches(';'))
-            }
             "block" => self.braced("run", n)?,
             "synchronized_statement" => self.braced(
                 &format!("synchronized{}", self.expr(first(n)?)?),
@@ -90,7 +116,14 @@ impl Writer<'_> {
             let kind = if mutable { "var" } else { "val" };
             let nullable =
                 value.is_some_and(|v| v.kind() == "null_literal") || (mutable && !self.nonnull(n));
-            let hint = if self.text(ty) == "var" {
+            let exact = value.is_some_and(|v| match (self.text(ty), v.kind()) {
+                ("int", "decimal_integer_literal") => !self.text(v).ends_with(['l', 'L']),
+                ("long", "decimal_integer_literal") => self.text(v).ends_with(['l', 'L']),
+                ("boolean", "true" | "false") | ("char", "character_literal") => true,
+                ("String" | "java.lang.String", "string_literal") => !mutable,
+                _ => false,
+            });
+            let hint = if self.text(ty) == "var" || exact {
                 String::new()
             } else {
                 format!(": {}", self.ty(ty, nullable)?)

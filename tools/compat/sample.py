@@ -137,10 +137,10 @@ if __name__ == '__main__':
     suites.add_argument('--debug', action='store_true', help='Add the disposable debugger fixtures')
     parser.add_argument('--classpath', help='Local JARs for --assertion-libraries, in Java classpath syntax')
     parser.add_argument('--kotlin-stdlib', type=Path,
-                        help='Local kotlin-stdlib.jar for --workflow conversion')
+                        help='Local kotlin-stdlib.jar for Java to Kotlin workflows')
     options = parser.parse_args()
-    if bool(options.kotlin_stdlib) != (options.workflow == 'conversion'):
-        parser.error('Use --kotlin-stdlib and --workflow conversion together')
+    if bool(options.kotlin_stdlib) != (options.workflow in workflows.KOTLIN_WORKFLOWS):
+        parser.error('Use --kotlin-stdlib with --workflow conversion or migration')
     if bool(options.classpath) != (options.inspection is inspections.library_assertions):
         parser.error('Use --classpath and --assertion-libraries together')
     create(options.root, options.sdk)

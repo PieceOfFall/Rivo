@@ -76,10 +76,18 @@ impl Writer<'_> {
         }
         false
     }
-    fn parameters(&self, n: Node<'_>, main: bool) -> Result<(String, Vec<String>)> {
+    fn parameters(&mut self, n: Node<'_>, main: bool) -> Result<(String, Vec<String>)> {
         let mut params = vec![];
         let mut reassigned = vec![];
         let body = n.child_by_field_name("body");
+        // A project override shares the local Java declaration's default
+        // nullability. @Override by itself is not a non-null contract.
+        let external_override = self.annotated(n, &["Override"])
+            && !self
+                .dispatch
+                .get(&n.start_byte())
+                .is_some_and(|d| d.overrides)
+            && self.name(n)? != "equals";
         for p in named(field(n, "parameters")?) {
             let spread = p.kind() == "spread_parameter";
             let raw_name = if spread {
@@ -99,12 +107,29 @@ impl Writer<'_> {
                 p.child_by_field_name("dimensions").is_none(),
                 "Move parameter array brackets next to the type first"
             );
-            let nullable =
-                !spread && !main && !self.nonnull(p) && !self.annotated(n, &["Override"]);
+            let assigned = body.is_some_and(|b| self.assigned(b, raw_name));
+            let required = !assigned
+                && !self.annotated(p, &["Nullable"])
+                && !self.virtual_method(n)
+                && n.kind() == "method_declaration"
+                && body.is_some_and(|b| self.required_at_entry(b, raw_name, self.text(ty)));
+            let nullable = !spread
+                && !main
+                && !self.nonnull(p)
+                && !required
+                && (!external_override || self.annotated(p, &["Nullable"]));
+            let state = if assigned {
+                flow::Parameter::Reassigned
+            } else if nullable {
+                flow::Parameter::Stable
+            } else {
+                flow::Parameter::Required
+            };
+            self.parameters.insert(p.start_byte(), state);
             let kotlin = self.ty(ty, nullable)?;
             let prefix = if spread { "vararg " } else { "" };
             params.push(format!("{prefix}{name}: {kotlin}"));
-            if body.is_some_and(|b| self.assigned(b, raw_name)) {
+            if assigned {
                 reassigned.push(name);
             }
         }
@@ -153,7 +178,10 @@ impl Writer<'_> {
                 header.push_str(" : super()");
             }
         } else {
-            let overrides = self.annotated(n, &["Override"]);
+            let dispatch = self.dispatch.get(&n.start_byte());
+            let overrides =
+                self.annotated(n, &["Override"]) || dispatch.is_some_and(|d| d.overrides);
+            let opened = opened && dispatch.is_none_or(|d| d.open);
             if modifier(n, "abstract") {
                 header.push_str("abstract ")
             } else if opened && !modifier(n, "private") && !modifier(n, "final") && !overrides {
@@ -172,7 +200,7 @@ impl Writer<'_> {
             if self.text(ty) != "void" {
                 let nullable = self.annotated(n, &["Nullable"])
                     || (body.is_none() && !self.nonnull(n))
-                    || body.is_some_and(|b| self.returns_nullable(b, field(n, "parameters").ok()));
+                    || body.is_some_and(|b| self.returns_nullable(b));
                 header.push_str(&format!(": {}", self.ty(ty, nullable && !self.nonnull(n))?))
             }
         }
@@ -195,7 +223,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn returns_nullable(&self, body: Node<'_>, parameters: Option<Node<'_>>) -> bool {
+    fn returns_nullable(&self, body: Node<'_>) -> bool {
         let mut nodes = vec![body];
         while let Some(n) = nodes.pop() {
             if n.kind() == "return_statement"
@@ -206,13 +234,11 @@ impl Writer<'_> {
                 {
                     return true;
                 }
-                if result.kind() == "identifier"
-                    && parameters.is_some_and(|p| {
-                        named(p).iter().any(|v| {
-                            self.name(*v).is_ok_and(|name| name == self.text(result))
-                                && !self.nonnull(*v)
-                        })
-                    })
+                if let Some(decl) = self.declaration(result)
+                    && !self.nonnull(decl)
+                    && !self.known_nonnull(result, decl)
+                    && (decl.kind() == "formal_parameter"
+                        || (decl.kind() == "field_declaration" && self.field_nullable(decl)))
                 {
                     return true;
                 }

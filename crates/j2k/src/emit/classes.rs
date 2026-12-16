@@ -1,4 +1,7 @@
-use super::{properties::Properties, *};
+use super::{
+    properties::{Properties, Property},
+    *,
+};
 
 pub(super) fn visibility(n: Node<'_>) -> &'static str {
     if modifier(n, "private") {
@@ -18,9 +21,9 @@ impl Writer<'_> {
             body.named_child_count() <= 4096,
             "Too many declarations in one class"
         );
+        let shape = self.shape(n, body)?;
         let mut properties = self.properties(body)?;
         self.annotations(n)?;
-        let interface = n.kind() == "interface_declaration";
         let record = n.kind() == "record_declaration";
         let nested = n.parent().is_some_and(|p| p.kind() == "class_body");
         let mut header = visibility(n).to_owned();
@@ -32,7 +35,8 @@ impl Writer<'_> {
             "enum_declaration" => "enum class",
             "record_declaration" => "data class",
             _ if modifier(n, "abstract") => "abstract class",
-            _ if !modifier(n, "final") => "open class",
+            _ if shape.singleton => "object",
+            _ if shape.open => "open class",
             _ => "class",
         };
         header.push_str(&format!(
@@ -80,7 +84,9 @@ impl Writer<'_> {
         let mut constants = vec![];
         let mut comments = vec![];
         for member in named(body) {
-            if properties.skip.contains(&member.start_byte()) {
+            if properties.skip.contains(&member.start_byte())
+                || (shape.singleton && member.kind() == "constructor_declaration")
+            {
                 continue;
             }
             if comment(member) {
@@ -98,7 +104,9 @@ impl Writer<'_> {
                 constants.push(value);
                 continue;
             }
-            let into = if member.kind() == "static_initializer"
+            let into = if shape.singleton {
+                &mut normal
+            } else if member.kind() == "static_initializer"
                 || member.kind() == "constant_declaration"
                 || (modifier(member, "static")
                     && matches!(member.kind(), "field_declaration" | "method_declaration"))
@@ -129,9 +137,7 @@ impl Writer<'_> {
             };
             self.line(format!("{}{suffix}", constants.join(", ")));
         }
-        let opened =
-            !modifier(n, "final") && !interface && !record && n.kind() != "enum_declaration";
-        self.members(&normal, &properties, false, opened)?;
+        self.members(&normal, &properties, false, shape.open)?;
         if !companion.is_empty() {
             if !normal.is_empty() {
                 self.space()
@@ -155,10 +161,12 @@ impl Writer<'_> {
         opened: bool,
     ) -> Result<()> {
         let mut previous = "";
+        let mut compact = false;
         for &m in members {
             self.budget.check()?;
             if !previous.is_empty()
                 && !matches!(previous, "line_comment" | "block_comment")
+                && !compact
                 && !(previous == "field_declaration" && m.kind() == "field_declaration")
             {
                 self.space()
@@ -171,11 +179,9 @@ impl Writer<'_> {
                 | "enum_declaration"
                 | "interface_declaration"
                 | "record_declaration" => self.class(m)?,
-                "field_declaration" | "constant_declaration" => self.field_declaration(
-                    m,
-                    properties.fields.contains(&m.start_byte()),
-                    companion,
-                )?,
+                "field_declaration" | "constant_declaration" => {
+                    self.field_declaration(m, properties.fields.get(&m.start_byte()), companion)?
+                }
                 "static_initializer" => self.braced("init", first(m)?)?,
                 "block" => self.braced("init", m)?,
                 "enum_body_declarations" => {
@@ -184,35 +190,66 @@ impl Writer<'_> {
                 _ if comment(m) => self.line(self.text(m)),
                 _ => return unsupported(m),
             }
+            compact = m.kind() == "field_declaration"
+                && !matches!(
+                    properties.fields.get(&m.start_byte()),
+                    Some(Property::PrivateSet | Property::Bounded { .. })
+                );
             previous = m.kind();
         }
         Ok(())
     }
 
-    fn field_declaration(&mut self, n: Node<'_>, property: bool, companion: bool) -> Result<()> {
+    pub(super) fn field_nullable(&self, n: Node<'_>) -> bool {
+        !self.nonnull(n)
+            && n.children_by_field_name("declarator", &mut n.walk())
+                .any(|v| {
+                    v.child_by_field_name("value").is_none_or(|init| {
+                        init.kind() == "null_literal"
+                            || !modifier(n, "final")
+                            || !(init.kind().ends_with("_literal")
+                                || matches!(
+                                    init.kind(),
+                                    "object_creation_expression"
+                                        | "array_creation_expression"
+                                        | "true"
+                                        | "false"
+                                ))
+                    })
+                })
+    }
+
+    fn field_declaration(
+        &mut self,
+        n: Node<'_>,
+        property: Option<&Property>,
+        companion: bool,
+    ) -> Result<()> {
         let ty = field(n, "type")?;
         let raw = self.text(ty);
         for var in n.children_by_field_name("declarator", &mut n.walk()) {
             let name = identifier(self.name(var)?);
             let init = var.child_by_field_name("value");
             let immutable = modifier(n, "final") || n.kind() == "constant_declaration";
-            let kind = if immutable { "val" } else { "var" };
-            let access = if property { "" } else { visibility(n) };
+            let kind = if immutable || matches!(property, Some(Property::ReadOnly)) {
+                "val"
+            } else {
+                "var"
+            };
+            let access = if property.is_some() {
+                ""
+            } else {
+                visibility(n)
+            };
             let literal = init.is_some_and(|v| {
                 v.kind().ends_with("_literal") || matches!(v.kind(), "true" | "false")
             });
-            let constant = companion
+            let constant = (companion || modifier(n, "static"))
                 && immutable
                 && literal
                 && init.is_some_and(|n| n.kind() != "null_literal")
                 && (types::primitive(raw) || raw == "String");
-            let nullable = !self.nonnull(n)
-                && !literal
-                && !init.is_some_and(|v| v.kind() == "object_creation_expression");
-            let kotlin = self.ty(
-                ty,
-                nullable || init.is_some_and(|n| n.kind() == "null_literal"),
-            )?;
+            let kotlin = self.ty(ty, self.field_nullable(n))?;
             let suffix = if let Some(v) = init {
                 format!(" = {}", self.initializer(v, ty)?)
             } else if !immutable {
@@ -230,12 +267,36 @@ impl Writer<'_> {
             let prefix = if constant {
                 "const "
             } else {
-                if (property && self.fix) || (!property && access != "private ") {
+                if (matches!(property, Some(Property::Plain)) && self.fix)
+                    || (property.is_none() && access != "private ")
+                {
                     self.line("@JvmField")
                 }
                 ""
             };
-            self.line(format!("{access}{prefix}{kind} {name}: {kotlin}{suffix}"));
+            let infer_default = property.is_none()
+                && access == "private "
+                && !immutable
+                && init.is_none()
+                && matches!(
+                    raw,
+                    "int" | "boolean" | "long" | "double" | "float" | "char"
+                );
+            let hint = if infer_default {
+                String::new()
+            } else {
+                format!(": {kotlin}")
+            };
+            self.line(format!("{access}{prefix}{kind} {name}{hint}{suffix}"));
+            match property {
+                Some(Property::PrivateSet) => self.line("    private set"),
+                Some(Property::Bounded { name, rhs }) => {
+                    self.line(format!("    set({name}) {{"));
+                    self.line(format!("        field = {rhs}"));
+                    self.line("    }");
+                }
+                _ => {}
+            }
         }
         Ok(())
     }

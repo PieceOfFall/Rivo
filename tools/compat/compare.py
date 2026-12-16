@@ -208,10 +208,10 @@ async def main(args):
                 debug_cases.extend(target)
             if workflow:
                 workflow.extend(target)
-                if workflow is workflows.conversion:
-                    runtime = root / workflow.STDLIB
+                if args.workflow in workflows.KOTLIN_WORKFLOWS:
+                    runtime = root / workflows.conversion.STDLIB
                     if runtime.is_file():
-                        workflow.attach_runtime(target, runtime)
+                        workflows.conversion.attach_runtime(target, runtime)
                 rewritten = rebase(requests, root, target)
         observed = await observe(args, target, rewritten)
         if tmp:

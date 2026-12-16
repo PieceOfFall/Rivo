@@ -1,11 +1,15 @@
 //! Java syntax tree to Kotlin source. Unsupported constructs are rejected at
 //! their original source location instead of being copied as if valid Kotlin.
+mod accessors;
 mod classes;
 mod expression;
+mod flow;
+mod layout;
 mod methods;
 mod properties;
 mod statements;
 mod types;
+use crate::hierarchy::{Dispatch, Layout};
 use anyhow::{Context, Result, bail, ensure};
 use rivo_core::Budget;
 use rivo_syntax::{Lang, syntax_tree};
@@ -15,6 +19,9 @@ pub(super) struct Accessor {
     pub offset: u32,
     pub field: String,
     pub setter: bool,
+    /// Kotlin generates JVM accessors for properties with restricted or
+    /// custom setters. Existing Java calls must still go through these.
+    pub jvm_field: bool,
 }
 pub(super) struct Converted {
     pub text: String,
@@ -24,8 +31,13 @@ struct Writer<'a> {
     source: &'a str,
     budget: &'a Budget,
     fix: bool,
+    layout: &'a Layout,
+    setter_ends: &'a std::collections::BTreeSet<usize>,
+    parameters: std::collections::BTreeMap<usize, flow::Parameter>,
+    dispatch: std::collections::BTreeMap<usize, Dispatch>,
     depth: usize,
     output: Converted,
+    imports: std::collections::BTreeSet<String>,
 }
 fn named(n: Node<'_>) -> Vec<Node<'_>> {
     n.named_children(&mut n.walk()).collect()
@@ -131,6 +143,7 @@ impl<'a> Writer<'a> {
     fn file(&mut self, root: Node<'_>) -> Result<()> {
         let mut previous = "";
         let mut count = 0;
+        let mut imports_at = 0;
         for n in named(root) {
             self.budget.check()?;
             if previous == "package_declaration"
@@ -140,7 +153,8 @@ impl<'a> Writer<'a> {
             }
             match n.kind() {
                 "package_declaration" => {
-                    self.line(format!("package {}", qualified(self.text(first(n)?))))
+                    self.line(format!("package {}", qualified(self.text(first(n)?))));
+                    imports_at = self.output.text.len();
                 }
                 "import_declaration" => {
                     let path = self.text(first(n)?);
@@ -170,11 +184,30 @@ impl<'a> Writer<'a> {
             previous = n.kind();
         }
         ensure!(count != 0, "No convertible Java type in file");
+        if !self.imports.is_empty() {
+            let mut block = String::new();
+            if imports_at != 0 {
+                block.push('\n');
+            }
+            for import in &self.imports {
+                block.push_str(&format!("import {import}\n"));
+            }
+            if imports_at == 0 {
+                block.push('\n');
+            }
+            self.output.text.insert_str(imports_at, &block);
+        }
         Ok(())
     }
 }
 
-pub(super) fn convert(source: &str, fix: bool, budget: &Budget) -> Result<Converted> {
+pub(super) fn convert(
+    source: &str,
+    fix: bool,
+    layout: &Layout,
+    setter_ends: &std::collections::BTreeSet<usize>,
+    budget: &Budget,
+) -> Result<Converted> {
     let tree = syntax_tree(Lang::Java, source, budget)?;
     let root = tree.root_node();
     ensure!(!root.has_error(), "Java source contains syntax errors");
@@ -201,8 +234,13 @@ pub(super) fn convert(source: &str, fix: bool, budget: &Budget) -> Result<Conver
     let mut writer = Writer {
         source,
         fix,
+        layout,
+        setter_ends,
+        parameters: Default::default(),
+        dispatch: Default::default(),
         budget,
         depth: 0,
+        imports: Default::default(),
         output: Converted {
             text: String::new(),
             properties: vec![],

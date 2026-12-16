@@ -5,9 +5,23 @@ use anyhow::{Context, Result, ensure};
 use rivo_core::{Budget, Project};
 use rivo_java::{Resolver, Snapshot};
 use rivo_syntax::{Lang, UseKind, syntax_tree};
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
-type Edit = (Range<usize>, String);
+struct Edit {
+    range: Range<usize>,
+    replacement: String,
+    setter: bool,
+}
+pub(super) struct Rewrite {
+    pub source: String,
+    pub edited: String,
+    /// End offsets of generated setter targets in the rewritten text.
+    /// A second rendering pass must distinguish these calls from direct writes.
+    pub setter_ends: BTreeSet<usize>,
+}
 
 pub(super) fn rewrite(
     p: &Project,
@@ -15,7 +29,7 @@ pub(super) fn rewrite(
     bindings: &BTreeMap<u32, Vec<Accessor>>,
     fix: bool,
     budget: &Budget,
-) -> Result<BTreeMap<u32, (String, String)>> {
+) -> Result<BTreeMap<u32, Rewrite>> {
     let mut resolver = Resolver::new(db);
     let mut uses = BTreeMap::<u32, Vec<_>>::new();
     for (&file, accessors) in bindings {
@@ -30,7 +44,9 @@ pub(super) fn rewrite(
                 db.definition_name(def)
             );
             for id in hits.references {
-                if !fix && !bindings.contains_key(&id.file) {
+                if !bindings.contains_key(&id.file)
+                    && (!fix || (!accessor.jvm_field && db.unit(id.file).lang == Lang::Java))
+                {
                     continue;
                 }
                 let reference = db.reference(id);
@@ -79,7 +95,11 @@ pub(super) fn rewrite(
                     && source[range.end..args.start_byte()].trim().is_empty(),
                 "Unsupported accessor trivia"
             );
-            let property = if lang == Lang::Kotlin {
+            // Keep implicit instance access bound to the field when a
+            // parameter or a local variable happens to have the same name.
+            let property = if lang == Lang::Java && node.child_by_field_name("object").is_none() {
+                format!("this.{}", accessor.field)
+            } else if lang == Lang::Kotlin {
                 super::emit::identifier(&accessor.field)
             } else {
                 accessor.field.clone()
@@ -89,25 +109,56 @@ pub(super) fn rewrite(
                     args.named_child_count() == 1,
                     "Unsupported setter arguments"
                 );
-                edits.push((range.start..args.start_byte() + 1, format!("{property} = ")));
-                edits.push((args.end_byte() - 1..args.end_byte(), String::new()));
+                edits.push(Edit {
+                    range: range.start..args.start_byte() + 1,
+                    replacement: property,
+                    setter: true,
+                });
+                edits.push(Edit {
+                    range: args.end_byte() - 1..args.end_byte(),
+                    replacement: String::new(),
+                    setter: false,
+                });
             } else {
                 ensure!(
                     args.named_child_count() == 0,
                     "Unsupported getter arguments"
                 );
-                edits.push((range.start..args.end_byte(), property));
+                edits.push(Edit {
+                    range: range.start..args.end_byte(),
+                    replacement: property,
+                    setter: false,
+                });
             }
         }
-        edits.sort_by_key(|(span, _)| span.start);
-        let mut edited = source.clone();
-        let mut previous = source.len();
-        for (range, replacement) in edits.into_iter().rev() {
-            ensure!(range.end <= previous, "Overlapping accessor edits");
-            previous = range.start;
-            edited.replace_range(range, &replacement);
+        edits.sort_by_key(|edit| edit.range.start);
+        let mut edited = String::with_capacity(source.len());
+        let mut previous = 0;
+        let mut setter_ends = BTreeSet::new();
+        for Edit {
+            range,
+            replacement,
+            setter,
+        } in edits
+        {
+            ensure!(range.start >= previous, "Overlapping accessor edits");
+            edited.push_str(&source[previous..range.start]);
+            edited.push_str(&replacement);
+            if setter {
+                setter_ends.insert(edited.len());
+                edited.push_str(" = ");
+            }
+            previous = range.end;
         }
-        result.insert(file, (source, edited));
+        edited.push_str(&source[previous..]);
+        result.insert(
+            file,
+            Rewrite {
+                source,
+                edited,
+                setter_ends,
+            },
+        );
     }
     Ok(result)
 }

@@ -3,6 +3,9 @@ use rivo_engine::{Config, Engine, Profile};
 use serde_json::{Value, json};
 use std::{fs, sync::Arc};
 
+mod idioms;
+mod interop;
+
 struct Fixture {
     root: tempfile::TempDir,
     engine: Arc<Engine>,

@@ -444,9 +444,13 @@ python tools/compat/compare.py /tmp/rivo-paging /tmp/rivo-results --workflow pag
 python tools/compat/compare.py /tmp/rivo-paging /tmp/rivo-results --workflow paging --binary target/release/rivo
 ```
 
-[工作流目录](../tools/compat/workflows)包含 threads、paging、depth、coverage、branches、scope、changes、data、sources、inspections、conversion 和 host。每组用新的工程和结果目录。检查脚本验证 381 个请求的输入结构及对前序输出的引用。运行时两个服务器各自创建会话和结果编号。回放会校验原始请求，在新工程中执行 Rivo，保留参考数据不变。错误、动态编号、列表次序和其他值差异分开报告。结果目录含机器路径，不要提交。
+[工作流目录](../tools/compat/workflows)包含 threads、paging、depth、coverage、branches、scope、changes、data、sources、dialects、records、inspections、conversion、migration 和 host。每组用新的工程和结果目录。检查脚本验证 15 个工作流中 522 个请求的输入结构及对前序输出的引用。运行时两个服务器各自创建会话和结果编号。回放会校验原始请求，在新工程中执行 Rivo，保留参考数据不变。错误、动态编号、列表次序和其他值差异分开报告。结果目录含机器路径，不要提交。
 
 转换组用 `python tools/compat/sample.py /tmp/rivo-conversion --workflow conversion --kotlin-stdlib "$RIVO_KOTLIN_HOME/lib/kotlin-stdlib.jar"` 创建工程，后续调用 compare.py 时只需选择 `--workflow conversion`。仅配置 Kotlin facet 时，IDEA 2026.3.1 会拒绝转换。该样例将标准库作为模块依赖，重放时将同一份 JAR 复制给 Rivo。调试组按字段比较动态编号，保留当前会话和会话列表的对应关系、重复对象的引用关系及字段实际值。
+
+[迁移组](../tools/compat/workflows/migration.py)使用相同的标准库配置和新的工程目录，将上述两条命令的工作流都换成 `migration`。分四批转换 35 个 Java 8 类型，覆盖条件表达式、数组、局部类型推断、属性、纯静态类和重写关系。每批调用后读取生成的文件，最后读取未迁移的 Java 调用方，共 40 次请求。关闭外部修改用于验证原始调用是否还能编译。
+
+[接口测试](../crates/engine/tests/kotlin/conversion/interop.rs)在迁移前后运行同一份 Java 调用方，比较输出，并分别验证允许和禁止外部修改时的 Kotlin 调用方。重点包括 `null` 可达分支、整数溢出边界、同名参数、重载重写、同包自定义 `Math` 与 setter 嵌套调用。复现命令见[迁移指南](guides/conversion.md#验证和边界)。
 
 深栈组使用 [Deep.java](../tests/fixtures/jvm/Deep.java) 和 [Mutual.java](../tests/fixtures/jvm/Mutual.java) 验证 522 帧直接递归和 1,202 帧相互递归。scope 额外验证同包、跨包和无匹配类情况下的行号与统计。sources 包含 1,204 行数据，检查首次取样和后续取样的独立窗口。
 

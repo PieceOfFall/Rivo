@@ -61,11 +61,11 @@ def attach_runtime(root, source):
                    library + ' </component>', 1), encoding='utf-8')
 
 
-def extend(root):
+def extend(root, sources=SOURCES):
     iml = root / 'sample.iml'
     facet = '<component name="FacetManager"><facet type="kotlin-language" name="Kotlin"/></component>'
     iml.write_text(iml.read_text().replace('</module>', facet + '</module>'))
-    for name, code in SOURCES.items():
+    for name, code in sources.items():
         (root / f'src/sample/{name}.java').write_text('package sample;\n\n' + code + '\n',
                                                       encoding='utf-8')
 

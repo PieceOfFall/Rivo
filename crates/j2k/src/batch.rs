@@ -55,13 +55,17 @@ pub(super) fn plan(
     let mut names = BTreeSet::new();
     let mut bytes = 0usize;
     let mut bindings = BTreeMap::new();
-    for path in paths {
+    let ids = paths
+        .iter()
+        .map(|path| db.file(path))
+        .collect::<Result<Vec<_>>>()?;
+    let layouts = crate::hierarchy::analyze(db, &ids, budget)?;
+    for (path, id) in paths.into_iter().zip(ids) {
         budget.check()?;
-        let id = db.file(&path)?;
         let src = db.files[id as usize].checked_text(project)?;
         bytes += src.len();
         ensure!(bytes <= 16 * 1024 * 1024, "Java selection exceeds 16 MiB");
-        match emit::convert(&src, fix, budget) {
+        match emit::convert(&src, fix, &layouts[&id], &BTreeSet::new(), budget) {
             Ok(output) => {
                 let target = destination(project, &path, &mut names)?;
                 bindings.insert(id, output.properties);
@@ -79,8 +83,15 @@ pub(super) fn plan(
     let mut removals = Vec::new();
     for (id, path, before, target, mut code) in ready {
         budget.check()?;
-        if let Some((_, edited)) = patched.remove(&id) {
-            code = emit::convert(&edited, fix, budget)?.text;
+        if let Some(patch) = patched.remove(&id) {
+            code = emit::convert(
+                &patch.edited,
+                fix,
+                &layouts[&id],
+                &patch.setter_ends,
+                budget,
+            )?
+            .text;
         }
         let syntax = rivo_syntax::parse(Lang::Kotlin, &code, budget)?;
         ensure!(
@@ -93,12 +104,12 @@ pub(super) fn plan(
             .converted
             .push(json!({"javaPath":path,"kotlinPath":target}));
     }
-    for (id, (src, edited)) in patched {
+    for (id, patch) in patched {
         let path = db.path(id);
         batch.external.insert(path.into());
         batch
             .changes
-            .push(Change::new(path, Some(&src), Some(&edited)));
+            .push(Change::new(path, Some(&patch.source), Some(&patch.edited)));
     }
     // All new destinations must exist before removing the original sources.
     batch.changes.extend(removals);
