@@ -1,11 +1,13 @@
 //! JVMS 4.1–4.6. Read declaration metadata and skip code. This cheap pass
 //! avoids decompiling every class when looking up a method name.
 pub(crate) mod annotations;
+pub(super) mod cleanup;
 pub(super) mod code;
 pub(super) mod finally;
 mod lines;
 pub use lines::executable_lines;
 pub(super) mod names;
+pub(super) mod reflection;
 pub(super) mod view;
 use anyhow::{Context, Result, bail, ensure};
 
@@ -263,6 +265,11 @@ fn read<'a>(
             }
             info.is_enum = out.flags & 0x4000 != 0;
             info.names = names;
+            if info.indexing
+                && let Some(table) = attrs.bootstrap
+            {
+                info.read_lambdas(Reader(table))?;
+            }
         }
         return Ok(!attrs.preview);
     }

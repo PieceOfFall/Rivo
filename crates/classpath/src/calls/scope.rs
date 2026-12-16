@@ -50,6 +50,9 @@ impl Seed {
         if levels == 0 {
             return Ok(seed);
         }
+        if idea_compat && direction == Direction::Incoming && root.file as usize >= project_files {
+            incoming::contracts(db, root, &mut seed.classes, budget)?;
+        }
         if root.file as usize >= project_files {
             if direction == Direction::Outgoing
                 && let Some(owner) = Resolver::new(db).constructor_owner(root)
@@ -96,7 +99,13 @@ impl Seed {
             return Ok(seed);
         }
         if direction == Direction::Incoming {
-            seed.refs = incoming::references(db, root, levels, budget)?;
+            seed.refs = incoming::references(
+                db,
+                root,
+                levels,
+                idea_compat.then_some(&mut seed.classes),
+                budget,
+            )?;
             return Ok(seed);
         }
         seed.primary = Some(root.file);

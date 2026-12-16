@@ -1,5 +1,6 @@
 //! Extra JVMS attributes requested only for a compiled declaration view.
 //! Keep bytecode borrowed and opaque. Never load a class into this process.
+mod lambdas;
 mod literals;
 use super::{
     Header, Member, Reader,
@@ -22,6 +23,7 @@ pub(crate) struct Details<'a> {
     pub(super) modified: BTreeMap<usize, &'a [u8]>,
     pub(super) names: Vec<Option<&'a str>>,
     pool: Vec<Constant>,
+    lambda_handles: Vec<Option<u16>>,
     pub(super) annotations: BTreeMap<Option<usize>, Vec<Record<'a>>>,
     pub enclosing_instance: bool,
     pub inner: Vec<(&'a str, usize)>,
@@ -34,7 +36,7 @@ pub(crate) struct Method<'a> {
     pub constant: Option<usize>,
     pub variables: Vec<(usize, &'a str)>,
     pub code: Option<&'a [u8]>,
-    has_handlers: bool,
+    pub(super) handlers: &'a [u8],
     pub copies: Option<super::finally::Copies>,
 }
 
@@ -42,7 +44,7 @@ impl<'a> Method<'a> {
     /// Exception handlers can change the apparent effect of simple code.
     /// Keep inference restricted to handler-free methods.
     pub fn linear_code(&self) -> Option<&'a [u8]> {
-        self.code.filter(|_| !self.has_handlers)
+        self.code.filter(|_| self.handlers.is_empty())
     }
 }
 
@@ -91,7 +93,13 @@ impl<'a> Details<'a> {
                 second: short(6),
             };
         }
-        if matches!(tag, 3..=12) {
+        if self.indexing && tag == 15 && bytes.len() >= 3 {
+            self.pool[i] = Constant {
+                tag,
+                first: u16::from(bytes[0]),
+                second: short(1),
+            };
+        } else if matches!(tag, 3..=12) || self.indexing && matches!(tag, 16 | 18) {
             self.pool[i] = Constant {
                 tag,
                 first: short(0),
@@ -117,6 +125,14 @@ impl<'a> Details<'a> {
         self.pool.get(index as usize).is_some_and(|c| c.tag == 8)
     }
 
+    pub(super) fn string(&self, index: u16) -> Option<&'a str> {
+        let c = self.pool.get(index as usize)?;
+        if c.tag != 8 {
+            return None;
+        }
+        self.names.get(c.first as usize).copied().flatten()
+    }
+
     pub fn class(&self, index: u16) -> Option<&'a str> {
         let c = self.pool.get(index as usize)?;
         if c.tag != 7 {
@@ -126,8 +142,20 @@ impl<'a> Details<'a> {
     }
 
     pub fn method(&self, index: u16) -> Option<(&'a str, &'a str, &'a str)> {
+        self.reference(index, 10..=11)
+    }
+
+    pub(super) fn field(&self, index: u16) -> Option<(&'a str, &'a str, &'a str)> {
+        self.reference(index, 9..=9)
+    }
+
+    fn reference(
+        &self,
+        index: u16,
+        tags: std::ops::RangeInclusive<u8>,
+    ) -> Option<(&'a str, &'a str, &'a str)> {
         let call = self.pool.get(index as usize)?;
-        if !matches!(call.tag, 10 | 11) {
+        if !tags.contains(&call.tag) {
             return None;
         }
         let signature = self.pool.get(call.second as usize)?;
@@ -231,8 +259,8 @@ impl<'a> Details<'a> {
             let bytes = r.take(len)?;
             let handlers = r.short()?;
             method.code = Some(bytes);
-            method.has_handlers = handlers != 0;
             let table = r.take(handlers * 8)?;
+            method.handlers = table;
             if self.indexing {
                 if handlers != 0 {
                     method.copies = super::finally::Copies::parse(Reader(table), &mut r, names)?;

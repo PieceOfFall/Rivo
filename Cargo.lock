@@ -2775,6 +2775,7 @@ dependencies = [
  "blake3",
  "directories",
  "flate2",
+ "hashbrown",
  "memchr",
  "parking_lot",
  "postcard",

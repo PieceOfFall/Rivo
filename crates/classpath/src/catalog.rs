@@ -15,6 +15,7 @@ pub(super) struct Catalog {
     pub archives: archive::Set,
     pub classes: crate::names::Names,
     pub skipped: usize,
+    pub sdk_sources: bool,
     pub resources: crate::resources::Resources,
     pub members: crate::members::Tables,
     pub call_names: crate::members::CallNames,
@@ -128,6 +129,7 @@ impl Catalog {
             standalone,
             classes: crate::names::Names::new(classes),
             skipped,
+            sdk_sources,
         })
     }
 

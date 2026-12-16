@@ -60,17 +60,34 @@ impl<'a> Instructions<'a> {
         };
         Some(pos + size)
     }
+
+    /// Iterate all instructions for literal evaluation. Only the first
+    /// operand is needed, as an unsigned byte or big-endian short.
+    pub(super) fn raw(mut self) -> impl Iterator<Item = (u16, u8, u16)> + 'a {
+        std::iter::from_fn(move || {
+            let (start, op) = self.step()?;
+            let operand = match self.bytes.get(start + 1..self.offset)? {
+                [] => 0,
+                [n] => u16::from(*n),
+                [a, b, ..] => u16::from_be_bytes([*a, *b]),
+            };
+            Some((u16::try_from(start).ok()?, op, operand))
+        })
+    }
+
+    #[inline]
+    fn step(&mut self) -> Option<(usize, u8)> {
+        let start = self.offset;
+        let op = *self.bytes.get(start)?;
+        self.offset = self.next_offset(op)?;
+        (self.offset <= self.bytes.len()).then_some((start, op))
+    }
 }
 
 impl Iterator for Instructions<'_> {
     type Item = (u16, u8, u16);
     fn next(&mut self) -> Option<Self::Item> {
-        while let Some(&op) = self.bytes.get(self.offset) {
-            let start = self.offset;
-            self.offset = self.next_offset(op)?;
-            if self.offset > self.bytes.len() {
-                return None;
-            }
+        while let Some((start, op)) = self.step() {
             if matches!(op, 0xb6..=0xbb) {
                 let index = u16::from_be_bytes([self.bytes[start + 1], self.bytes[start + 2]]);
                 return Some((start as u16, op, index));

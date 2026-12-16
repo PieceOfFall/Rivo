@@ -135,6 +135,50 @@ impl Graph {
         Ok(())
     }
 
+    pub(super) fn contract(
+        &self,
+        target: Method,
+        budget: &Budget,
+        mut add: impl FnMut(u32) -> Result<()>,
+    ) -> Result<()> {
+        self.references(target, budget, &mut add)?;
+        for (i, site) in self.invoking(target.name).iter().enumerate() {
+            if i % 256 == 0 {
+                budget.check()?;
+            }
+            if !site.special()
+                && site.owner == target.owner
+                && self.matches(target, site.owner, site.descriptor())
+            {
+                add(site.caller)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn references(
+        &self,
+        target: Method,
+        budget: &Budget,
+        mut add: impl FnMut(u32) -> Result<()>,
+    ) -> Result<()> {
+        let Some(parameters) = descriptor::parameters(self.text(target.descriptor)) else {
+            return Ok(());
+        };
+        for (i, site) in self.looking_up(target.name).iter().enumerate() {
+            if i % 256 == 0 {
+                budget.check()?;
+            }
+            if site.owner == target.owner
+                && (site.declared || target.flags & 1 != 0)
+                && self.text(site.parameters) == parameters
+            {
+                add(site.caller)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn visit(
         &self,
         key: u32,
@@ -155,21 +199,25 @@ impl Graph {
             return self.implementations(target, &types, budget, add);
         }
         let bases = self.bases(target, budget)?;
+        self.references(target, budget, &mut add)?;
+        for &base in &bases {
+            self.references(base, budget, &mut add)?;
+        }
         for (i, site) in self.invoking(target.name).iter().enumerate() {
             if i % 256 == 0 {
                 budget.check()?;
             }
-            if types.contains(&site.owner) && self.matches(target, site.owner, site.descriptor) {
+            if types.contains(&site.owner) && self.matches(target, site.owner, site.descriptor()) {
                 add(site.caller)?;
                 // A direct reference can also match the IDEA search for
                 // the overridden declaration. Never count a super call twice.
-                if !site.special && site.owner == target.owner && !bases.is_empty() {
+                if !site.special() && site.owner == target.owner && !bases.is_empty() {
                     add(site.caller)?;
                 }
-            } else if !site.special
-                && bases
-                    .iter()
-                    .any(|&m| site.owner == m.owner && self.matches(m, site.owner, site.descriptor))
+            } else if !site.special()
+                && bases.iter().any(|&m| {
+                    site.owner == m.owner && self.matches(m, site.owner, site.descriptor())
+                })
             {
                 add(site.caller)?;
             }

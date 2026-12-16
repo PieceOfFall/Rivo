@@ -69,6 +69,49 @@ impl Graph {
             .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     }
 
+    /// When collapsing anonymous implementations into one row, keep
+    /// navigation close to the selected API if its host shares the base.
+    pub(super) fn related_host(&self, owner: u32) -> bool {
+        if !self.anonymous(owner) {
+            return false;
+        }
+        let Some((host, _)) = self.text(owner).split_once('$') else {
+            return false;
+        };
+        let Some(host) = self.id(host) else {
+            return false;
+        };
+        let Some(class) = self.class(owner) else {
+            return false;
+        };
+        let Some(&base) = class
+            .parents
+            .iter()
+            .find(|&&p| self.text(p) != "java/lang/Object")
+        else {
+            return false;
+        };
+        let mut queue = vec![host];
+        let mut i = 0;
+        while let Some(&next) = queue.get(i) {
+            if next == base {
+                return true;
+            }
+            if let Some(ty) = self.class(next) {
+                for &parent in &ty.parents {
+                    if queue.len() == 64 {
+                        break;
+                    }
+                    if !queue.contains(&parent) {
+                        queue.push(parent);
+                    }
+                }
+            }
+            i += 1;
+        }
+        false
+    }
+
     fn owner_name(&self, owner: u32) -> Option<String> {
         if self.anonymous(owner) {
             let class = self.class(owner)?;

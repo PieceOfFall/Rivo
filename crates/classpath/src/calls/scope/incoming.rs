@@ -53,6 +53,7 @@ pub(super) fn references(
     db: &Snapshot,
     root: SymbolId,
     levels: usize,
+    mut classes: Option<&mut BTreeSet<String>>,
     budget: &Budget,
 ) -> Result<BTreeSet<RefId>> {
     let mut refs = BTreeSet::new();
@@ -67,6 +68,9 @@ pub(super) fn references(
         }
         if !seen.insert(id) {
             continue;
+        }
+        if let Some(classes) = classes.as_deref_mut() {
+            contracts(db, id, classes, budget)?;
         }
         for &at in db.references_named(&db.symbol(id).name) {
             if visited % 128 == 0 {
@@ -133,6 +137,69 @@ pub(super) fn sdk_path(
         classes.insert(name.clone());
         if let Some(ty) = rivo_java_se::generics::class(&name, release) {
             pending.extend(ty.parents.iter().map(|parent| parent.name.clone()));
+        }
+    }
+    Ok(())
+}
+
+/// An incoming override may have no explicit receiver of its SDK base
+/// type in the project. Load only paths with a possible matching method.
+/// The ordinary Java resolver checks the full signature afterwards.
+pub(super) fn contracts(
+    db: &Snapshot,
+    id: SymbolId,
+    classes: &mut BTreeSet<String>,
+    budget: &Budget,
+) -> Result<()> {
+    let method = db.symbol(id);
+    if method.kind != rivo_syntax::Kind::Method
+        || method.has_flag("private")
+        || method.has_flag("static")
+    {
+        return Ok(());
+    }
+    let Some(owner) = db.owner_type(id) else {
+        return Ok(());
+    };
+    if db.symbol(owner).parents.is_empty() {
+        return Ok(());
+    }
+    let release = db.release(id.file);
+    let name = db.fqn(owner);
+    let mut pending = VecDeque::new();
+    for mut base in Resolver::new(db).assignable_types(&name) {
+        if base == name || !db.types_named(&base).is_empty() {
+            continue;
+        }
+        if !base.contains('.') {
+            base.insert_str(0, "java.lang.");
+        }
+        if base.starts_with("java.") || base.starts_with("javax.") {
+            pending.push_back((base.clone(), base));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    while let Some((start, name)) = pending.pop_front() {
+        budget.check()?;
+        if seen.len() >= MAX_NODES || classes.len() >= super::super::MAX_CLASSES {
+            break;
+        }
+        if !seen.insert((start.clone(), name.clone())) {
+            continue;
+        }
+        let Some(api) = rivo_java_se::generics::class_for_inheritance(&name, release) else {
+            continue;
+        };
+        if api.methods(&method.name).any(|m| {
+            !m.is_static
+                && m.signature()
+                    .is_some_and(|s| s.inputs.len() == method.params.len())
+        }) {
+            classes.insert(name.clone());
+            sdk_path(classes, &start, &name, release, budget)?;
+        }
+        for parent in &api.parents {
+            pending.push_back((start.clone(), parent.name.clone()));
         }
     }
     Ok(())

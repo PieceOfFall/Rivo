@@ -91,7 +91,15 @@
 
 [运行时归档](../crates/classpath/src/calls/platform/cache.rs)由选中的 JDK 提供。JDK 8 读取 rt.jar 和运行时目录里的 JAR，同时搜索工具和管理库中的调用方。模块化 JDK 优先用 jmods，缺少模块归档时可以通过[运行时镜像](../crates/classpath/src/jimage)读取 lib/modules。支持普通镜像及 jlink 的 zip 压缩，限定索引表大小、偏移与单个类的展开长度。旧版 compact-cp 编码暂未覆盖。
 
-兼容模式仅在需要展开 SDK 方法时构建[只读调用关系](../crates/classpath/src/calls/platform)。按方法名组织 JVM 调用指令和声明，再按接收者、描述符和泛型桥接方法筛选。类名、描述符和泛型签名在表内复用。父类提供的接口实现也会参与分派。[源码位置](../crates/classpath/src/calls/platform/mod.rs)参考 SourceFile 属性与实际源文件。异常表和行号表用于合并 javac 生成的 finally 副本。缺少行号表时保留字节码中的次数。
+兼容模式需要展开 SDK 方法或已确认覆写的 SDK 契约时，才构建[只读调用关系](../crates/classpath/src/calls/platform)。按方法名组织 JVM 调用指令和声明，再按接收者、描述符和泛型桥接方法筛选。类名、描述符和泛型签名在表内复用。父类提供的接口实现也会参与分派。[源码位置](../crates/classpath/src/calls/platform/mod.rs)参考 SourceFile 属性与实际源文件。异常表和行号表用于合并 javac 生成的 finally 副本。缺少行号表时保留字节码中的次数。
+
+入向查询优先采用 SDK 源码附件中的调用位置，出向的实现列表可包含只有类文件的条目。多个匿名实现共用显示签名时，优先选择实现同一接口的宿主，再按源码可用性和归档顺序选代表。合计次数与单个代表的位置分开计算。不同索引顺序仍可能让 IDEA 选择另一个文件。
+
+[反射查找](../crates/classpath/src/classfile/reflection.rs)识别直接类常量和旧版编译器缓存的类常量，检查方法名、形参数组、分支落点和访问级别。每次查找最多识别 32 个参数，单个 SDK 最多 65,536 个查找点。遇到动态值、未知控制流或不完整的常量不推断目标。[Lambda 绑定](../crates/classpath/src/classfile/view/lambdas.rs)读取引导方法表，只有唯一宿主才能接收合成方法里的调用点。[资源清理](../crates/classpath/src/classfile/cleanup.rs)利用异常表、接收者槽位和受抑制异常的处理分支区分显式调用和成对的自动关闭。以上步骤只读类文件，不执行类初始化器或引导方法。
+
+[归档读取线程](../crates/classpath/src/calls/platform/build/archives.rs)解压一批后直接交给索引线程，通道不排队。每批最多 32 个类，累计达到 256 KiB 即交接。单个类仍可能超过这一阈值。只有索引线程能分配编号，避免解压速度影响结果顺序。任一侧取消或失败时，关闭通道并等待线程退出，不保存未完成的调用图。
+
+[名称表](../crates/classpath/src/calls/platform/words.rs)用一段 UTF-8 字符串和结束偏移量保存最多 75 万个名字，共 32 MiB。构建时用哈希表找候选并比较原文，完成后释放哈希表。读取缓存时校验偏移范围、单调性和字符边界。每条调用记录占 16 字节，描述符编号和特殊调用标志共享一个整数。
 
 单个 JDK 最多 256 个归档、512 MiB 展开类文件、10 万个类、85 万个方法和 300 万条调用记录。单次查询内的外部方法编号与工程 SymbolId 分开，不能传给编辑操作。只在合并两侧结果后计算排序、路径、页码和节点数。每个 SDK 目录的[持久缓存](../crates/classpath/src/calls/platform/disk.rs)最多一个 64 MiB 文件，按有序归档路径和文件版本失效。读取校验摘要和编号范围，写入通过同目录临时文件原子替换。缓存失败时仍可直接读已选 SDK。闲置时回收内存中的索引。
 

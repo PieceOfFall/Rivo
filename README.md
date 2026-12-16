@@ -57,6 +57,17 @@ bin/rivo --root /path/to/project --enhanced call understand_project '{}'
 
 文件接口限制在配置的根目录内。终端命令与构建脚本拥有启动服务的系统用户权限。它们能读写项目以外的文件。只在受信工程开启，处理外部仓库时使用隔离账户或容器。
 
+## 源码导航
+
+Rivo 用 [Cargo 工作区](Cargo.toml) 把各个 Rust 包编译成一个 `rivo` 可执行文件。根目录 [src/main.rs](src/main.rs) 处理命令行参数、启动和输出。[crates/](crates) 下的每个包都有自己的 `Cargo.toml` 和 `src/`。完整分工见[代码地图](docs/ARCHITECTURE.md#代码地图)。
+
+以 MCP 请求 `analyze_calls` 为例，可以沿着以下路径阅读代码。
+
+1. [MCP 服务](crates/mcp/src) 接收请求，把工具调用交给 [Engine](crates/engine/src/lib.rs) 校验权限、选择工程。
+2. [代码导航工具](crates/engine/src/tools/code/navigation.rs) 解析方法名、调用方向和深度。
+3. [类路径模块](crates/classpath/src/calls) 选出目标声明，按需读取依赖和 SDK。[Java 调用树模块](crates/java/src/resolve/hierarchy) 遍历调用关系并处理分页。
+4. [接口测试](crates/engine/tests/analysis/calls) 检验工具返回的调用树，[IDEA 对照用例](tools/compat/calls) 用相同工程比较行为，[性能基准](benchmarks/call_hierarchy.py) 测量调用开销。
+
 ## 开发
 
 * [模块与依赖方向](docs/ARCHITECTURE.md) · [Maven 本地依赖](docs/guides/maven.md) · [Gradle 工程](docs/guides/gradle.md) · [IDEA 模块工程](docs/guides/idea.md) · [MCP 兼容基线](docs/MCP_COMPATIBILITY.md) · [脚本检查](docs/INSPECTION_KTS.md) · [JVM 覆盖率](docs/guides/coverage.md) · [JFR 性能分析](docs/guides/profiling.md) · [调试](docs/guides/debugging.md) · [Java 转 Kotlin](docs/guides/conversion.md) · [数据库](docs/guides/database.md) · [Spring 与 MyBatis](docs/guides/spring.md) · [注解生成代码](docs/guides/annotations.md) · [变更影响及测试](docs/guides/impact.md) · [工程概览与上下文](docs/guides/context.md)

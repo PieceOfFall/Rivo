@@ -1,5 +1,6 @@
 //! SDK internals are read-only callers and implementations in strict call
 //! trees. Their references must never become editable project usages.
+mod reflection;
 use super::{Config, Engine, IN, OUT, Result, calls, fs, json};
 
 fn sdk() -> bool {

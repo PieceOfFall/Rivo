@@ -1,36 +1,8 @@
 //! Dense SDK-only postings. Use checked string interning for equality and
 //! keep the hash table only during construction. IDs never leave the graph.
-use anyhow::{Result, ensure};
+use super::words::{Names, Words};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-
-#[derive(Default)]
-pub(super) struct Words {
-    by_text: HashMap<Box<str>, u32>,
-    bytes: usize,
-}
-impl Words {
-    pub fn intern(&mut self, text: &str) -> Result<u32> {
-        if let Some(&n) = self.by_text.get(text) {
-            return Ok(n);
-        }
-        let id = self.by_text.len();
-        self.bytes += text.len();
-        ensure!(
-            id < 750_000 && self.bytes <= 32 << 20,
-            "SDK call names exceed budget"
-        );
-        self.by_text.insert(text.into(), id as u32);
-        Ok(id as u32)
-    }
-    pub fn finish(self) -> Vec<Box<str>> {
-        let mut out = vec![Box::default(); self.by_text.len()];
-        for (text, id) in self.by_text {
-            out[id as usize] = text;
-        }
-        out
-    }
-}
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Class {
@@ -60,18 +32,51 @@ impl Method {
 #[derive(Serialize, Deserialize)]
 pub(super) struct Invocation {
     pub caller: u32,
-    pub special: bool,
     pub owner: u32,
     pub name: u32,
-    pub descriptor: u32,
+    // Reserve the low bit for invokespecial. A standalone bool costs
+    // four bytes per record including padding, up to 12 MB per graph.
+    dispatch: u32,
+}
+
+impl Invocation {
+    pub fn new(caller: u32, owner: u32, name: u32, descriptor: u32, special: bool) -> Self {
+        const { assert!(super::words::MAX_NAMES <= (u32::MAX >> 1) as usize) };
+        Self {
+            caller,
+            owner,
+            name,
+            dispatch: (descriptor << 1) | u32::from(special),
+        }
+    }
+
+    pub fn special(&self) -> bool {
+        self.dispatch & 1 != 0
+    }
+
+    pub fn descriptor(&self) -> u32 {
+        self.dispatch >> 1
+    }
+}
+
+/// A reflective lookup references a declaration without invoking it.
+/// Its parameter array specifies exact erased types and no return type.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Lookup {
+    pub caller: u32,
+    pub owner: u32,
+    pub name: u32,
+    pub parameters: u32,
+    pub declared: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Graph {
-    pub words: Vec<Box<str>>,
+    words: Names,
     pub classes: Vec<Class>,
     pub methods: Vec<Method>,
     pub calls: Vec<Invocation>,
+    pub lookups: Vec<Lookup>,
     pub bridges: HashMap<(u32, u32, u32), u32>,
     ordered: Vec<u32>,
     declarations: Vec<u32>,
@@ -88,8 +93,7 @@ impl Graph {
     pub fn finish(&mut self, words: Words) {
         self.words = words.finish();
         self.ordered = (0..self.words.len() as u32).collect();
-        self.ordered
-            .sort_unstable_by_key(|&i| &self.words[i as usize]);
+        self.ordered.sort_unstable_by_key(|&i| self.words.text(i));
         self.classes.sort_unstable_by_key(|c| c.name);
         self.classes.shrink_to_fit();
         self.heirs = self
@@ -104,15 +108,22 @@ impl Graph {
             .sort_unstable_by_key(|&i| self.methods[i as usize].name);
         self.calls.sort_unstable_by_key(|i| i.name);
         self.calls.shrink_to_fit();
+        self.lookups.sort_unstable_by_key(|i| i.name);
+        self.lookups.shrink_to_fit();
     }
 
     pub(super) fn valid(&self, roots: usize) -> bool {
         let word = |n: u32| (n as usize) < self.words.len();
         let method = |n: u32| (n as usize) < self.methods.len();
-        self.words.len() <= 750_000
+        self.words.valid()
             && self.classes.len() <= 100_000
             && self.methods.len() <= 850_000
             && self.calls.len() <= 3_000_000
+            && self.lookups.len() <= 65_536
+            && self
+                .lookups
+                .iter()
+                .all(|i| method(i.caller) && word(i.owner) && word(i.name) && word(i.parameters))
             && self.ordered.len() == self.words.len()
             && self.ordered.iter().all(|&i| word(i))
             && self.declarations.len() == self.methods.len()
@@ -132,7 +143,7 @@ impl Graph {
             && self
                 .calls
                 .iter()
-                .all(|i| method(i.caller) && word(i.owner) && word(i.name) && word(i.descriptor))
+                .all(|i| method(i.caller) && word(i.owner) && word(i.name) && word(i.descriptor()))
             && self
                 .bridges
                 .iter()
@@ -140,7 +151,7 @@ impl Graph {
     }
 
     pub fn text(&self, id: u32) -> &str {
-        &self.words[id as usize]
+        self.words.text(id)
     }
     pub fn id(&self, text: &str) -> Option<u32> {
         self.ordered
@@ -160,9 +171,32 @@ impl Graph {
     pub fn invoking(&self, name: u32) -> &[Invocation] {
         rows(&self.calls, name, |c| c.name)
     }
+    pub fn looking_up(&self, name: u32) -> &[Lookup] {
+        rows(&self.lookups, name, |c| c.name)
+    }
     pub fn subclasses(&self, name: u32) -> impl Iterator<Item = u32> + '_ {
         rows(&self.heirs, name, |pair| pair.0)
             .iter()
             .map(|pair| pair.1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Invocation;
+
+    #[test]
+    fn three_million_sites_fit_in_48_megabytes() {
+        assert!(size_of::<Invocation>() <= 16);
+        for descriptor in [0, 1, 127, 128, super::super::words::MAX_NAMES as u32 - 1] {
+            for special in [false, true] {
+                let site = Invocation::new(1, 2, 3, descriptor, special);
+                let bytes = postcard::to_allocvec(&site).unwrap();
+                let site: Invocation = postcard::from_bytes(&bytes).unwrap();
+                assert_eq!(site.descriptor(), descriptor);
+                assert_eq!(site.special(), special);
+                assert_eq!((site.caller, site.owner, site.name), (1, 2, 3));
+            }
+        }
     }
 }

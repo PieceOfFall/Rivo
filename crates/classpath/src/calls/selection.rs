@@ -124,6 +124,11 @@ impl Libraries {
             || query
                 .owner()
                 .is_some_and(|owner| !project.types_named(owner).is_empty()))
+            // An implicit java.lang owner can compete with a qualified
+            // project owner. Let both enter the normal candidate window.
+            && !query.short_owner().is_some_and(|name| {
+                rivo_java_se::is_platform_type(&format!("java.lang.{name}"))
+            })
             && let Some(root) = query.direct(&project, budget, short_search)?
         {
             return Ok((project, root));

@@ -2,7 +2,7 @@
 from typing import NamedTuple, Callable
 from . import (acronyms, anonymous, archive_members, candidates, chains, collisions, constructor_members,
                constructor_origins, constructors, fragments, identity, methods, qualifiers, reflection,
-               reflection_details, resources, suffix, targets)
+               reflection_details, resources, sdk_pages, sdk_reflection, suffix, targets)
 
 
 class Suite(NamedTuple):
@@ -37,6 +37,10 @@ SUITES = {
     'call-chains': Suite(chains.extend, chains.cases, 'Multilevel Java 8 dispatch'),
     'call-reflection-details': Suite(reflection_details.extend, reflection_details.cases,
                                      'Reflective access, visibility and type erasure'),
+    'call-sdk-pages': Suite(sdk_pages.extend, sdk_pages.cases,
+                            'Paged Java 8 SDK incoming hierarchies'),
+    'call-sdk-reflection': Suite(sdk_reflection.extend, sdk_reflection.cases,
+                                 'SDK reflection, overriding code and name collisions'),
     'call-reflection': Suite(reflection.extend, reflection.cases, 'Class literal method lookups'),
     'call-resources': Suite(resources.extend, resources.cases,
                             'Dispatch and implicit close of Java 8 resources'),

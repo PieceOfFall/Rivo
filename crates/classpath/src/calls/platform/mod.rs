@@ -5,12 +5,20 @@ mod disk;
 mod dispatch;
 mod graph;
 mod signature;
+mod words;
 use crate::{Libraries, catalog::Catalog, declarations::relative, roots::Kind};
 use anyhow::{Result, ensure};
 pub(crate) use cache::Cache;
 use rivo_core::{Budget, Project};
-use rivo_java::{CallKey, Direction, ExternalCall, Snapshot};
+use rivo_java::{CallKey, Direction, ExternalCall, Snapshot, SymbolId};
 use std::{collections::BTreeMap, sync::Arc};
+
+pub(super) enum Query {
+    Member(CallKey),
+    /// Include references to overridden SDK declarations, excluding
+    /// calls on sibling implementations.
+    Contracts(Vec<SymbolId>),
+}
 
 pub(super) struct Session {
     data: Arc<cache::Data>,
@@ -24,7 +32,7 @@ impl Session {
         Ok(Self { catalog, data })
     }
 
-    fn location(&self, p: &Project, owner: u32, direction: Direction) -> Option<String> {
+    fn source(&self, owner: u32) -> Option<&crate::archive::Location> {
         let graph = &self.data.graph;
         let top = graph.text(owner).split('$').next()?;
         let class = graph.class(owner)?;
@@ -33,11 +41,19 @@ impl Session {
             let start = source.rfind('.').map_or(0, |i| i + 1);
             source.replace_range(start.., graph.text(file));
         }
+        self.catalog
+            .get(&source)
+            .filter(|loc| !loc.binary() && self.catalog.archives.roots[loc.root].sdk())
+    }
+
+    fn location(&self, p: &Project, owner: u32, direction: Direction) -> Option<String> {
+        let graph = &self.data.graph;
+        let top = graph.text(owner).split('$').next()?;
+        let class = graph.class(owner)?;
         if (direction == Direction::Incoming || !graph.anonymous(owner))
-            && let Some(loc) = self.catalog.get(&source).filter(|l| !l.binary())
-            && let source = &self.catalog.archives.roots[loc.root]
-            && source.sdk()
+            && let Some(loc) = self.source(owner)
         {
+            let source = &self.catalog.archives.roots[loc.root];
             return Some(format!(
                 "{}!/{}",
                 relative(p.root(), &source.path),
@@ -66,25 +82,25 @@ impl Session {
     pub(super) fn related(
         &self,
         db: &Snapshot,
-        key: CallKey,
+        query: Query,
         direction: Direction,
         p: &Project,
         budget: &Budget,
     ) -> Result<Vec<ExternalCall>> {
         let graph = &self.data.graph;
-        let key = match key {
-            CallKey::Symbol(symbol) => {
-                let Some(key) = graph.key(db, symbol) else {
-                    return Ok(vec![]);
-                };
-                key
-            }
-            CallKey::External(key) => key,
-        };
         let mut counts = BTreeMap::<String, (u32, usize)>::new();
         let mut bytes = 0;
-        graph.visit(key, direction, budget, |k| {
+        let mut add = |k: u32| {
             let member = graph.methods[k as usize];
+            // With attached sources IDEA finds incoming references in
+            // source bodies. Generated, binary-only stubs are still
+            // valid outgoing implementations and binary SDK fallbacks.
+            if direction == Direction::Incoming
+                && self.catalog.sdk_sources
+                && self.source(member.owner).is_none()
+            {
+                return Ok(());
+            }
             if direction == Direction::Outgoing
                 && let Some(class) = graph.class(member.owner)
             {
@@ -101,11 +117,43 @@ impl Session {
                     bytes += item.key().len();
                     ensure!(bytes <= 8 << 20, "SDK hierarchy exceeds 8 MiB");
                 }
-                entry.or_insert((k, 0)).1 += 1;
+                // Anonymous classes can have the same display signature.
+                // Prefer a host that implements the same contract, then
+                // an attached source. Break ties by SDK archive order.
+                let (first, count) = entry.or_insert((k, 0));
+                if *first != k {
+                    let rank = |key: u32| {
+                        let owner = graph.methods[key as usize].owner;
+                        (
+                            !graph.related_host(owner),
+                            self.source(owner).is_none(),
+                            key,
+                        )
+                    };
+                    if rank(k) < rank(*first) {
+                        *first = k;
+                    }
+                }
+                *count += 1;
                 ensure!(counts.len() <= 65_536, "Too many SDK call sites");
             }
             Ok(())
-        })?;
+        };
+        match query {
+            Query::Member(CallKey::External(key)) => graph.visit(key, direction, budget, add)?,
+            Query::Member(CallKey::Symbol(id)) => {
+                if let Some(key) = graph.key(db, id) {
+                    graph.visit(key, direction, budget, add)?;
+                }
+            }
+            Query::Contracts(contracts) => {
+                for id in contracts {
+                    if let Some(key) = graph.key(db, id) {
+                        graph.contract(graph.methods[key as usize], budget, &mut add)?;
+                    }
+                }
+            }
+        }
         let mut result = Vec::with_capacity(counts.len());
         for (signature, (key, usages)) in counts {
             budget.check()?;

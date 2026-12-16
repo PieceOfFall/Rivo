@@ -54,16 +54,39 @@ impl rivo_java::CallProvider for Visibility<'_> {
         key: CallKey,
         direction: Direction,
     ) -> Result<Vec<ExternalCall>> {
+        use super::platform::Query;
+        let mut query = Query::Member(key);
         if let CallKey::Symbol(id) = key {
             let method = db.symbol(id);
-            if id.file < self.files
-                || method.kind != Kind::Method
-                || !self
-                    .sdk
-                    .as_ref()
-                    .is_some_and(|prefix| db.path(id.file).starts_with(prefix))
-            {
+            let Some(prefix) = &self.sdk else {
                 return Ok(vec![]);
+            };
+            if method.kind != Kind::Method {
+                return Ok(vec![]);
+            }
+            let sdk = |m: SymbolId| m.file >= self.files && db.path(m.file).starts_with(prefix);
+            if !sdk(id) {
+                if direction != Direction::Incoming
+                    || method.has_flag("static")
+                    || method.has_flag("private")
+                    || db.files.len() <= self.files as usize
+                {
+                    return Ok(vec![]);
+                }
+                let r = rivo_java::Resolver::new(db);
+                let mut contracts = Vec::new();
+                for (i, &candidate) in db.named(&method.name).iter().enumerate() {
+                    if i % 256 == 0 {
+                        self.budget.check()?;
+                    }
+                    if sdk(candidate) && r.overrides(id, candidate) {
+                        contracts.push(candidate);
+                    }
+                }
+                if contracts.is_empty() {
+                    return Ok(vec![]);
+                }
+                query = Query::Contracts(contracts);
             }
             if direction == Direction::Outgoing
                 && (["private", "static", "final"]
@@ -86,7 +109,7 @@ impl rivo_java::CallProvider for Visibility<'_> {
         self.platform
             .as_ref()
             .unwrap()
-            .related(db, key, direction, self.project, self.budget)
+            .related(db, query, direction, self.project, self.budget)
     }
 
     fn visible(&mut self, db: &Snapshot, a: SymbolId, b: SymbolId) -> Result<bool> {

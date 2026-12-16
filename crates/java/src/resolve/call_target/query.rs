@@ -167,7 +167,16 @@ impl<'a> CallQuery<'a> {
             {
                 continue;
             }
-            let distance = if qualified { owner_weight(owner) } else { 0 };
+            let distance = if qualified {
+                // java.lang is implicit for an unqualified class name.
+                let visible = owner
+                    .strip_prefix("java.lang.")
+                    .filter(|&name| !name.contains('.') && self.owner() == Some(name))
+                    .unwrap_or(owner);
+                owner_weight(visible)
+            } else {
+                0
+            };
             choices.push((!preferred, !qualified, distance, owner.to_owned(), id));
             if choices.len() == MAX_HITS * 2 {
                 choices.select_nth_unstable(MAX_HITS);

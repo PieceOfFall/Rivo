@@ -1,10 +1,12 @@
 //! Read only class files from the selected SDK, never dependency archives.
 //! No class loading or code execution. A bridge maps one erased declaration
 //! to the overriding method actually invoked by the compiler's adapter.
-use super::graph::{Class, Graph, Invocation, Method, Words};
+mod archives;
+mod lambdas;
+use super::graph::{Class, Graph, Invocation, Lookup, Method};
+use super::words::Words;
 use crate::{
-    archive,
-    classfile::{code::Instructions, view},
+    classfile::{code::Instructions, reflection, view},
     roots::Root,
 };
 use anyhow::{Result, ensure};
@@ -16,7 +18,6 @@ struct Builder {
     loaded: HashSet<u32>,
     words: Words,
     graph: Graph,
-    expanded: usize,
 }
 
 impl Builder {
@@ -59,6 +60,9 @@ impl Builder {
             self.graph.classes.len() <= 100_000,
             "SDK call class limit exceeded"
         );
+        let mut lambdas = lambdas::Lambdas::default();
+        let first_call = self.graph.calls.len();
+        let first_lookup = self.graph.lookups.len();
         for (i, (field, method)) in fields.iter().zip(&details.members).enumerate() {
             if i % 128 == 0 {
                 budget.check()?;
@@ -99,74 +103,86 @@ impl Builder {
                 flags: field.flags as u16,
             });
             let mut counts = crate::classfile::finally::Counts::default();
-            for (pc, op, index) in Instructions::new(method.code.unwrap_or_default()) {
+            let code = method.code.unwrap_or_default();
+            let mut literals = None;
+            let mut cleanup = None;
+            for (pc, op, index) in Instructions::new(code) {
                 if counts.repeated(method.copies.as_ref(), pc, op, index) {
                     continue;
                 }
-                if !matches!(op, 0xb6..=0xb9) {
-                    continue;
-                }
+                let (index, special) = match op {
+                    0xb6..=0xb9 => (index, op == 0xb7),
+                    0xba => {
+                        let Some(handle) = details.lambda_method(index) else {
+                            continue;
+                        };
+                        handle
+                    }
+                    _ => continue,
+                };
                 let Some((class, member, target)) = details.method(index) else {
                     continue;
                 };
+                if op == 0xba && class == header.name && member.starts_with("lambda$") {
+                    lambdas.link(
+                        self.words.intern(member)?,
+                        self.words.intern(target)?,
+                        caller as u32,
+                    );
+                    continue;
+                }
+                if member == "close"
+                    && target == "()V"
+                    && cleanup
+                        .get_or_insert_with(|| {
+                            crate::classfile::cleanup::implicit(method, &details)
+                        })
+                        .binary_search(&pc)
+                        .is_ok()
+                {
+                    continue;
+                }
                 ensure!(
                     self.graph.calls.len() < 3_000_000,
                     "SDK invocation limit exceeded"
                 );
-                self.graph.calls.push(Invocation {
-                    caller: caller as u32,
-                    special: op == 0xb7,
-                    owner: self.words.intern(class)?,
-                    name: self.words.intern(member)?,
-                    descriptor: self.words.intern(target)?,
-                });
+                if op == 0xb6
+                    && reflection::is_lookup(class, member, target)
+                    && let Some(input) =
+                        literals.get_or_insert_with(|| reflection::Literals::read(code))
+                    && let Some(lookup) = input.target(pc, header.name, &details)
+                {
+                    ensure!(
+                        self.graph.lookups.len() < 65_536,
+                        "SDK reflection limit exceeded"
+                    );
+                    self.graph.lookups.push(Lookup {
+                        caller: caller as u32,
+                        owner: self.words.intern(&lookup.owner)?,
+                        name: self.words.intern(lookup.name)?,
+                        parameters: self.words.intern(&lookup.parameters)?,
+                        declared: member == "getDeclaredMethod",
+                    });
+                }
+                self.graph.calls.push(Invocation::new(
+                    caller as u32,
+                    self.words.intern(class)?,
+                    self.words.intern(member)?,
+                    self.words.intern(target)?,
+                    special,
+                ));
             }
         }
-        Ok(())
-    }
-
-    fn read(&mut self, root: &Root, id: u16, budget: &Budget) -> Result<()> {
-        let mut archive = archive::load(root, budget)?;
-        for i in 0..archive.len() {
-            if i % 64 == 0 {
-                budget.check()?;
-            }
-            let name = archive.name(i)?;
-            let Some(path) = name.strip_suffix(".class") else {
-                continue;
-            };
-            let (module, path) = if matches!(root.kind, crate::roots::Kind::Image) {
-                let Some((module, name)) = path.split_once('/') else {
-                    continue;
-                };
-                (Some(module), name)
-            } else {
-                (None, path.strip_prefix("classes/").unwrap_or(path))
-            };
-            if path.starts_with("META-INF/")
-                || path.ends_with("module-info")
-                || path.ends_with("package-info")
-            {
-                continue;
-            }
-            let bytes = archive::read(&mut archive, &name, budget)?;
-            self.expanded += bytes.len();
-            ensure!(
-                self.expanded <= 512 << 20,
-                "Expanded SDK bytecode exceeds 512 MiB"
-            );
-            self.add(id, module, path, &bytes, budget)?;
-        }
+        lambdas.finish(&mut self.graph, first_call, first_lookup);
         Ok(())
     }
 }
 
 pub(super) fn build(roots: &[Root], budget: &Budget) -> Result<Graph> {
     let mut data = Builder::default();
-    for (id, root) in roots.iter().enumerate() {
-        budget.check()?;
-        data.read(root, u16::try_from(id)?, budget)?;
-    }
+    archives::visit(roots, budget, |id, module, path, bytes| {
+        data.add(id, module, path, bytes, budget)
+    })?;
     budget.check()?;
     data.graph.finish(data.words);
     budget.check()?;
