@@ -10,13 +10,6 @@ fn is_wrapper(ty: &str) -> bool {
     )
 }
 
-pub(super) fn primitive_name(ty: &str) -> bool {
-    matches!(
-        ty,
-        "boolean" | "byte" | "char" | "short" | "int" | "long" | "float" | "double"
-    )
-}
-
 impl Flow<'_> {
     pub(in crate::flow) fn check_unboxing(&mut self, n: Node<'_>) {
         let Some(i) = self.slot(n) else { return };
@@ -46,7 +39,7 @@ impl Flow<'_> {
             "assignment_expression" => p
                 .child_by_field_name("left")
                 .and_then(|v| self.slot(v))
-                .is_some_and(|j| primitive_name(self.locals[j].ty)),
+                .is_some_and(|j| rivo_syntax::java_primitive(self.locals[j].ty)),
             "if_statement" | "do_statement" | "while_statement" | "for_statement"
             | "ternary_expression" => p.child_by_field_name("condition") == Some(expr),
             "unary_expression" | "update_expression" | "dimensions_expr" => true,
@@ -63,7 +56,8 @@ impl Flow<'_> {
                         let other = bare(other);
                         if let Some(j) = self.slot(other) {
                             let ty = self.locals[j].ty;
-                            return primitive_name(ty) || (op == Some("+") && is_wrapper(ty));
+                            return rivo_syntax::java_primitive(ty)
+                                || (op == Some("+") && is_wrapper(ty));
                         }
                         matches!(
                             other.kind(),

@@ -1,4 +1,5 @@
 //! Syntax and binding checks piggyback on the existing Java tree walk.
+mod casts;
 mod conditions;
 mod control;
 mod declarations;
@@ -21,6 +22,7 @@ const MONITOR: &str = "SynchronizationOnLocalVariableOrMethodParameter";
 const CHARACTERS: &str = "NonAsciiCharacters";
 
 pub(super) struct Checks {
+    casts: bool,
     sizes: bool,
     strings: bool,
     jumps: bool,
@@ -46,6 +48,7 @@ impl Checks {
                 .is_some_and(|severity| severity >= report.minimum)
         };
         Some(Self {
+            casts: enabled(casts::RULE),
             strings: strings::RULES.into_iter().any(enabled),
             sizes: [sizes::RULE, sizes::EQUALITY, "ConstantValue"]
                 .into_iter()

@@ -18,12 +18,16 @@ impl Flow<'_> {
         else {
             return;
         };
-        if self.slot(receiver).is_none() && self.value(receiver) == Value::Unknown {
+        let expression = matches!(
+            receiver.kind(),
+            "parenthesized_expression" | "object_creation_expression" | "this" | "super"
+        );
+        if !expression && self.slot(receiver).is_none() && self.value(receiver) == Value::Unknown {
             return;
         }
         // Java permits accessing static members via an expression even if
         // the evaluated qualifier is null. Consult the project binding.
-        if self.static_member(receiver, member) {
+        if self.static_member(receiver, member, expression) {
             let underlying = bare(receiver);
             if underlying != receiver
                 && underlying.kind() == "identifier"
@@ -41,7 +45,7 @@ impl Flow<'_> {
         self.consumed(receiver, site);
     }
 
-    fn static_member(&mut self, receiver: Node<'_>, member: Node<'_>) -> bool {
+    fn static_member(&mut self, receiver: Node<'_>, member: Node<'_>, expression: bool) -> bool {
         let Some(c) = self.checks.as_ref() else {
             return false;
         };
@@ -51,7 +55,7 @@ impl Flow<'_> {
         // A null qualifier is relevant to the inspection. Avoid expanding
         // signatures for every commonplace call on an unknown receiver.
         let at_risk = matches!(self.value(receiver), Value::Null | Value::Nullable);
-        if !at_risk {
+        if !at_risk && !expression {
             let candidates = c.db.named(self.raw(member));
             if candidates.len() > 512
                 || !candidates
@@ -61,21 +65,7 @@ impl Flow<'_> {
                 return false;
             }
         }
-        let mut resolver = Resolver::new(c.db);
-        if let Some(target) = resolver.definition(site) {
-            return c.db.symbol(target.symbol).has_flag("static");
-        }
-        if !at_risk {
-            return false;
-        }
-        let label = if let Some(api) = resolver.api_method(site, None) {
-            if !api.is_static {
-                return false;
-            }
-            format!("{}.{}({})", api.owner, api.name, api.params.join(", "))
-        } else if let Some((owner, true)) = resolver.api_field(site, None) {
-            format!("{owner}.{}", self.raw(member))
-        } else {
+        let Some(label) = Resolver::new(c.db).static_member_label(site) else {
             return false;
         };
         self.warn(

@@ -4,7 +4,7 @@ use super::{Resolver, SymbolId, Ty, conversion::unbox};
 use rivo_syntax::{Expr, Lang, Promotion, UseKind, expression};
 use tree_sitter::Node;
 
-fn complete(ty: &Ty) -> bool {
+pub(super) fn complete(ty: &Ty) -> bool {
     !ty.unknown()
         && !ty.name.starts_with('<')
         && !matches!(ty.name.as_str(), "void" | "?" | "var")
@@ -84,7 +84,7 @@ impl Resolver<'_> {
         }
     }
 
-    fn standalone(
+    pub(super) fn standalone(
         &mut self,
         owner: SymbolId,
         source: &str,

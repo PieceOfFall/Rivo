@@ -24,10 +24,19 @@ COUNT = 'SizeReplaceableByIsEmpty'
 SIMPLIFY = 'StringOperationCanBeSimplified'
 # Small, independently reproducible regression gates. Full response comparison
 # additionally checks source positions, messages, duplicate rows and ordering.
+DISCARDED = 'IgnoreResultOfCall'
+WRITES = 'WriteOnlyObject'
 EXPECTED = {
+    'results': {DISCARDED: 61, WRITES: 6, 'RedundantCast': 2},
+    'discarded-chains': {DISCARDED: 13, WRITES: 2},
+    'return-contracts': {DISCARDED: 49},
+    'write-only': {WRITES: 33, DISCARDED: 5},
+    'assertion-results': {DISCARDED: 34},
+    'casts': {'RedundantCast': 32},
+    'cast-contexts': {'RedundantCast': 30, 'AccessStaticViaInstance': 6},
     'style': {MONITOR: 11, 'NonAsciiCharacters': 18, 'CStyleArrayDeclaration': 10,
               'DuplicateCondition': 10, SWITCH: 8},
-    'declaration-edges': {MONITOR: 7, 'NonAsciiCharacters': 34,
+    'declaration-edges': {'RedundantCast': 1, MONITOR: 7, 'NonAsciiCharacters': 34,
                           'CStyleArrayDeclaration': 7, SWITCH: 6},
     'control': {MONITOR: 9, 'DuplicateCondition': 40, 'LoopStatementsThatDontLoop': 7,
                 INVARIANT: 2, EMPTY: 3, 'ConstantValue': 22, 'StringEquality': 1},
@@ -37,13 +46,16 @@ EXPECTED = {
     'loops': {EMPTY: 3, INVARIANT: 9, 'UnnecessarySemicolon': 5,
               'UnnecessaryLabelOnContinueStatement': 2, 'InfiniteLoopStatement': 4},
     'strings': {COUNT: 26, SIMPLIFY: 8, 'ReplaceAllNonRegex': 5, 'ReplaceAllDot': 1},
-    'string-edges': {COUNT: 17, SIMPLIFY: 7, 'ReplaceAllNonRegex': 9, 'ReplaceAllDot': 1,
+    'string-edges': {'RedundantCast': 2, COUNT: 17, SIMPLIFY: 7, 'ReplaceAllNonRegex': 9, 'ReplaceAllDot': 1,
                      'StringEquality': 4, 'StringEqualsEmptyString': 1, 'EqualsWithItself': 1},
 }
 
 
 def inspect(args, root, suite, name, enhanced):
-    files = [f'src/nulls/{case}.java' for case in suite.BODIES]
+    files = [options['filePath'] for method, options in suite.cases(root)
+             if method == 'get_file_problems']
+    if not files or len(files) != len(suite.BODIES):
+        raise RuntimeError(f'Incomplete {name} fixture')
     payload = json.dumps(dict(files=files, min_severity='warning', timeout=30000))
     cmd = [args.binary, '--root', root]
     if enhanced:
@@ -67,6 +79,13 @@ def inspect(args, root, suite, name, enhanced):
     if enhanced and name == 'string-edges':
         # IDEA also suggests an isEmpty method returning int. See SizeWrongReturn.
         checks[COUNT] -= 1
+    if enhanced:
+        # Only explicit annotation and verified implementation contracts apply.
+        checks.update({
+            'discarded-chains': {DISCARDED: 6},
+            'return-contracts': {DISCARDED: 14},
+            'assertion-results': {DISCARDED: 9},
+        }.get(name, {}))
     wrong = {k: (v, counts[k]) for k, v in checks.items() if counts[k] != v}
     if wrong:
         raise RuntimeError(f'{name}, enhanced={enhanced}, expected/actual: {wrong}')
@@ -87,8 +106,9 @@ def main():
             root = Path(tmp) / 'project'
             sample.create(root)
             suite = SUITES[name]
+            initial = set((root / 'src').rglob('*.java'))
             suite.extend(root)
-            sources = sorted((root / 'src' / 'nulls').glob('*.java'))
+            sources = sorted(set((root / 'src').rglob('*.java')) - initial)
             count = compile_sources(args, root, Path(tmp) / 'classes', sources)
             for enhanced in (False, True):
                 inspect(args, root, suite, name, enhanced)

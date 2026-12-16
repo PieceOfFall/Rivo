@@ -226,8 +226,8 @@ impl Flow<'_> {
             self.known_null(node);
         }
         if let Some(source) = rhs.and_then(|r| self.slot(r))
-            && !unboxing::primitive_name(self.locals[source].ty)
-            && !unboxing::primitive_name(self.locals[i].ty)
+            && !rivo_syntax::java_primitive(self.locals[source].ty)
+            && !rivo_syntax::java_primitive(self.locals[i].ty)
         {
             self.path.facts.copy(i, source);
         } else {

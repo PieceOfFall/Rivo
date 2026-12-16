@@ -1,5 +1,9 @@
 # 验收边界
 
+## 类型名和快照
+
+执行 `cargo test --locked -p rivo-java --test qualification`。这些[公开接口测试](../crates/java/tests/qualification.rs)在旧、新两个读者间切换同长度的导入、替换声明，并检查同名继承类型和临时类目录互不影响。并发测试让四个读者查询超过缓存容量的名称。大工程用 `benchmarks/inspections.py --compare-bin` 交替运行，逐项验证所有诊断，详见[性能测量](PERFORMANCE.md#类型名缓存)。
+
 ## Java 诊断与编译器对照
 
 在 JDK 8、21、25 下分别设置 JAVA_HOME 和 PATH。下列检查覆盖两个只读接口、行列位置、单项与批量结果一致性及真实编译结果。
@@ -454,7 +458,7 @@ python3 tools/compat/check_style.py --java-home "$JDK21_HOME"
 python3 tools/compat/check_style.py --java-home "$JDK25_HOME"
 ```
 
-实测 Temurin 8u514、21.0.13 和 25.0.5 均通过。后两者使用 `javac --release 8`。每轮共 382 个样例，生成 404 个类文件。可用 `--suite` 选择下表中的一组或多组。
+实测 Temurin 8u514、21.0.13 和 25.0.5 均通过。后两者使用 `javac --release 8`。每轮共 767 个样例，生成 818 个 Java 8 类文件。可用 `--suite` 选择下表中的一组或多组。
 
 | 选项 | 样例 | Java 8 类文件 | IDEA 请求 |
 |---|---:|---:|---:|
@@ -465,6 +469,17 @@ python3 tools/compat/check_style.py --java-home "$JDK25_HOME"
 | `loops` | 46 | 46 | 61 |
 | `strings` | 66 | 70 | 87 |
 | `string-edges` | 69 | 78 | 90 |
+| `casts` | 46 | 47 | 61 |
+| `cast-contexts` | 37 | 38 | 49 |
+| `results` | 88 | 91 | 115 |
+| `discarded-chains` | 36 | 41 | 48 |
+| `return-contracts` | 78 | 88 | 102 |
+| `assertion-results` | 36 | 44 | 48 |
+| `write-only` | 64 | 65 | 85 |
+
+[转换测试](../crates/engine/tests/analysis/java_inspections/casts.rs)经 `lint_files` 核对诊断位置、文本、抑制范围、严重级别和必须保留的转换。原始 `Map`、含通配符的反射构造器和类型变量数组各有一个删除转换后 javac 拒绝编译的对照。常规数组向上转换删除后仍可编译。三套 JDK 均以 Java 8 语义验证。
+
+[调用副作用测试](../crates/engine/tests/analysis/java_inspections/effects.rs)覆盖跨文件读取和同名重载、局部遮蔽、构造期间暴露自身、实例写入、静态和 volatile 字段、外部文件操作、别名、闭包捕获和返回值消费。真实 AssertJ 的对照独立运行，见[断言库对照](#java-8-断言库对照)。
 
 完整响应对照需要先在隔离的 IDEA 中打开下方生成的临时工程，使用项目 JDK 8 并等待索引完成。按组更换目录和选项，使用相同的 `SUITE` 生成、采集并回放。最后两条命令可以在参考端关闭后运行。请将包含机器路径的原始结果保存在仓库之外。
 

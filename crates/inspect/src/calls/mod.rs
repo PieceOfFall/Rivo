@@ -3,6 +3,7 @@
 mod contracts;
 mod platform;
 mod reads;
+mod writes;
 pub(crate) use reads::{ReadKind, read_kind};
 
 use crate::{Collector, Severity, suppression};
@@ -15,9 +16,11 @@ const IGNORED: &str = "IgnoreResultOfCall";
 
 impl Collector<'_> {
     pub(super) fn result_check_enabled(&self) -> bool {
-        self.profile
-            .level(IGNORED, Severity::Warning)
-            .is_some_and(|s| s >= self.minimum)
+        [IGNORED, writes::RULE].into_iter().any(|rule| {
+            self.profile
+                .level(rule, Severity::Warning)
+                .is_some_and(|s| s >= self.minimum)
+        })
     }
 
     pub(super) fn discarded_result(
@@ -51,9 +54,21 @@ impl Collector<'_> {
             return Ok(());
         };
         let r = resolver.db.reference(site);
-        let platform = platform::possible(&r.name);
-        let declared = contracts::possible(resolver.db, site);
-        if !platform && !declared {
+        let candidates = Candidates {
+            platform: platform::possible(&r.name),
+            declared: contracts::possible(resolver.db, site),
+            enhanced: self.enhanced,
+        };
+        let writes = call.child_by_field_name("object").is_some_and(|n| {
+            matches!(n.kind(), "object_creation_expression" | "method_invocation")
+        });
+        if parent.kind() == "expression_statement"
+            && let Some(receiver) = call.child_by_field_name("object")
+            && receiver.kind() == "identifier"
+        {
+            writes::local::check(self, resolver, site, root, receiver, text)?;
+        }
+        if !candidates.platform && !candidates.declared && !writes {
             return Ok(());
         }
         if parent.kind() == "lambda_expression"
@@ -61,8 +76,10 @@ impl Collector<'_> {
         {
             return Ok(());
         }
-        let Some(owner) = expected_owner(resolver, site, root, call, text, platform, declared)
-        else {
+        if writes {
+            writes::check(self, resolver, file, call, text)?;
+        }
+        let Some(owner) = expected_owner(resolver, site, root, call, text, candidates) else {
             return Ok(());
         };
         if !suppression::java(call, text, name.start_byte(), IGNORED) {
@@ -89,15 +106,25 @@ fn yields_switch_value(statement: Node<'_>) -> bool {
     !crate::source::switch_statement(switch)
 }
 
+struct Candidates {
+    platform: bool,
+    declared: bool,
+    enhanced: bool,
+}
+
 fn expected_owner(
     resolver: &mut Resolver<'_>,
     site: RefId,
     root: Node<'_>,
     call: Node<'_>,
     text: &str,
-    platform: bool,
-    declared: bool,
+    candidates: Candidates,
 ) -> Option<String> {
+    let Candidates {
+        platform,
+        declared,
+        enhanced,
+    } = candidates;
     let db = resolver.db;
     let reference = db.reference(site);
     // A method in scope may shadow a static import of a platform method.
@@ -106,7 +133,7 @@ fn expected_owner(
         && let Some(target) = resolver.definition(site)
         && !db.path(target.symbol.file).contains("!/")
     {
-        return contracts::declared(resolver, site.file, target.symbol, root, call);
+        return contracts::declared(resolver, site.file, target.symbol, root, call, enhanced);
     }
     if platform && let Some(api) = resolver.api_method(site, None) {
         let owner = platform::check(&api)?;
@@ -119,5 +146,5 @@ fn expected_owner(
         return None;
     }
     let target = resolver.definition(site)?;
-    contracts::declared(resolver, site.file, target.symbol, root, call)
+    contracts::declared(resolver, site.file, target.symbol, root, call, enhanced)
 }

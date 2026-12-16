@@ -1,4 +1,5 @@
 mod inherited;
+pub(super) mod qualification;
 use super::Resolver;
 use crate::SymbolId;
 use rivo_syntax::Lang;
@@ -30,10 +31,7 @@ impl Ty {
         self.dims == 0 && self.primitive_element()
     }
     pub fn primitive_element(&self) -> bool {
-        matches!(
-            self.name.as_str(),
-            "boolean" | "byte" | "short" | "char" | "int" | "long" | "float" | "double"
-        )
+        rivo_syntax::java_primitive(&self.name)
     }
     pub fn unknown(&self) -> bool {
         self.name.is_empty() || self.name == "var"
@@ -209,95 +207,6 @@ impl Resolver<'_> {
             dims,
             local: None,
         })
-    }
-
-    fn qualify_in(
-        &self,
-        file: u32,
-        owner: Option<u32>,
-        short: &str,
-        inherit: bool,
-    ) -> Lookup<Option<String>> {
-        let unit = self.db.unit(file);
-        let prefix = short.split('.').next().unwrap_or(short);
-        let rest = &short[prefix.len()..];
-        let mut current = unit.enclosing_type(owner);
-        while let Some(class) = current {
-            let id = SymbolId {
-                file,
-                local: class as u32,
-            };
-            let sym = self.db.symbol(id);
-            if sym.name == short {
-                return Ok(Some(self.db.fqn(id)));
-            }
-            let key = format!("{}.{short}", self.db.fqn(id));
-            if self
-                .db
-                .types_named(&key)
-                .iter()
-                .any(|id| !self.db.unit(id.file).is_local_type(id.local))
-            {
-                return Ok(Some(key));
-            }
-            if inherit
-                && unit.lang == Lang::Java
-                && !sym.parents.is_empty()
-                && !sym.type_params.iter().any(|p| p == prefix)
-                && let Some(inherited) = self.inherited_type(id, prefix)?
-            {
-                return Ok(Some(format!("{}{rest}", self.db.fqn(inherited))));
-            }
-            current = sym
-                .owner
-                .filter(|i| *i < id.local)
-                .and_then(|o| unit.enclosing_type(Some(o)));
-        }
-        if let Some(import) = unit
-            .imports
-            .iter()
-            .find(|i| i.alias.as_deref().or_else(|| i.path.rsplit('.').next()) == Some(prefix))
-        {
-            return Ok(Some(format!(
-                "{}{}",
-                implicit_java_name(&import.path),
-                rest
-            )));
-        }
-        if !unit.package.is_empty() {
-            let local = format!("{}.{short}", unit.package);
-            if !self.db.types_named(&local).is_empty()
-                || self.catalog.is_some_and(|known| known(&local))
-                || ((local.starts_with("java.") || local.starts_with("javax."))
-                    && rivo_java_se::is_platform_type(&local))
-            {
-                return Ok(Some(local));
-            }
-        }
-        if !self.db.types_named(short).is_empty() {
-            return Ok(Some(short.into()));
-        }
-        if let Some(class) = unit.enclosing_type(owner) {
-            let parents = &unit.symbols[class].parents;
-            if !parents.is_empty()
-                && let Some(name) = self.inherited_platform_type(file, parents, short)
-            {
-                return Ok(Some(name));
-            }
-        }
-        let mut stars = unit
-            .imports
-            .iter()
-            .filter_map(|i| i.path.strip_suffix(".*"))
-            .map(|pkg| format!("{pkg}.{short}"))
-            .filter(|key| {
-                !self.db.types_named(key).is_empty()
-                    || self.catalog.is_some_and(|known| known(key))
-                    || ((key.starts_with("java.") || key.starts_with("javax."))
-                        && rivo_java_se::is_platform_type(key))
-            });
-        let key = stars.next();
-        Ok(key.filter(|_| stars.next().is_none()))
     }
 
     pub(super) fn class(&self, t: &Ty) -> Option<SymbolId> {

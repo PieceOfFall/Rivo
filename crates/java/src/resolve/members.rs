@@ -111,7 +111,10 @@ impl Resolver<'_> {
             if let Some(ty) = projected {
                 return Resolved::inferred(ty.clone());
             }
-            if let Some(ty) = self.platform_return(receiver, &r.name, args.len()) {
+            if let Some(ty) = self
+                .platform_return(receiver, &r.name, args.len())
+                .or_else(|| self.fixed_api_result(file, receiver, &r.name, args))
+            {
                 return Resolved::inferred(ty);
             }
         }

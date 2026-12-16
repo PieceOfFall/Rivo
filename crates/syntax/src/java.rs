@@ -1,6 +1,6 @@
 pub(crate) mod anonymous;
+mod effects;
 mod functional;
-mod getters;
 pub(crate) mod reflection;
 mod type_annotations;
 use crate::{
@@ -166,11 +166,15 @@ pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Optio
                 type_annotations::record(x, node, symbol.at, !symbol.annotations.is_empty());
             }
             let id = x.add(symbol);
-            if kind == Kind::Method
-                && x.unit.symbols[id as usize].params.is_empty()
-                && let Some(at) = getters::returned_member(node)
+            if kind == Kind::Class && effects::may_publish_instance(node) {
+                x.unit
+                    .simple_bodies
+                    .push((id, crate::SimpleBody::UnverifiedInitializer));
+            }
+            if kind.callable()
+                && let Some(body) = effects::classify(node)
             {
-                x.unit.returned_members.push((id, at));
+                x.unit.simple_bodies.push((id, body));
             }
             if kind.is_type()
                 && node.parent().is_some_and(|parent| {

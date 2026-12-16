@@ -312,6 +312,11 @@ impl Collector<'_> {
                     }
                 }
                 "lambda_expression" | "constructor_declaration" | "class_body" => method = None,
+                "cast_expression" => {
+                    if let (Some(checks), Some(id)) = (&style, method) {
+                        checks.cast(self, r, id, node, text)?;
+                    }
+                }
                 "assignment_expression" => self.assignment(r, file, node, text)?,
                 "if_statement" | "while_statement" | "do_statement" | "for_statement" => {
                     if let Some(id) = method

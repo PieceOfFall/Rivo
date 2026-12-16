@@ -177,6 +177,42 @@ impl Resolver<'_> {
         self.select_api(release, &receiver, name, &args, statics, declaration)
     }
 
+    /// A same-arity family can have several outputs. Try the applicable
+    /// overloads before giving up on a chain such as builder.append(s).append(t).
+    /// Only a concrete, non-generic result can be used without target typing.
+    pub(super) fn fixed_api_result(
+        &self,
+        file: u32,
+        receiver: &Ty,
+        name: &str,
+        args: &[Ty],
+    ) -> Option<Ty> {
+        if receiver.dims != 0
+            || !rivo_java_se::is_platform_type(&receiver.name)
+            || args.iter().any(|t| t.unknown() || t.name == "<lambda>")
+            || !self.platform_type(receiver)
+        {
+            return None;
+        }
+        self.select_api(
+            self.db.release(file),
+            receiver,
+            name,
+            args,
+            None,
+            |_, method| {
+                let sig = method.signature()?;
+                if !sig.parameters.is_empty()
+                    || sig.output.variable
+                    || !sig.output.arguments.is_empty()
+                {
+                    return None;
+                }
+                platform::expand(&sig.output, &Default::default())
+            },
+        )
+    }
+
     pub(super) fn select_api<T: PartialEq>(
         &self,
         release: Option<u16>,
@@ -281,5 +317,43 @@ impl Resolver<'_> {
             }
         }
         result
+    }
+}
+
+impl Resolver<'_> {
+    /// Label a resolved static access. The caller must establish that the
+    /// qualifier is an expression, not a class or a package name.
+    pub fn static_member_label(&mut self, id: RefId) -> Option<String> {
+        let site = self.db.reference(id);
+        if let Some(d) = self.definition(id) {
+            let s = self.db.symbol(d.symbol);
+            if d.parameter.is_some() || !s.has_flag("static") {
+                return None;
+            }
+            let class = self.db.fqn(self.db.owner_type(d.symbol)?);
+            let mut label = format!("{class}.{}", s.name);
+            if site.kind == UseKind::Call {
+                let params = s
+                    .params
+                    .iter()
+                    .map(|p| super::display_call_type(&p.ty))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                label.push_str(&format!("({params})"));
+            }
+            return Some(label);
+        }
+        match site.kind {
+            UseKind::Call => {
+                let api = self.api_method(id, None)?;
+                api.is_static
+                    .then(|| format!("{}.{}({})", api.owner, api.name, api.params.join(", ")))
+            }
+            UseKind::Value => {
+                let (owner, is_static) = self.api_field(id, None)?;
+                is_static.then(|| format!("{owner}.{}", site.name))
+            }
+            _ => None,
+        }
     }
 }

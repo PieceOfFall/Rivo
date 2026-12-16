@@ -221,6 +221,33 @@ pub struct MethodLookup {
     pub parameters: Option<Box<[String]>>,
 }
 
+/// Java primitive value types. Arrays, wrappers and void are excluded.
+pub fn java_primitive(ty: &str) -> bool {
+    matches!(
+        ty,
+        "boolean" | "byte" | "char" | "short" | "int" | "long" | "float" | "double"
+    )
+}
+
+/// Compact shapes for single-purpose Java methods. Identifier offsets are
+/// file-local references, never conclusions about a resolved declaration.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+pub enum SimpleBody {
+    ReturnsMember(u32),
+    ReturnsLiteral,
+    Computes {
+        left: Option<u32>,
+        right: Option<u32>,
+    },
+    Updates {
+        field: u32,
+        input: Option<u32>,
+        returns_this: bool,
+    },
+    EmptyConstructor,
+    UnverifiedInitializer,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Unit {
     pub lang: Lang,
@@ -244,7 +271,7 @@ pub struct Unit {
     pub(crate) exceptions: Vec<(u32, Box<[String]>)>,
     pub(crate) delegates: Vec<(u32, ConstructorCall)>,
     pub(crate) lookups: Vec<(u32, LookupSite)>,
-    pub(crate) returned_members: Vec<(u32, u32)>,
+    pub(crate) simple_bodies: Vec<(u32, SimpleBody)>,
     pub refs: Vec<Reference>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -292,7 +319,7 @@ impl Unit {
             exceptions: Vec::new(),
             delegates: Vec::new(),
             lookups: Vec::new(),
-            returned_members: Vec::new(),
+            simple_bodies: Vec::new(),
             refs: vec![],
             diagnostics: vec![],
         }
@@ -361,11 +388,20 @@ impl Unit {
     /// Reference offset in a zero-argument method whose only statement
     /// returns a simple name or a member of this instance.
     pub fn returned_member(&self, method: u32) -> Option<u32> {
+        if let SimpleBody::ReturnsMember(at) = self.simple_body(method)?
+            && self.symbols.get(method as usize)?.params.is_empty()
+        {
+            return Some(at);
+        }
+        None
+    }
+
+    pub fn simple_body(&self, method: u32) -> Option<SimpleBody> {
         let i = self
-            .returned_members
+            .simple_bodies
             .binary_search_by_key(&method, |&(id, _)| id)
             .ok()?;
-        Some(self.returned_members[i].1)
+        Some(self.simple_bodies[i].1)
     }
 
     pub fn lookup_site(&self, reference: u32) -> Option<&LookupSite> {
@@ -379,7 +415,7 @@ impl Unit {
     pub fn discard_references(&mut self) {
         self.refs = Vec::new();
         self.lookups = Vec::new();
-        self.returned_members = Vec::new();
+        self.simple_bodies = Vec::new();
         self.functions = Vec::new();
     }
 

@@ -1,7 +1,7 @@
 //! Explicit result contracts and intentional parse validation.
 use crate::{declarations::declaration, flow::children};
 use rivo_java::{RefId, Resolver, Snapshot, SymbolId, annotations};
-use rivo_syntax::{Annotation, Kind, Unit};
+use rivo_syntax::{Annotation, Kind, SimpleBody, Unit};
 use tree_sitter::Node;
 
 fn policy(unit: &Unit, attributes: &[Annotation]) -> Option<bool> {
@@ -10,6 +10,7 @@ fn policy(unit: &Unit, attributes: &[Annotation]) -> Option<bool> {
         match annotations::imported(unit, &attr.name) {
             "com.google.errorprone.annotations.CanIgnoreReturnValue" => return Some(false),
             "javax.annotation.CheckReturnValue"
+            | "org.assertj.core.annotation.CheckReturnValue"
             | "com.google.errorprone.annotations.CheckReturnValue"
             | "org.jetbrains.annotations.CheckReturnValue" => check = Some(true),
             "org.jetbrains.annotations.Contract"
@@ -23,6 +24,12 @@ fn policy(unit: &Unit, attributes: &[Annotation]) -> Option<bool> {
     check
 }
 
+// The IDEA source profile applies a default result contract to this API
+// namespace. Its binary distributions carry their own method annotations.
+fn assertion_api(package: &str) -> bool {
+    package == "org.assertj.core.api" || package.starts_with("org.assertj.core.api.")
+}
+
 /// A negative answer is conclusive. For common overloaded names, avoid
 /// scanning a project-wide index and let the resolver narrow the candidates.
 pub(super) fn possible(db: &Snapshot, site: RefId) -> bool {
@@ -34,6 +41,16 @@ pub(super) fn possible(db: &Snapshot, site: RefId) -> bool {
             s.kind == Kind::Method
                 && !matches!(s.ty.as_str(), "" | "void")
                 && (id.file == site.file && r.args.is_empty() && s.params.is_empty()
+                    || (s.params.len() == r.args.len()
+                        && matches!(
+                            db.unit(id.file).simple_body(id.local),
+                            Some(
+                                SimpleBody::ReturnsMember(_)
+                                    | SimpleBody::ReturnsLiteral
+                                    | SimpleBody::Computes { .. }
+                            )
+                        ))
+                    || assertion_api(&db.unit(id.file).package)
                     || !s.annotations.is_empty()
                     || s.owner.is_some_and(|owner| {
                         !db.unit(id.file).symbols[owner as usize]
@@ -49,6 +66,7 @@ pub(super) fn declared(
     method: SymbolId,
     root: Node<'_>,
     call: Node<'_>,
+    enhanced: bool,
 ) -> Option<String> {
     let db = resolver.db;
     let m = db.symbol(method);
@@ -60,18 +78,29 @@ pub(super) fn declared(
     policy(unit, &m.annotations)
         .or_else(|| policy(unit, &owner.annotations))
         .unwrap_or_else(|| {
-            file == method.file
-                && m.params.is_empty()
-                && !m.has_flag("synchronized")
-                && (owner.has_flag("final")
-                    || m.has_flag("final")
-                    || m.has_flag("static")
-                    || m.has_flag("private")
-                    || call.child_by_field_name("object").is_some_and(|n| {
-                        n.kind() == "object_creation_expression"
-                            && !children(n).any(|c| c.kind() == "class_body")
-                    }))
-                && accessor(resolver, method, root) == Some(true)
+            if !enhanced
+                && assertion_api(&unit.package)
+                && !db.path(method.file).contains("!/")
+                && m.name != "assertThat"
+            {
+                return true;
+            }
+            if m.has_flag("synchronized") {
+                return false;
+            }
+            let fixed = owner.has_flag("final")
+                || m.has_flag("final")
+                || m.has_flag("static")
+                || m.has_flag("private");
+            let created = call.child_by_field_name("object").is_some_and(|n| {
+                n.kind() == "object_creation_expression"
+                    && !children(n).any(|c| c.kind() == "class_body")
+            });
+            super::reads::read_result(resolver, method, fixed)
+                || ((fixed || created)
+                    && file == method.file
+                    && m.params.is_empty()
+                    && accessor(resolver, method, root) == Some(true))
         })
         .then(|| owner.name.clone())
 }

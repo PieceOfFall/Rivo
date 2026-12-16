@@ -6,6 +6,7 @@ mod applicability;
 mod arity;
 mod assignment;
 mod call_target;
+mod casts;
 mod constructors;
 mod conversion;
 mod dispatch;
@@ -76,6 +77,7 @@ pub(crate) struct ResolutionCache {
     bindings: references::BindingCache,
     exceptions: exceptions::ExceptionCache,
     contracts: arity::ArityCache,
+    names: types::qualification::Cache,
 }
 
 pub struct Resolver<'a> {
