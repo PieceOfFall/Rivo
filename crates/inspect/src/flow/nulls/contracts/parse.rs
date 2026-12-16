@@ -21,7 +21,7 @@ pub(super) struct Clause {
 }
 
 pub(super) fn parse(source: &str, arity: usize) -> Option<Vec<Clause>> {
-    if source.len() > 2048 || arity > 32 {
+    if source.len() > 2048 || arity > super::MAX_PARAMETERS {
         return None;
     }
     let mut clauses = vec![];

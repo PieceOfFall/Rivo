@@ -2,6 +2,8 @@
 //! non-void call is legal Java, including in a void-compatible lambda.
 mod contracts;
 mod platform;
+mod reads;
+pub(crate) use reads::{ReadKind, read_kind};
 
 use crate::{Collector, Severity, suppression};
 use anyhow::Result;

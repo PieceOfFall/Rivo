@@ -3,6 +3,7 @@
 mod api;
 pub use api::ApiMethod;
 mod applicability;
+mod arity;
 mod assignment;
 mod call_target;
 mod constructors;
@@ -74,6 +75,7 @@ impl Resolved {
 pub(crate) struct ResolutionCache {
     bindings: references::BindingCache,
     exceptions: exceptions::ExceptionCache,
+    contracts: arity::ArityCache,
 }
 
 pub struct Resolver<'a> {

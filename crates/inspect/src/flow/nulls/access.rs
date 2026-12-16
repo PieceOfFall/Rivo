@@ -137,6 +137,8 @@ impl Flow<'_> {
         // receiver was non-null. This does not close the language-level path.
         if let Some(i) = self.slot(receiver) {
             self.path.facts.assume(i, Value::NonNull);
+        } else if let Some(key) = self.read_key(receiver) {
+            self.path.facts.assume_read(key, Value::NonNull);
         }
     }
 }

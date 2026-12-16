@@ -365,6 +365,14 @@ python3 benchmarks/inspections.py fixtures/RuoYi-Java8 --files 266
 
 可选的 --classpath 接受一组受信任的本地依赖，会执行其中的代码。验证环境使用 JSpecify 1.0.0、JetBrains annotations 17.0.0、Spring Core 5.3.39、AssertJ Core 3.27.7、JUnit Jupiter API 5.14.4、JUnit Platform Commons 1.14.4、OpenTest4J 1.3.0 和 API Guardian 1.1.2。参数取值是所在平台的类路径字符串。该轮使用真实依赖替换测试声明，仅保留旧版 Spring 缺少的 Contract 注解声明。[运行入口](../tests/fixtures/inspections/NullInputRunner.java)传入 null，逐例核对正常返回或抛出的异常。
 
+### Java 8 重复读取与空值
+
+[字段读取工程](../tools/compat/inspections/getter_cases.py)使用 35 个调用文件、一个真实的 [Holder](../tests/fixtures/inspections/getters/Holder.java) 和三个最小注解声明。用 `--getters` 分别生成项目和采集 IDEA 结果。运行 [check_nullability.py](../tools/compat/check_nullability.py) 时会用指定 JDK 编译为 Java 8 字节码，再通过兼容和增强模式检查源文件。13 个失败输入逐个核对异常类型、源码文件、方法和行号，另有 6 个正常输入核对退出码。仅看进程是否非零不足以证明发生了空指针异常。
+
+* [路径与副作用](../crates/engine/tests/analysis/java_inspections/guarded_reads.rs)覆盖本地别名、显式赋值、可变字段、volatile 读取、短路判断、三元表达式、循环、Lambda 和重复条件。
+* [同名和长参数列表](../crates/engine/tests/analysis/java_inspections/common_names.rs)在 310 个无关类中声明相同方法，移除再恢复实际目标上的注解，验证缓存失效。另用 71 个实参检查第 71 个参数的非空约束和返回值契约。
+* [反射方法](../crates/engine/tests/analysis/rename/reflection.rs)、[二进制类名](../crates/engine/tests/analysis/rename/class_lookup.rs)和 [Spring 属性名](../crates/engine/tests/analysis/java_inspections/spring_reflection.rs)分别验证确定引用、普通字符串对照、重载歧义拒绝和未使用声明检查。`--call-reflection-details` 为反射参数增加 16 个实机对照请求。
+
 ### Java 8 赋值检查
 
 [赋值样本](../tools/compat/inspections/assignment_cases.py)和其他 Java 检查共用[命令行选项表](../tools/compat/inspections/__init__.py)。为 sample.py 和 compare.py 指定 `--assignments`，按[检查对照流程](MCP_COMPATIBILITY.md#java-空值检查)采集或重放。check_inspections.py 按完整问题记录计数，比较中保留重复提示。

@@ -9,10 +9,15 @@ mod signature;
 use super::{DATA, Flow, Node, Path, Value, bare, children, operator};
 use parse::{Action, Clause, Test};
 
+// JVMS 4.3.3 limits a method descriptor to 255 parameter units. The
+// arity is a safe upper bound here even for instance and wide parameters.
+const MAX_PARAMETERS: usize = 255;
+
 type Requirement = (usize, Value);
 struct Summary {
     rules: Vec<Clause>,
     result: Value,
+    read: Option<super::facts::Read>,
     elements: u8,
     required: Vec<usize>,
     arity: usize,
@@ -149,6 +154,12 @@ impl Flow<'_> {
             }
         }
         if let Some(checks) = self.checks.as_mut() {
+            if let Some(key) = summary.read {
+                checks.reads.insert(call.id(), key);
+                if let Some(known) = self.path.facts.read(key) {
+                    value = known;
+                }
+            }
             if summary.elements != 0 {
                 checks.array_results.insert(call.id(), summary.elements);
             }

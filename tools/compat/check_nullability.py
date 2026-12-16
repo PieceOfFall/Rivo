@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 import sample
 from inspections.java8 import compile_sources
-from inspections import (assignment_cases, binary_annotations, contract_cases, guard_cases,
+from inspections import (assignment_cases, binary_annotations, contract_cases, getter_cases, guard_cases,
                          library_assertions, null_cases, parameter_cases, result_cases, type_use_cases)
 
 
@@ -129,6 +129,37 @@ def check_risk(args, root, out, rows, name, line, inputs):
         raise RuntimeError(f'{name} failed its non-null control')
 
 
+def check_getters(args, root, out, strict, enhanced):
+    expected = set(('Argument Cleared ClearedAlias DifferentRead KnownNull Lazy LoopClear '
+                    'MismatchedIndex OneBranch OtherIndex OtherObject PureIndex Reassign '
+                    'SideEffects TwoReads Unguarded Unrelated Volatile WithIndex').split())
+    for rows in (strict, enhanced):
+        if rows.keys() != expected or any(len(v) != 1 for v in rows.values()):
+            raise RuntimeError(f'Inconsistent repeated getter analysis: {rows}')
+        if 'will produce' not in rows['KnownNull'][0][1]:
+            raise RuntimeError('Null branch was treated as uncertain')
+    # Validate the dereference itself. A non-zero exit alone can also be a
+    # normal return from run(), a linkage failure or a compilation error.
+    java = [args.java_home / 'bin/java', '-ea', '-cp', out]
+    failures = {
+        'Unguarded': [], 'KnownNull': [], 'OneBranch': [], 'TwoReads': [], 'LoopClear': [''],
+        **{n: ['ok'] for n in ('Argument', 'Cleared', 'ClearedAlias', 'OtherObject', 'OtherIndex',
+                                'Reassign', 'SideEffects', 'MismatchedIndex')},
+    }
+    for name, inputs in failures.items():
+        run = subprocess.run([*java, 'nulls.' + name, *inputs], cwd=root, timeout=15,
+                             text=True, capture_output=True)
+        line, message = strict[name][0]
+        frame = f'nulls.{name}.run({name}.java:{line})'
+        if not run.returncode or frame not in run.stderr or NPE not in run.stderr or NPE not in message:
+            raise RuntimeError(f'Expected a reported failure at {frame}: {run.stderr}')
+    for name in ('Field', 'GuardTernary', 'FinalCleared', 'Alias', 'Pure', 'Required'):
+        run = subprocess.run([*java, 'nulls.' + name, 'ok'], cwd=root, timeout=15, capture_output=True)
+        if run.returncode != 2 or run.stderr:
+            raise RuntimeError(f'Non-null control failed for {name}')
+    print(f'Verified {len(failures)} JVM failures and six safe controls for repeated reads')
+
+
 def verify(args, suite):
     with TemporaryDirectory() as tmp:
         base = Path(tmp)
@@ -155,6 +186,8 @@ def verify(args, suite):
         extra = warnings(args, root, files, True, suite)
         if suite is null_cases:
             check_risk(args, root, out, strict, 'MaybeCopy', 11, ['x', 'y'])
+        if suite is getter_cases:
+            check_getters(args, root, out, strict, extra)
         if suite is guard_cases:
             for name in ['AliasUnknown', 'CatchNull']:
                 check_risk(args, root, out, strict, name, 9, [])
@@ -198,7 +231,7 @@ def main():
         if any(not jar.is_file() for jar in jars):
             parser.error('Expected regular JAR files on the classpath')
         args.classpath = os.pathsep.join(map(str, jars))
-    for suite in (null_cases, guard_cases, contract_cases, type_use_cases, parameter_cases,
+    for suite in (null_cases, guard_cases, getter_cases, contract_cases, type_use_cases, parameter_cases,
                   assignment_cases, result_cases, binary_annotations):
         verify(args, suite)
     if args.classpath:

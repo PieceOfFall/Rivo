@@ -14,6 +14,7 @@ use tree_sitter::Node;
 #[derive(Eq, PartialEq, Ord, PartialOrd)]
 enum Term<'s> {
     Local(Definition),
+    Read(Definition, Option<Definition>),
     Literal(&'s str),
     Length(Box<Self>),
     Cell(Box<Self>, Box<Self>),
@@ -73,16 +74,33 @@ impl<'s> Context<'_, '_, 's> {
             "method_invocation" => {
                 let name = node.child_by_field_name("name")?;
                 let method = &self.text[name.byte_range()];
+                let site = self
+                    .r
+                    .db
+                    .reference_at(self.file, name.start_byte() as u32)?;
+                if self.r.db.reference(site).args.is_empty()
+                    && !self.r.db.named(method).is_empty()
+                    && let Some(def) = self.r.definition(site)
+                    && crate::calls::read_kind(self.r.db, def.symbol).is_some()
+                {
+                    let receiver = match node.child_by_field_name("object").map(unparen) {
+                        None => None,
+                        Some(n) if n.kind() == "this" => None,
+                        Some(n) => {
+                            let Term::Local(value) = self.term(n, next)? else {
+                                return None;
+                            };
+                            Some(value)
+                        }
+                    };
+                    return Some(Term::Read(def, receiver));
+                }
                 if !matches!(
                     method,
                     "length" | "isEmpty" | "endsWith" | "startsWith" | "trim"
                 ) {
                     return None;
                 }
-                let site = self
-                    .r
-                    .db
-                    .reference_at(self.file, name.start_byte() as u32)?;
                 if self.r.api_method(site, None)?.owner != "java.lang.String" {
                     return None;
                 }
@@ -175,7 +193,7 @@ impl Term<'_> {
     // array. An indexed value can change and uses the flow engine's own facts.
     fn stable(&self) -> bool {
         match self {
-            Self::Cell(..) => false,
+            Self::Cell(..) | Self::Read(..) => false,
             Self::Length(value) => value.stable(),
             Self::StringCall(_, receiver, arg) => {
                 receiver.stable() && arg.as_deref().is_none_or(Self::stable)

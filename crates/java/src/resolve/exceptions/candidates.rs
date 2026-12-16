@@ -2,16 +2,14 @@
 //! immutable revision as reference bindings. Catch reachability still needs
 //! full overload resolution, since unknown targets can affect that decision.
 use super::Resolver;
-use crate::RefId;
+use crate::{RefId, resolve::arity::ArityCache};
 use parking_lot::Mutex;
 use rivo_java_se::{descriptor::ArgumentCounts, generics};
 use rivo_syntax::UseKind;
 use std::collections::HashMap;
 
-const MAX_NAMES: usize = 16_384;
 const MAX_TYPES: usize = 2_048;
 const MAX_KEY_BYTES: usize = 256;
-const MAX_OVERLOADS: usize = 4_096;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Status {
@@ -28,7 +26,7 @@ struct Classification {
 
 #[derive(Default)]
 pub(in crate::resolve) struct ExceptionCache {
-    counts: Mutex<HashMap<Box<str>, ArgumentCounts>>,
+    counts: ArityCache,
     types: Mutex<HashMap<Box<str>, Classification>>,
 }
 
@@ -55,40 +53,23 @@ impl Resolver<'_> {
     }
 
     fn project_counts(&self, name: &str) -> ArgumentCounts {
-        let cache = &self.db.resolution.exceptions.counts;
-        if let Some(counts) = cache.lock().get(name).copied() {
-            return counts;
-        }
-        let declarations = self.db.named(name);
-        if declarations.len() > MAX_OVERLOADS || name.len() > MAX_KEY_BYTES {
-            return ArgumentCounts(u64::MAX);
-        }
-        let mut counts = ArgumentCounts::default();
-        for &id in declarations {
-            let unit = self.db.unit(id.file);
-            let names = unit.declared_exceptions(id.local);
-            let symbol = self.db.symbol(id);
-            if names.is_empty() {
-                continue;
-            }
-            // An unchecked declaration cannot be substituted at the call.
-            // Type variables and incomplete classpaths must stay candidates.
-            if names.iter().all(|raw| {
-                self.exception_bound(id, raw).is_none()
-                    && self.status(id.file, &self.exception_type(id, raw)) == Status::Unchecked
-            }) {
-                continue;
-            }
-            let varargs = symbol.params.last().is_some_and(|p| p.ty.ends_with("..."));
-            counts.insert(symbol.params.len(), varargs);
-        }
-        if !declarations.is_empty() {
-            let mut store = cache.lock();
-            if store.len() < MAX_NAMES {
-                store.insert(name.into(), counts);
-            }
-        }
-        counts
+        self.db
+            .resolution
+            .exceptions
+            .counts
+            .collect(self.db, name, |id| {
+                // Unchecked exceptions can be skipped. Keep type variables and
+                // declarations with incomplete classpaths as possible matches.
+                self.db
+                    .unit(id.file)
+                    .declared_exceptions(id.local)
+                    .iter()
+                    .any(|raw| {
+                        self.exception_bound(id, raw).is_some()
+                            || self.status(id.file, &self.exception_type(id, raw))
+                                != Status::Unchecked
+                    })
+            })
     }
 
     pub fn checked_exception(&self, file: u32, name: &str) -> bool {

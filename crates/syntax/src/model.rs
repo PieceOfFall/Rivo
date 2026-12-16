@@ -244,6 +244,7 @@ pub struct Unit {
     pub(crate) exceptions: Vec<(u32, Box<[String]>)>,
     pub(crate) delegates: Vec<(u32, ConstructorCall)>,
     pub(crate) lookups: Vec<(u32, LookupSite)>,
+    pub(crate) returned_members: Vec<(u32, u32)>,
     pub refs: Vec<Reference>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -291,6 +292,7 @@ impl Unit {
             exceptions: Vec::new(),
             delegates: Vec::new(),
             lookups: Vec::new(),
+            returned_members: Vec::new(),
             refs: vec![],
             diagnostics: vec![],
         }
@@ -356,6 +358,16 @@ impl Unit {
         Some(&self.functions[i].1)
     }
 
+    /// Reference offset in a zero-argument method whose only statement
+    /// returns a simple name or a member of this instance.
+    pub fn returned_member(&self, method: u32) -> Option<u32> {
+        let i = self
+            .returned_members
+            .binary_search_by_key(&method, |&(id, _)| id)
+            .ok()?;
+        Some(self.returned_members[i].1)
+    }
+
     pub fn lookup_site(&self, reference: u32) -> Option<&LookupSite> {
         self.lookups
             .binary_search_by_key(&reference, |(id, _)| *id)
@@ -367,6 +379,7 @@ impl Unit {
     pub fn discard_references(&mut self) {
         self.refs = Vec::new();
         self.lookups = Vec::new();
+        self.returned_members = Vec::new();
         self.functions = Vec::new();
     }
 

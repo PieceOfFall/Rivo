@@ -26,6 +26,7 @@ impl Flow<'_> {
             self.path.facts.clear_writes();
         }
         self.contract(n);
+        self.call_effect(n, false);
         self.assertion(n);
         if let Some(arg) = self
             .objects_arg(n, "isNull")
@@ -50,6 +51,11 @@ impl Flow<'_> {
                 self.known_null(arg);
             }
             self.path.facts.assume(i, Value::NonNull);
+        } else if let Some(key) = self
+            .objects_arg(n, "requireNonNull")
+            .and_then(|arg| self.read_key(arg))
+        {
+            self.path.facts.assume_read(key, Value::NonNull);
         }
     }
 
@@ -117,6 +123,15 @@ impl Flow<'_> {
             };
             is_null.facts.assume(i, Value::Null);
             not_null.facts.assume(i, Value::NonNull);
+            self.logical_result(test, &yes, &no);
+        } else if let Some((key, null)) = self.guarded_read(test) {
+            let (absent, present) = if null {
+                (&mut yes, &mut no)
+            } else {
+                (&mut no, &mut yes)
+            };
+            absent.facts.assume_read(key, Value::Null);
+            present.facts.assume_read(key, Value::NonNull);
             self.logical_result(test, &yes, &no);
         } else if let Some((i, key, null)) = self.array_guard(test) {
             let (is_null, present) = if null {
@@ -193,7 +208,8 @@ impl Flow<'_> {
         node: Node<'_>,
         inputs: &mut super::super::loops::Inputs<'_>,
     ) -> anyhow::Result<()> {
-        let widen = !self.locals.is_empty() && !self.path.facts.is_empty();
+        let widen =
+            !self.path.facts.is_empty() && (!self.locals.is_empty() || self.path.facts.has_reads());
         if !widen && !inputs.needs_body() {
             return Ok(());
         }
@@ -216,6 +232,10 @@ impl Flow<'_> {
                 _ => None,
             };
             inputs.observe(self.text, child, target);
+            self.call_effect(child, true);
+            if target.is_some_and(|n| self.slot(n).is_none()) {
+                self.path.facts.invalidate_reads();
+            }
             if self.path.facts.has_cells()
                 && (matches!(
                     child.kind(),

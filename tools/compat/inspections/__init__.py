@@ -1,12 +1,13 @@
 """One option registry shared by project generation and IDEA MCP comparison."""
 from . import (assignment_cases, binary_annotations, contract_cases, control_cases,
-               edge_cases, guard_cases, library_assertions, loop_cases, null_cases,
+               edge_cases, getter_cases, guard_cases, library_assertions, loop_cases, null_cases,
                parameter_cases, result_cases, statement_cases, string_cases,
                string_edge_cases, style_cases, type_use_cases)
 
 SUITES = {
     'nulls': null_cases,
     'guards': guard_cases,
+    'getters': getter_cases,
     'contracts': contract_cases,
     'type-use': type_use_cases,
     'parameters': parameter_cases,

@@ -6,6 +6,7 @@ mod arrays;
 mod contracts;
 mod facts;
 mod guards;
+mod reads;
 mod unboxing;
 
 use super::{Flow, Node, Path, children, expressions::operator};
@@ -30,6 +31,7 @@ pub(super) struct Checks<'s> {
     // AST identities are local to this traversal. Nested calls may start
     // at the same byte but have different contracts and return values.
     choices: HashMap<usize, Value>,
+    reads: HashMap<usize, facts::Read>,
     effects: HashMap<usize, contracts::Effect>,
     loop_steps: usize,
     warnings: Vec<(usize, &'static str, Severity, String)>,
@@ -86,6 +88,7 @@ impl<'s> Checks<'s> {
                 .is_some_and(primitive),
             simple_objects,
             choices: HashMap::new(),
+            reads: HashMap::new(),
             effects: HashMap::new(),
             loop_steps: 0,
             warnings: vec![],

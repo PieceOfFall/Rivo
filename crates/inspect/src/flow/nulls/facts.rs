@@ -1,7 +1,9 @@
 //! Nullability is distinct from Java definite assignment. In particular a
 //! contradictory guard does not make a statement unreachable under JLS 14.22.
 mod indexed;
+mod reads;
 pub(super) use indexed::Subscript;
+pub(super) use reads::Read;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::flow) enum Value {
@@ -39,12 +41,13 @@ pub(in crate::flow) struct Facts {
     values: Vec<Slot>,
     aliases: bool,
     indexes: indexed::Indexes,
+    reads: reads::Reads,
     pub(in crate::flow) impossible: bool,
 }
 
 impl Facts {
     pub(super) fn is_empty(&self) -> bool {
-        self.values.is_empty()
+        self.values.is_empty() && !self.has_reads()
     }
     fn root(&self, i: usize) -> usize {
         self.values.get(i).map(|v| v.root as usize).unwrap_or(i)
@@ -66,6 +69,7 @@ impl Facts {
     }
     fn redirect(&mut self, root: usize, new: usize) {
         self.indexes.redirect(root, new);
+        self.reads.redirect(root, new);
         for slot in &mut self.values[root..] {
             if slot.root as usize == root {
                 slot.root = new as u16;
@@ -84,6 +88,7 @@ impl Facts {
             self.redirect(i, next);
         }
         self.indexes.remove_slot(i);
+        self.reads.remove_slot(i);
         self.values[i] = Slot {
             root: i as u16,
             value,
@@ -133,6 +138,7 @@ impl Facts {
     pub(in crate::flow) fn truncate(&mut self, keep: usize) {
         self.values.truncate(keep);
         self.indexes.truncate(keep);
+        self.reads.truncate(keep);
     }
     pub(in crate::flow) fn join(&mut self, other: &Self) {
         if other.impossible {
@@ -143,6 +149,7 @@ impl Facts {
             return;
         }
         self.indexes.intersect(&other.indexes);
+        self.reads.intersect(&other.reads);
         // A copy remains equivalent only if every path agrees on the root.
         for i in 0..self.values.len().max(other.values.len()) {
             let value = self.get(i).join(other.get(i));
@@ -172,6 +179,9 @@ impl Facts {
 
     pub(in crate::flow) fn through_finally(&mut self, before: &Self, after: &Self) {
         self.impossible |= after.impossible;
+        if before.reads != after.reads {
+            self.invalidate_reads();
+        }
         if before.indexes != after.indexes {
             self.clear_writes();
         }

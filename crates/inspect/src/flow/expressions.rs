@@ -41,6 +41,11 @@ impl Flow<'_> {
                     self.expression(expr, depth + 1)?;
                 }
                 self.operand(node, "right", depth)?;
+                if self.path.facts.has_reads()
+                    && !local.is_some_and(|id| self.lookup(self.raw(id)).is_some())
+                {
+                    self.path.facts.invalidate_reads();
+                }
                 if let Some(access) = place.filter(|p| p.kind() == "array_access")
                     && self.checks.is_some()
                 {
@@ -194,6 +199,7 @@ impl Flow<'_> {
         // Capturing an effectively final array freezes the reference, not
         // the contents observed when the lambda eventually executes.
         self.path.facts.clear_writes();
+        self.path.facts.invalidate_reads();
         self.captures.push(Capture { keep, class: false });
         if let Some(params) = node.child_by_field_name("parameters") {
             self.parameters(params);

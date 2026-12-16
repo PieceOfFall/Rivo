@@ -54,38 +54,11 @@ impl Flow<'_> {
         let checks = self.checks.as_ref()?;
         let db = checks.db;
         let name_node = n.child_by_field_name("name")?;
-        let candidates = db.named(self.raw(name_node));
-        if candidates.is_empty() || candidates.len() > 256 {
-            return None;
-        }
-        let args = n.child_by_field_name("arguments")?;
-        let argc = args.named_child_count();
-        if argc > 32
-            || !candidates.iter().any(|&id| {
-                let s = db.symbol(id);
-                s.kind == Kind::Method
-                    && s.params.len() <= argc
-                    && (db.unit(id.file).type_annotations(s.at).is_some()
-                        || s.annotations.iter().any(|a| {
-                            matches!(
-                                annotations::short(&a.name),
-                                "Contract"
-                                    | "Nullable"
-                                    | "NonNull"
-                                    | "NotNull"
-                                    | "Nonnull"
-                                    | "CheckForNull"
-                            )
-                        })
-                        || s.params.iter().any(|p| {
-                            !db.unit(id.file).parameter_annotations(p).is_empty()
-                                || db.unit(id.file).type_annotations(p.at).is_some()
-                        }))
-            })
+        let site = db.reference_at(checks.file, name_node.start_byte() as u32)?;
+        if db.reference(site).args.len() > super::MAX_PARAMETERS || !db.may_have_flow_contract(site)
         {
             return None;
         }
-        let site = db.reference_at(checks.file, name_node.start_byte() as u32)?;
         let target = Resolver::new(db).definition(site)?.symbol;
         let symbol = db.symbol(target);
         if symbol.kind != Kind::Method
@@ -121,7 +94,13 @@ impl Flow<'_> {
         if rules.is_empty() && result == Value::Unknown && elements == 0 && required.is_empty() {
             return None;
         }
+        let read = if result == Value::Nullable && symbol.params.is_empty() {
+            self.repeatable_read(n, target)
+        } else {
+            None
+        };
         Some(Summary {
+            read,
             rules,
             result,
             elements,
