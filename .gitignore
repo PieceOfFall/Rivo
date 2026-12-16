@@ -1,0 +1,14 @@
+/target/
+/dist/
+.rivo/
+.env
+.env.*
+*.log
+__pycache__/
+*.pyc
+*.profraw
+.DS_Store
+.idea/
+
+# Local experiments, scratch scripts and raw verification output
+/.rivo-work/
