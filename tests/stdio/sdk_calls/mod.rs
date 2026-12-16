@@ -1,10 +1,25 @@
 //! Simulate two SDK revisions with tiny local archives. Exercise persistence
 //! across MCP processes without needing a particular JDK distribution.
+mod conditional;
+mod dispatch;
 mod fixture;
 use super::Client;
 use anyhow::{Context, Result};
 use serde_json::json;
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path};
+
+fn incoming(client: &mut Client, id: i32, target: &str, path: &[&str]) -> Result<String> {
+    let result = client.call(
+        id,
+        "analyze_calls",
+        json!({
+            "symbolFqn": target, "analysisKind":"INCOMING_CALLS",
+            "depth": 1, "treePath":path
+        }),
+    )?;
+    assert_ne!(result["isError"], true, "{result}");
+    Ok(result["content"][0]["text"].as_str().unwrap().to_string())
+}
 
 fn query(c: &mut Client, id: i32, symbol: &str) -> Result<String> {
     let result = c.call(
@@ -34,12 +49,7 @@ fn sdk_graph_is_lazy_and_recovers_across_processes_and_archive_replacement() -> 
         app.join("Main.java"),
         "class Main { int local() { return 1; } }",
     )?;
-    let start = || -> Result<Client> {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rivo"));
-        cmd.env("RIVO_JAVA_HOME", &sdk.home)
-            .env("RIVO_CACHE_DIR", &cache);
-        Client::start(&app, &[], cmd)
-    };
+    let start = || sdk.start(&app);
     sdk.install("First")?;
     let mut client = start()?;
     query(&mut client, 2, "Main.local")?;

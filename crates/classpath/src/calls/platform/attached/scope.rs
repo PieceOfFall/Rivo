@@ -1,6 +1,7 @@
 //! Resolve candidates with the Java type resolver. A text hit selects a
 //! file to parse, never a callable. Only the resolved rows are retained.
-use super::{Document, Index, Row, Session};
+use super::super::graph::Method;
+use super::{Document, HashSet, Index, Location, Origin, Row, Session};
 use crate::declarations::MAX_SYMBOLS;
 use anyhow::{Context, Result, ensure};
 use memchr::memmem::Finder;
@@ -12,7 +13,7 @@ use std::sync::Arc;
 // The SDK graph has at most 850,000 methods. Reserve a disjoint range
 // for origins in the sorted source-only list. Recreate the same keys on
 // treePath traversal without retaining parsed source units or method bodies.
-const SOURCE: u32 = 1 << 31;
+pub(super) const SOURCE: u32 = 1 << 31;
 const _: () = assert!(super::MAX_FILES * MAX_SYMBOLS < SOURCE as usize);
 
 impl Document {
@@ -48,95 +49,227 @@ impl Index {
         p: &Project,
         budget: &Budget,
     ) -> Result<Vec<Row>> {
+        let query = Query {
+            session,
+            key,
+            contract,
+            p,
+            budget,
+        };
         let graph = &session.data.graph;
+        let mut rows = Vec::new();
+        if let Some(method) = graph.methods.get(key as usize) {
+            let name = graph.text(method.name);
+            if !name.is_empty() && !name.starts_with('<') {
+                query.detached(self, name, &mut rows)?;
+                query.compiled(self, *method, &mut rows)?;
+            }
+        } else {
+            query.follow(self, &mut rows)?;
+        }
+        Ok(rows)
+    }
+}
+
+struct Query<'a> {
+    session: &'a Session,
+    key: u32,
+    contract: bool,
+    p: &'a Project,
+    budget: &'a Budget,
+}
+
+impl Query<'_> {
+    // Following a detached declaration keeps the reference search in its
+    // own file. No other source file can see this class at runtime.
+    fn follow(&self, index: &Index, rows: &mut Vec<Row>) -> Result<()> {
+        let origin = self.key.checked_sub(SOURCE).context("Unknown SDK method")? as usize;
+        let file = origin / MAX_SYMBOLS;
+        let local = origin % MAX_SYMBOLS;
+        let doc = index.documents.get(file).context("Unknown SDK source")?;
+        let source = doc.parse(self.budget)?;
+        let symbol = source
+            .unit
+            .symbols
+            .get(local)
+            .context("Unknown SDK source member")?;
+        if symbol.name.is_empty() || !(symbol.kind.callable() || symbol.kind.is_type()) {
+            return Ok(());
+        }
+        let name = symbol.name.clone();
+        let id = SymbolId {
+            file: 0,
+            local: local as u32,
+        };
+        self.resolve(
+            vec![source],
+            &[Origin::Detached(file)],
+            &name,
+            Some(id),
+            rows,
+        )
+    }
+
+    fn detached(&self, index: &Index, name: &str, rows: &mut Vec<Row>) -> Result<()> {
+        let finder = Finder::new(name);
         let mut files = Vec::new();
         let mut origins = Vec::new();
-        let mut source_id = None;
-        let name = if let Some(method) = graph.methods.get(key as usize) {
-            let name = graph.text(method.name);
-            if name.starts_with('<') {
-                return Ok(vec![]);
+        let mut symbols = 0;
+        for (file, doc) in index.documents.iter().enumerate() {
+            self.budget.check()?;
+            if !doc.candidate(&finder) {
+                continue;
             }
-            name.to_owned()
-        } else {
-            let origin = key.checked_sub(SOURCE).context("Unknown SDK method")? as usize;
-            let file = origin / MAX_SYMBOLS;
-            let local = origin % MAX_SYMBOLS;
-            let doc = self.documents.get(file).context("Unknown SDK source")?;
-            let source = doc.parse(budget)?;
-            let symbol = source
-                .unit
-                .symbols
-                .get(local)
-                .context("Unknown SDK source member")?;
-            if !symbol.kind.callable() && !symbol.kind.is_type() {
-                return Ok(vec![]);
-            }
-            let name = symbol.name.to_string();
-            source_id = Some(SymbolId {
-                file: 0,
-                local: local as u32,
-            });
+            let source = doc.parse(self.budget)?;
+            symbols += source.unit.symbols.len();
+            ensure!(
+                symbols <= MAX_SYMBOLS,
+                "SDK source lookup exceeds symbol limit"
+            );
             files.push(source);
-            origins.push(file);
-            name
-        };
-        if name.is_empty() {
-            return Ok(vec![]);
+            origins.push(Origin::Detached(file));
         }
-        // Following a source-only SDK declaration keeps the reference
-        // search in its own file. Other source attachments do not make
-        // the missing class visible on the runtime classpath.
-        let finder = Finder::new(&name);
-        let mut symbols = files.first().map_or(0, |f| f.unit.symbols.len());
-        if source_id.is_none() {
-            for (file, doc) in self.documents.iter().enumerate() {
-                budget.check()?;
-                if !doc.candidate(&finder) {
-                    continue;
+        self.resolve(files, &origins, name, None, rows)
+    }
+
+    fn select<'a>(&'a self, index: &'a Index, target: Method) -> Result<Vec<&'a Location>> {
+        let mut selected = index
+            .memo
+            .by_name
+            .get(&target.name)
+            .into_iter()
+            .flatten()
+            .map(|&id| &index.conditional[id])
+            .collect::<Vec<_>>();
+        if !self.contract {
+            let mut seen = selected.iter().copied().collect::<HashSet<_>>();
+            for owner in self
+                .session
+                .data
+                .graph
+                .receiver_sources(target, self.budget)?
+            {
+                if let Some(location) = self.session.source(owner)
+                    && seen.insert(location)
+                {
+                    selected.push(location);
+                    ensure!(
+                        selected.len() <= super::MAX_FILES,
+                        "Too many SDK source callers"
+                    );
                 }
-                let source = doc.parse(budget)?;
-                symbols += source.unit.symbols.len();
-                ensure!(
-                    symbols <= MAX_SYMBOLS,
-                    "SDK source lookup exceeds symbol limit"
-                );
-                files.push(source);
-                origins.push(file);
             }
         }
+        Ok(selected)
+    }
+
+    fn compiled(&self, index: &Index, target: Method, rows: &mut Vec<Row>) -> Result<()> {
+        let name = self.session.data.graph.text(target.name);
+        let mut files = Vec::new();
+        let mut origins = Vec::new();
+        let (mut bytes, mut symbols, mut total) = (0, 0, 0);
+        for location in self.select(index, target)? {
+            self.budget.check()?;
+            let data = self
+                .session
+                .catalog
+                .archives
+                .content(location, self.budget)?;
+            total += data.len();
+            ensure!(
+                total <= super::conditional::MAX_BYTES,
+                "SDK source lookup limit exceeded"
+            );
+            let Ok(text) = String::from_utf8(data) else {
+                continue;
+            };
+            let mut source = Document {
+                location: location.clone(),
+                text,
+            }
+            .parse(self.budget)?;
+            // Use the same identity as declaration_in when the target
+            // and caller share one compilation unit.
+            source.path = self.session.source_path(self.p, location);
+            if !files.is_empty()
+                && (bytes + source.bytes > 768 << 10
+                    || symbols + source.unit.symbols.len() > MAX_SYMBOLS)
+            {
+                self.resolve(std::mem::take(&mut files), &origins, name, None, rows)?;
+                origins.clear();
+                bytes = 0;
+                symbols = 0;
+            }
+            symbols += source.unit.symbols.len();
+            bytes += source.bytes;
+            files.push(source);
+            origins.push(Origin::Compiled);
+        }
+        self.resolve(files, &origins, name, None, rows)
+    }
+
+    fn resolve(
+        &self,
+        files: Vec<Source>,
+        origins: &[Origin],
+        name: &str,
+        source_id: Option<SymbolId>,
+        rows: &mut Vec<Row>,
+    ) -> Result<()> {
+        let Self {
+            session,
+            key,
+            contract,
+            p,
+            budget,
+        } = *self;
+        let graph = &session.data.graph;
         if files.is_empty() {
-            return Ok(vec![]);
+            return Ok(());
         }
         let mut db = Snapshot::for_navigation(files, budget)?;
         if source_id.is_none() {
-            if db.references_named(&name).is_empty() {
-                return Ok(Vec::new());
+            if db.references_named(name).is_empty() {
+                return Ok(());
             }
             db = super::bindings::resolve(session, db, graph.methods[key as usize], p, budget)?;
         }
         let target = source_id.or_else(|| {
-            db.named(&name).iter().copied().find(|id| {
-                id.file as usize >= origins.len()
-                    && db.symbol(*id).kind == Kind::Method
-                    && graph.key(&db, *id) == Some(key)
-            })
+            db.named(name)
+                .iter()
+                .copied()
+                .find(|id| db.symbol(*id).kind == Kind::Method && graph.key(&db, *id) == Some(key))
         });
         let Some(target) = target else {
-            return Ok(vec![]);
+            return Ok(());
         };
         let mut resolver = Resolver::new(&db);
-        let mut rows = Vec::new();
         for (caller, signature, usages) in resolver.library_callers(target, contract, budget)? {
-            if let Some(&file) = origins.get(caller.file as usize) {
+            if let Some(&location) = origins.get(caller.file as usize) {
+                let (key, signature) = match location {
+                    Origin::Detached(file) => (
+                        SOURCE + (file * MAX_SYMBOLS) as u32 + caller.local,
+                        signature,
+                    ),
+                    Origin::Compiled => {
+                        let Some(k) = graph.caller_key(&db, caller, &signature) else {
+                            continue;
+                        };
+                        let member = graph.methods[k as usize];
+                        let Some(name) = graph.signature(member) else {
+                            continue;
+                        };
+                        (k, name)
+                    }
+                };
                 rows.push(Row {
-                    key: SOURCE + (file * MAX_SYMBOLS) as u32 + caller.local,
-                    file,
+                    key,
+                    location,
                     signature,
                     usages,
                 });
             }
         }
-        Ok(rows)
+        Ok(())
     }
 }

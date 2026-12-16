@@ -314,6 +314,11 @@ fn bounded_expression(
                     .map(|k| Expr::ArrayItem(k.start_byte() as u32, levels))
                     .unwrap_or_default();
             }
+            "field_access" if field(n, "field").is_some_and(|f| f.kind() == "this") => {
+                return field(n, "object")
+                    .map(|q| Expr::EnclosingThis(text(q).into()))
+                    .unwrap_or_default();
+            }
             "field_access" => return ref_to(field(n, "field")),
             "method_invocation" => return ref_to(field(n, "name")),
             "navigation_expression" => {

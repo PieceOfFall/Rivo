@@ -1,4 +1,4 @@
-//! One atomic cache file per SDK installation, independent of workspaces.
+//! Atomic SDK caches. Keep the runtime graph independent of source changes.
 //! Failed writes leave the in-memory query usable. No method key is used
 //! before checking both the digest and ID bounds.
 use super::{build, graph::Graph};
@@ -13,12 +13,34 @@ use std::{
 
 const MAX_SIZE: u64 = 64 << 20;
 
-struct File {
+pub(super) struct File {
+    limit: u64,
     path: PathBuf,
     revision: blake3::Hash,
 }
 
 impl File {
+    pub(super) fn sources(roots: &[Root], archives: &[Root]) -> Option<Self> {
+        let mut file = Self::for_roots(roots)?;
+        file.path = Project::cache_base()
+            .ok()?
+            .join("sdk-source-calls-v1")
+            .join(file.path.file_name()?);
+        file.limit = 8 << 20;
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(file.revision.as_bytes());
+        hasher.update(b"source-bindings-v3");
+        // Library order can affect name visibility, even when all
+        // navigable origins are in the SDK sources.
+        for root in archives {
+            hasher.update(root.path.as_os_str().as_encoded_bytes());
+            hasher.update(&[0]);
+            hasher.update(root.stamp.cache_key()?.as_bytes());
+        }
+        file.revision = hasher.finalize();
+        Some(file)
+    }
+
     fn for_roots(roots: &[Root]) -> Option<Self> {
         let home = roots.first()?.owner.root();
         let id = blake3::hash(home.as_os_str().as_encoded_bytes()).to_hex();
@@ -27,7 +49,7 @@ impl File {
             .join("sdk-calls-v1")
             .join(id.as_str());
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"class-attributes-v7");
+        hasher.update(b"class-attributes-v9");
         for root in roots {
             hasher.update(root.path.as_os_str().as_encoded_bytes());
             hasher.update(&[0]);
@@ -36,13 +58,14 @@ impl File {
         }
         Some(Self {
             path,
+            limit: MAX_SIZE,
             revision: hasher.finalize(),
         })
     }
 
-    fn read(&self, roots: usize) -> Option<Graph> {
+    pub(super) fn read<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
         let meta = self.path.symlink_metadata().ok()?;
-        if !meta.is_file() || !(65..=MAX_SIZE).contains(&meta.len()) {
+        if !meta.is_file() || !(65..=self.limit).contains(&meta.len()) {
             return None;
         }
         let mut input = fs::File::open(&self.path).ok()?;
@@ -56,18 +79,17 @@ impl File {
         if header[32..] != blake3::hash(&bytes).as_bytes()[..] {
             return None;
         }
-        let graph: Graph = postcard::from_bytes(&bytes).ok()?;
-        graph.valid(roots).then_some(graph)
+        postcard::from_bytes(&bytes).ok()
     }
 
-    fn write(&self, graph: &Graph, budget: &Budget) -> Result<()> {
+    pub(super) fn write(&self, data: &impl serde::Serialize, budget: &Budget) -> Result<()> {
         let base = self.path.parent().expect("cache path has a parent");
         fs::create_dir_all(base)?;
         let mut stage = tempfile::NamedTempFile::new_in(base)?;
-        let bytes = postcard::to_allocvec(graph)?;
+        let bytes = postcard::to_allocvec(data)?;
         ensure!(
-            bytes.len() as u64 + 64 <= MAX_SIZE,
-            "SDK graph exceeds disk limit"
+            bytes.len() as u64 + 64 <= self.limit,
+            "SDK index exceeds disk limit"
         );
         budget.check()?;
         stage.write_all(self.revision.as_bytes())?;
@@ -82,7 +104,9 @@ pub(super) fn load(roots: &[Root], budget: &Budget) -> Result<Graph> {
     let Some(file) = File::for_roots(roots) else {
         return build::build(roots, budget);
     };
-    if let Some(graph) = file.read(roots.len()) {
+    if let Some(graph) = file.read::<Graph>()
+        && graph.valid(roots.len())
+    {
         budget.check()?;
         return Ok(graph);
     }

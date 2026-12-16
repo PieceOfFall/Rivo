@@ -27,6 +27,13 @@ impl<'a> Sdk<'a> {
         Ok(Self { jdk, work, home })
     }
 
+    pub fn start(&self, app: &Path) -> Result<super::Client> {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rivo"));
+        cmd.env("RIVO_JAVA_HOME", &self.home)
+            .env("RIVO_CACHE_DIR", self.work.join("cache"));
+        super::Client::start(app, &[], cmd)
+    }
+
     fn archive(&self, dir: &Path, dest: &str) -> Result<()> {
         let temp = dir.join("replacement.jar");
         assert!(
@@ -77,6 +84,8 @@ impl<'a> Sdk<'a> {
             "package sample; public interface Api<T> {{ T run(T x); }}
 final class {name} implements Api<String> {{ public String run(String x) {{ return x; }} }}
 class Facade {{ static Api<String> standard; }}
+class Flags {{ protected static final boolean TRACE = false; }}
+class Middle extends Flags {{}}
 interface Other {{ int count(); }}
 class Parent {{ public int count() {{ return 0; }} }}
 class Child extends Parent implements Other {{}}"
@@ -86,6 +95,18 @@ class Child extends Parent implements Other {{}}"
         fs::write(
             out.join("source/sample/ToolBox.java"),
             "package sample; class ToolBox { static Api<String> get() { return null; } }",
+        )?;
+        fs::write(
+            out.join("source/sample/Signals.java"),
+            super::conditional::SIGNALS,
+        )?;
+        fs::write(
+            out.join("source/sample/Inherited.java"),
+            super::conditional::INHERITED,
+        )?;
+        fs::write(
+            out.join("source/sample/Dispatch.java"),
+            super::dispatch::DISPATCH,
         )?;
         fs::write(out.join("source/sample/Examples.java"),format!("package sample; class Calls {{
            String viaInterface(Api<String> api) {{ return api.run(null); }}
@@ -118,7 +139,10 @@ class Child extends Parent implements Other {{}}"
                     ".",
                     "Api.java",
                     "source/sample/Examples.java",
-                    "source/sample/ToolBox.java"
+                    "source/sample/ToolBox.java",
+                    "source/sample/Signals.java",
+                    "source/sample/Inherited.java",
+                    "source/sample/Dispatch.java",
                 ])
                 .status()?
                 .success()

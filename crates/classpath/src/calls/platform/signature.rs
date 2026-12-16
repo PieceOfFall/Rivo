@@ -63,6 +63,29 @@ impl Graph {
         }
     }
 
+    pub(super) fn caller_key(&self, db: &Snapshot, id: SymbolId, signature: &str) -> Option<u32> {
+        match db.symbol(id).kind {
+            rivo_syntax::Kind::Method => self.key(db, id),
+            rivo_syntax::Kind::Constructor => {
+                // Source constructors lack the synthetic enclosing instance
+                // and enum parameters present in a JVM descriptor.
+                let owner = self.owner_id(db.fqn(db.owner_type(id)?))?;
+                let mut candidates = self
+                    .methods_named(self.id("<init>")?)
+                    .iter()
+                    .copied()
+                    .filter(|&key| {
+                        let member = self.methods[key as usize];
+                        member.owner == owner
+                            && self.signature(member).as_deref() == Some(signature)
+                    });
+                let key = candidates.next()?;
+                candidates.next().is_none().then_some(key)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn anonymous(&self, owner: u32) -> bool {
         self.text(owner)
             .rsplit_once('$')

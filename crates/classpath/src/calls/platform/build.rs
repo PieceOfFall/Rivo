@@ -45,6 +45,8 @@ impl Builder {
         self.graph.classes.push(Class {
             name: owner,
             inner: details.enclosing_instance,
+            constant_predicate: details.constant_predicate,
+            shared_predicate: details.shared_predicate,
             source: header
                 .source
                 .and_then(|f| f.strip_suffix(".java"))

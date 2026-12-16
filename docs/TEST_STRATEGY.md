@@ -38,12 +38,17 @@ python3 benchmarks/quick_documentation.py --rounds 5 --sdk
 ### JDK 8 调用层次
 
 ```sh
-cargo test --locked -p rivo-engine --test analysis -- calls:: exceptions:: dependency_checks:: documentation:: libraries::
+cargo test --locked --test stdio sdk_calls::
+cargo test --locked --workspace --test analysis -- calls:: rename::
+cargo test --locked -p rivo-engine --test analysis -- exceptions:: dependency_checks:: documentation:: libraries::
 python3 benchmarks/call_hierarchy.py --rounds 20
 python3 benchmarks/call_hierarchy.py --rounds 20 --enhanced
+python3 benchmarks/call_hierarchy.py --rounds 20 --sdk-pages
 ```
 
-将 JAVA_HOME 与 PATH 指向同一 JDK。首行分别在 8、21、25 运行。后两行需要带源码的 JDK 8 和预先构建的优化版。基准以空缓存启动服务，检查调用树返回的签名及关键次数，区分首个请求、每种形态的预热和稳定轮换。另见[实机对照](MCP_COMPATIBILITY.md#调用树)。
+将 JAVA_HOME 与 PATH 指向同一 JDK。前两行是调用和改名回归，在 8、21、25 分别运行。第三行另测异常、依赖及文档。后三行需要带源码的 JDK 8 和预先构建的优化版。基准以空缓存启动服务，检查调用树返回的签名及关键次数，区分首个请求、每种形态的预热和稳定轮换。另见[实机对照](MCP_COMPATIBILITY.md#调用树)。
+
+[临时 SDK 用例](../tests/stdio/sdk_calls/conditional.rs)用当前 JDK 编译包含常量分支、重载和嵌套构造器的样本。通过 MCP 检查源码和字节码的次数合并、路径展开、进程重启、缓存损坏以及替换和移除源码附件。`--sdk-pages` 逐个记录 8 个 SDK 入向查询在空缓存进程和重启进程中的首次耗时，核对每次响应的 SHA-256，并单列源码缓存大小。
 
 [源码用例](../crates/engine/tests/analysis/calls)验证构造器重载、字段初始化、父类显式调用、递归及分页。由 [JAR 用例](../crates/engine/tests/analysis/dependency_checks/hierarchy.rs)在工程外编译 Java 8 类并只放入字节码。检查链式接收者、函数式接口、带异常处理的构造器和参数中的临时对象。[模块用例](../crates/engine/tests/analysis/dependency_checks/idea.rs)在两个模块的四个源码目录中验证测试依赖的可见性，包含正向、反向、翻页和无效路径。
 

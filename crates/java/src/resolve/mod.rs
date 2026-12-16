@@ -15,6 +15,7 @@ mod functional;
 mod hierarchy;
 pub use call_target::{CallQuery, display_call_parameters, display_type as display_call_type};
 pub use hierarchy::{CallKey, CallNode, CallOptions, CallProvider, ExternalCall};
+mod enclosing;
 mod lombok;
 mod lookup;
 mod members;
@@ -264,6 +265,7 @@ impl<'a> Resolver<'a> {
                     Ty::default()
                 }
             }
+            Expr::EnclosingThis(name) => self.enclosing_this(file, owner, name),
             Expr::This | Expr::Super => {
                 let Some(local) = self.db.unit(file).enclosing_type(owner) else {
                     return Ty::default();
@@ -417,35 +419,6 @@ impl<'a> Resolver<'a> {
             .iter()
             .map(|expr| self.expr_ty_at(file, reference.owner(), expr, reference.at.start))
             .collect()
-    }
-
-    // JLS 6.4.1: a member of the local class shadows captured variables.
-    // Resolve those only after the member search, before static imports.
-    fn captured(&mut self, file: u32, r: &Reference, args: &[Ty]) -> Option<Resolved> {
-        let unit = self.db.unit(file);
-        let mut owner = r.owner();
-        for _ in 0..32 {
-            let class = unit.enclosing_type(owner)? as u32;
-            let ty = &unit.symbols[class as usize];
-            if !unit.is_local_type(class) || ty.kind != Kind::Class || ty.has_flag("static") {
-                return None;
-            }
-            let outer = ty.owner.filter(|id| *id < class)?;
-            if r.kind == UseKind::Value
-                && let Some(value) = self.local(file, outer, r)
-            {
-                return Some(value);
-            }
-            // An implicit receiver can continue into the surrounding
-            // declaration. Explicit this always selects the inner class.
-            let enclosing = self.expr_ty(file, Some(outer), &Expr::This);
-            let found = self.member(file, &enclosing, r, args);
-            if found.def.is_some() || !found.ambiguous.is_empty() || !found.ty.unknown() {
-                return Some(found);
-            }
-            owner = Some(outer);
-        }
-        None
     }
 
     fn local(&mut self, file: u32, owner: u32, r: &Reference) -> Option<Resolved> {

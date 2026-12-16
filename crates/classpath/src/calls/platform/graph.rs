@@ -11,6 +11,8 @@ pub(super) struct Class {
     pub module: Option<u32>,
     pub source: Option<u32>,
     pub inner: bool,
+    pub constant_predicate: bool,
+    pub shared_predicate: bool,
     pub flags: u16,
     pub parents: Box<[u32]>,
 }
@@ -148,6 +150,10 @@ impl Graph {
                 .bridges
                 .iter()
                 .all(|(&(a, b, c), &d)| [a, b, c, d].into_iter().all(word))
+    }
+
+    pub fn has_name(&self, id: u32) -> bool {
+        (id as usize) < self.words.len()
     }
 
     pub fn text(&self, id: u32) -> &str {

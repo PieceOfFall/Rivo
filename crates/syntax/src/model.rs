@@ -510,6 +510,8 @@ pub enum Expr {
     LambdaInput(u32, u16),
     Integral(crate::Integral),
     Operation(Box<crate::Operation>),
+    /// A Java qualified this expression (JLS 15.8.4).
+    EnclosingThis(arcstr::ArcStr),
 }
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum UseKind {

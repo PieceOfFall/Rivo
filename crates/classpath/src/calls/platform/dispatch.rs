@@ -1,6 +1,7 @@
 //! Dispatch is based on declared JVM types, including specialized bridges.
 //! Outgoing SDK nodes expose overrides. Compiled bodies are searched only
 //! in reverse, in the same way as the IDE's reference index.
+mod receivers;
 use super::graph::{Graph, Method};
 use anyhow::Result;
 use rivo_core::Budget;
@@ -199,6 +200,12 @@ impl Graph {
             return self.implementations(target, &types, budget, add);
         }
         let bases = self.bases(target, budget)?;
+        let roots = self.roots(&bases, budget)?;
+        let direct = if roots == 0 {
+            HashSet::new()
+        } else {
+            self.direct_receivers(target, &types, budget)?
+        };
         self.references(target, budget, &mut add)?;
         for &base in &bases {
             self.references(base, budget, &mut add)?;
@@ -209,10 +216,12 @@ impl Graph {
             }
             if types.contains(&site.owner) && self.matches(target, site.owner, site.descriptor()) {
                 add(site.caller)?;
-                // A direct reference can also match the IDEA search for
-                // the overridden declaration. Never count a super call twice.
-                if !site.special() && site.owner == target.owner && !bases.is_empty() {
-                    add(site.caller)?;
+                // A super call is direct on its selected declaration but
+                // cannot dispatch back to the caller's own override below.
+                if direct.contains(&site.owner) {
+                    for _ in 0..roots {
+                        add(site.caller)?;
+                    }
                 }
             } else if !site.special()
                 && bases.iter().any(|&m| {

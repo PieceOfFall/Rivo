@@ -26,6 +26,8 @@ pub(crate) struct Details<'a> {
     lambda_handles: Vec<Option<u16>>,
     pub(super) annotations: BTreeMap<Option<usize>, Vec<Record<'a>>>,
     pub enclosing_instance: bool,
+    pub constant_predicate: bool,
+    pub shared_predicate: bool,
     pub inner: Vec<(&'a str, usize)>,
     pub members: Vec<Method<'a>>,
 }

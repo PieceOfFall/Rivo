@@ -300,6 +300,7 @@ mod anonymous;
 mod class_lookup;
 mod dispatch;
 mod inherited_types;
+mod receivers;
 mod reflection;
 
 #[tokio::test]

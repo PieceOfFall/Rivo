@@ -45,7 +45,7 @@ impl<'a> Reader<'a> {
                 Some("SourceFile") if size == 2 => {
                     result.source = names.get(Reader(value).short()?).copied().flatten()
                 }
-                Some("ConstantValue") if capture && size == 2 => {
+                Some("ConstantValue") if size == 2 => {
                     result.constant = Some(Reader(value).short()?);
                 }
                 Some("Exceptions") => result.exceptions = Some(value),

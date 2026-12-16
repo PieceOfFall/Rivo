@@ -204,6 +204,16 @@ fn read<'a>(
             }
             let graph = details.as_ref().is_some_and(|d| d.indexing);
             if graph && table == 0 {
+                // javac may omit whole branches guarded by a constant variable.
+                if flags & 0x0010 != 0
+                    && matches!(names.get(descriptor), Some(Some("Z")))
+                    && let Some(index) = attributes.constant
+                    && let Some(view) = details.as_mut()
+                    && view.boolean(index).is_some()
+                {
+                    view.constant_predicate = true;
+                    view.shared_predicate |= flags & 0x0002 == 0;
+                }
                 continue;
             }
             if !attributes.preview

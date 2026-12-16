@@ -1,7 +1,9 @@
-//! Some SDKs ship sources for tools or other operating systems that have
-//! no matching runtime classes. Their callers are visible only in a strict
-//! incoming tree. Keep them out of the project's reference index.
+//! SDK attachments may contain tools omitted from the runtime image, or
+//! branches omitted by javac. Resolve their callers for strict incoming
+//! trees without adding them to the editable project reference index.
 mod bindings;
+mod conditional;
+mod memo;
 mod scope;
 
 use super::{Catalog, Session};
@@ -28,11 +30,18 @@ struct Document {
     text: String,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Row {
-    file: usize,
+    location: Origin,
     key: u32,
     signature: String,
     usages: usize,
+}
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+enum Origin {
+    Detached(usize),
+    Compiled,
 }
 
 struct Index {
@@ -40,11 +49,17 @@ struct Index {
     // catalog retires the source side even when only src.zip was replaced.
     catalog: Weak<Catalog>,
     documents: Vec<Document>,
-    matches: HashMap<(u32, bool), Arc<[Row]>>,
-    bytes: usize,
+    conditional: Vec<Location>,
+    memo: memo::Memo,
+    file: Option<super::disk::File>,
 }
 
 impl Session {
+    fn source_path(&self, p: &Project, loc: &Location) -> String {
+        let root = &self.catalog.archives.roots[loc.root];
+        format!("{}!/{}", relative(p.root(), &root.path), loc.entry)
+    }
+
     fn documents(&self, budget: &Budget) -> Result<Vec<Document>> {
         let mut compiled = HashSet::new();
         let graph = &self.data.graph;
@@ -114,24 +129,41 @@ impl Session {
         };
         let catalog = Arc::downgrade(&self.catalog);
         if guard.as_ref().is_none_or(|s| !s.catalog.ptr_eq(&catalog)) {
-            *guard = Some(Index {
-                catalog,
-                documents: self.documents(budget)?,
-                matches: HashMap::new(),
-                bytes: 0,
-            });
+            *guard = Some(Index::load(self, budget)?);
         }
         let index = guard.as_mut().unwrap();
-        if index.documents.is_empty() {
-            return Ok(());
-        }
+        let mut positions = None;
+        let mut dirty = false;
         for &key in keys {
             budget.check()?;
+            dirty |= !index.memo.matches.contains_key(&(key, contract));
             let rows = index.callers(self, key, contract, p, budget)?;
             for row in rows.iter() {
-                let loc = &index.documents[row.file].location;
-                let root = &self.catalog.archives.roots[loc.root];
-                let file_path = format!("{}!/{}", relative(p.root(), &root.path), loc.entry);
+                let loc = match row.location {
+                    Origin::Detached(file) => &index.documents[file].location,
+                    Origin::Compiled => {
+                        // The same source body includes live calls already
+                        // observed in the class. Do not add those twice.
+                        let by_key = positions.get_or_insert_with(|| {
+                            result
+                                .iter()
+                                .enumerate()
+                                .map(|(i, r)| (r.key, i))
+                                .collect::<HashMap<_, _>>()
+                        });
+                        if let Some(&i) = by_key.get(&row.key) {
+                            result[i].usages = result[i].usages.max(row.usages);
+                            continue;
+                        }
+                        let owner = self.data.graph.methods[row.key as usize].owner;
+                        let Some(loc) = self.source(owner) else {
+                            continue;
+                        };
+                        by_key.insert(row.key, result.len());
+                        loc
+                    }
+                };
+                let file_path = self.source_path(p, loc);
                 bytes += file_path.len() + row.signature.len();
                 ensure!(
                     bytes <= 8 << 20 && result.len() < 65_536,
@@ -145,7 +177,10 @@ impl Session {
                 });
             }
         }
-        Ok(())
+        if dirty && let Some(file) = &index.file {
+            let _ = file.write(&index.memo, budget);
+        }
+        budget.check()
     }
 }
 
@@ -159,20 +194,17 @@ impl Index {
         budget: &Budget,
     ) -> Result<Arc<[Row]>> {
         let query = (key, contract);
-        if !self.matches.contains_key(&query) {
+        if !self.memo.matches.contains_key(&query) {
             let rows = self.resolve(session, key, contract, p, budget)?;
-            let size = rows
-                .iter()
-                .map(|row| size_of::<Row>() + row.signature.len())
-                .sum::<usize>();
+            let size = memo::size(&rows);
             ensure!(size <= MAX_RESULT_BYTES, "Too many SDK source callers");
-            if self.matches.len() >= 2048 || self.bytes + size > MAX_RESULT_BYTES {
-                self.matches.clear();
-                self.bytes = 0;
+            if self.memo.matches.len() >= 2048 || self.memo.bytes + size > MAX_RESULT_BYTES {
+                self.memo.matches.clear();
+                self.memo.bytes = 0;
             }
-            self.bytes += size;
-            self.matches.insert(query, rows.into());
+            self.memo.bytes += size;
+            self.memo.matches.insert(query, rows.into());
         }
-        Ok(self.matches[&query].clone())
+        Ok(self.memo.matches[&query].clone())
     }
 }

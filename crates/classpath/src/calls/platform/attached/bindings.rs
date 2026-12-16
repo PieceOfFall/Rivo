@@ -124,6 +124,21 @@ impl Declarations<'_> {
             if !matches!(db.reference(id).kind, UseKind::Call | UseKind::MethodRef) {
                 continue;
             }
+            // A bare invocation may be inherited. Bring in the current
+            // class's ancestors before checking the target's override chain.
+            if db.reference(id).receiver == Expr::Unqualified
+                && let Some(class) = db.unit(id.file).enclosing_type(db.reference(id).owner())
+            {
+                let owner = rivo_java::SymbolId {
+                    file: id.file,
+                    local: class as u32,
+                };
+                if let Some(ty) = self.session.data.graph.owner_id(db.fqn(owner))
+                    && types.contains(&ty)
+                {
+                    pending.insert(ty);
+                }
+            }
             let mut at = id;
             for _ in 0..5 {
                 if let Some(ty) = resolver.receiver_type(at) {

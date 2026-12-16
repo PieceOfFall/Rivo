@@ -25,7 +25,7 @@ impl Names {
 
     fn expression(&mut self, expr: &mut Expr) {
         match expr {
-            Expr::Typed(ty) => self.share(ty),
+            Expr::Typed(ty) | Expr::EnclosingThis(ty) => self.share(ty),
             Expr::Operation(op) => {
                 self.expression(&mut op.left);
                 self.expression(&mut op.right);

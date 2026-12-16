@@ -49,6 +49,8 @@ impl Resolver<'_> {
                 self.implicit_callback_sites(target, &mut counts, budget)?;
             }
             let mut receivers = None;
+            let mut implicit = Vec::new();
+            let mut roots = 0;
             for (n, &other) in db.named(&sym.name).iter().enumerate() {
                 if n % 64 == 0 {
                     budget.check()?;
@@ -93,6 +95,19 @@ impl Resolver<'_> {
                             })
                             .count()
                     } else {
+                        if idea_compat {
+                            let bare = sites
+                                .iter()
+                                .filter(|&&site| {
+                                    let r = db.reference(site);
+                                    r.kind == rivo_syntax::UseKind::Call
+                                        && r.receiver == Expr::Unqualified
+                                })
+                                .count();
+                            if bare != 0 {
+                                implicit.push((owner, bare));
+                            }
+                        }
                         sites.len()
                     };
                     if uses > 0 {
@@ -101,14 +116,18 @@ impl Resolver<'_> {
                 }
                 // IDEA searches the concrete declaration and each distinct
                 // root contract. An intermediate override is not another root.
-                if base
-                    && idea_compat
-                    && !direct.is_empty()
-                    && !self.has_matching_override_base(other, |_| true)
-                {
-                    for (&owner, sites) in &direct {
-                        *counts.entry(owner).or_default() += sites.len();
-                    }
+                if base && idea_compat && !self.has_matching_override_base(other, |_| true) {
+                    roots += 1;
+                }
+            }
+            if roots != 0 {
+                for (&owner, sites) in &direct {
+                    *counts.entry(owner).or_default() += sites.len() * roots;
+                }
+                // The additional root search also sees calls without an
+                // explicit receiver in a subclass. this.m() remains distinct.
+                for (owner, n) in implicit {
+                    *counts.entry(owner).or_default() += n * roots;
                 }
             }
         }

@@ -11,7 +11,7 @@ from roundtrip import estimate
 from stdio import Server, elapsed
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/compat"))
-from calls import constructors
+from calls import constructors, sdk_pages
 import sample
 
 
@@ -56,6 +56,16 @@ def sdk_queries():
     yield probe(stream, "childOffset=2", maxChildren=1, childOffset=1)
 
 
+def sdk_page_queries(root):
+    """Time the first page for each large SDK search, including attachment binding."""
+    expected = ('src.zip!/', 'treePath=["')
+    yield dict(symbolFqn="java.util.Optional.orElse", analysisKind="INCOMING_CALLS",
+               depth=1, timeout=60000, maxChildren=500), expected
+    for name, params in sdk_pages.cases(root):
+        if name == "analyze_calls" and params["childOffset"] == 0:
+            yield params, expected
+
+
 def project_queries(corpus):
     def case(symbol, *tokens, incoming=False):
         kind = "INCOMING_CALLS" if incoming else "OUTGOING_CALLS"
@@ -82,6 +92,10 @@ def run(args, tmp):
     if args.corpus:
         root = args.project.resolve(strict=True)
         probes = list(project_queries(args.corpus))
+    elif args.sdk_pages:
+        root = tmp / "fixture"
+        sdk_pages.extend(root)
+        probes = list(sdk_page_queries(root))
     else:
         root = tmp / "fixture"
         sample.create(root)
@@ -103,7 +117,7 @@ def run(args, tmp):
             digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
             if digests.setdefault(index, digest) != digest:
                 raise RuntimeError(f"Hierarchy changed between runs for {params!r}")
-            if index == 0 and not (args.corpus or args.sdk):
+            if index == 0 and not (args.corpus or args.sdk or args.sdk_pages):
                 if args.enhanced:
                     tree = reply.get("structuredContent") or json.loads(text)
                     counts = {node["symbol"]: node["usages"] for node in tree["children"]}
@@ -123,13 +137,16 @@ def run(args, tmp):
                      for i, (params, _) in enumerate(probes)]
         result = dict(tool=name, firstMs=round(first, 3), warmup=estimate(warmup),
                       samples=len(readings), rotating=stats, rss=server.rss(), queries=per_query)
-    if args.sdk:
+    if args.sdk or args.sdk_pages:
         cache = tmp / "cache" / "sdk-calls-v1"
         result["sdkCacheBytes"] = sum(file.stat().st_size for file in cache.iterdir())
+        sources = tmp / "cache" / "sdk-source-calls-v1"
+        result["sdkSourceCacheBytes"] = sum(file.stat().st_size for file in sources.glob("*"))
         with Server(args.bin, root, tmp / "cache", strict=True) as restarted:
-            result["restartMs"] = round(measure(0, restarted), 3)
-            for index in range(1, len(probes)):
-                measure(index, restarted)
+            for index, item in enumerate(per_query):
+                item["firstMs"] = round(first if index == 0 else warmup[index], 3)
+                item["restartMs"] = round(measure(index, restarted), 3)
+            result["restartMs"] = per_query[0]["restartMs"]
             result["restartRss"] = restarted.rss()
     print(json.dumps(result), flush=True)
     if args.max_p95_ms and stats["p95"] > args.max_p95_ms:
@@ -143,13 +160,15 @@ if __name__ == "__main__":
     parser.add_argument("--corpus", choices=["ruoyi", "spring"])
     parser.add_argument("--project", type=Path)
     parser.add_argument("--enhanced", action="store_true")
-    parser.add_argument("--sdk", action="store_true", help="Include SDK internals, then restart against the same cache")
+    sdk = parser.add_mutually_exclusive_group()
+    sdk.add_argument("--sdk", action="store_true", help="Include SDK internals and restart against the same cache")
+    sdk.add_argument("--sdk-pages", action="store_true", help="Compare large SDK searches before and after restart")
     parser.add_argument("--max-p95-ms", type=float)
     options = parser.parse_args()
     if bool(options.corpus) != bool(options.project):
         parser.error("--corpus and --project must be supplied together")
-    if options.sdk and (options.corpus or options.enhanced):
-        parser.error("--sdk uses the strict mode sample only")
+    if (options.sdk or options.sdk_pages) and (options.corpus or options.enhanced):
+        parser.error("--sdk and --sdk-pages require a strict mode sample")
     if options.rounds < 1:
         parser.error("--rounds must be positive")
     with TemporaryDirectory(prefix="rivo-bench-calls-") as base:

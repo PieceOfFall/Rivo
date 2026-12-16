@@ -1,7 +1,7 @@
 """Java call hierarchy project builders and MCP probes."""
 from typing import NamedTuple, Callable
 from . import (acronyms, anonymous, archive_members, candidates, chains, collisions, constructor_members,
-               constructor_origins, constructors, fragments, identity, long_signatures, methods, pairs, qualifiers, reflection,
+               constructor_origins, constructors, fragments, identity, long_signatures, methods, pairs, qualifiers, receivers, reflection,
                reflection_details, resources, sdk_pages, sdk_reflection, sdk_sources, suffix, targets, unnamed, unqualified, window)
 
 
@@ -34,6 +34,7 @@ SUITES = {
                                     'Anonymous method navigation and tree paths'),
     'call-acronyms': Suite(acronyms.extend, acronyms.cases,
                            'Acronym starts and transitions to another word'),
+    'call-receivers': Suite(receivers.extend, receivers.cases, 'Java 8 implicit and explicit receivers'),
     'call-chains': Suite(chains.extend, chains.cases, 'Multilevel Java 8 dispatch'),
     'call-reflection-details': Suite(reflection_details.extend, reflection_details.cases,
                                      'Reflective access, visibility and type erasure'),
