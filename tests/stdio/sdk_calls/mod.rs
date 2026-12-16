@@ -1,5 +1,6 @@
 //! Simulate two SDK revisions with tiny local archives. Exercise persistence
 //! across MCP processes without needing a particular JDK distribution.
+mod fixture;
 use super::Client;
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -25,93 +26,21 @@ fn sdk_graph_is_lazy_and_recovers_across_processes_and_archive_replacement() -> 
     let jdk = Path::new(&home);
     let dir = tempfile::tempdir()?;
     let app = dir.path().join("app");
-    let sdk = dir.path().join("sdk");
+    let sdk = fixture::Sdk::new(jdk, dir.path())?;
     let cache = dir.path().join("cache");
     let graphs = cache.join("sdk-calls-v1");
     fs::create_dir(&app)?;
-    fs::create_dir_all(sdk.join("bin"))?;
-    fs::create_dir_all(sdk.join("jre/lib"))?;
-    for tool in ["javac", "java"] {
-        fs::write(
-            sdk.join(format!("bin/{tool}{}", std::env::consts::EXE_SUFFIX)),
-            "",
-        )?;
-    }
     fs::write(
         app.join("Main.java"),
         "class Main { int local() { return 1; } }",
     )?;
-    let install = |name: &str| -> Result<()> {
-        let out = dir.path().join(name);
-        fs::create_dir(&out)?;
-        let text = format!(
-            "package sample; public interface Api<T> {{ T run(T x); }}
-final class {name} implements Api<String> {{ public String run(String x) {{ return x; }} }}
-interface Other {{ int count(); }}
-class Parent {{ public int count() {{ return 0; }} }}
-class Child extends Parent implements Other {{}}"
-        );
-        fs::write(out.join("Api.java"), text)?;
-        fs::create_dir_all(out.join("source/sample"))?;
-        fs::write(out.join("source/sample/Examples.java"),format!("package sample; class Calls {{
-           String viaInterface(Api<String> api) {{ return api.run(null); }}
-           class Inner {{
-              Inner(Api<String> api) {{ api.run(null); }}
-              Inner(String s, Api raw) {{ raw.run(s); }}
-           }}
-           void nested(Api<String> api) {{
-              try {{
-                 try {{ System.gc(); }} finally {{ System.gc(); }}
-              }} finally {{
-                 api.run(null);
-              }}
-           }}
-           void repeated(Api<String> api) {{
-              try {{
-                 System.gc();
-              }} finally {{
-                 api.run(null); api.run(null);
-              }}
-           }}
-           String viaClass({name} impl) {{ return impl.run(null); }}
-           int longList(int a,int b,int c,int d,int e,int f,int g,int h,{name} impl) {{ impl.run(null); return 0; }}
-        }}"))?;
-        assert!(
-            Command::new(jdk.join("bin/javac"))
-                .current_dir(&out)
-                .args(["-d", ".", "Api.java", "source/sample/Examples.java"])
-                .status()?
-                .success()
-        );
-        assert!(
-            Command::new(jdk.join("bin/jar"))
-                .current_dir(&out)
-                .arg("cf")
-                .arg(out.join("rt.jar"))
-                .arg("sample")
-                .status()?
-                .success()
-        );
-        assert!(
-            Command::new(jdk.join("bin/jar"))
-                .current_dir(out.join("source"))
-                .arg("cf")
-                .arg(out.join("src.zip"))
-                .arg("sample")
-                .status()?
-                .success()
-        );
-        fs::rename(out.join("src.zip"), sdk.join("src.zip"))?;
-        fs::rename(out.join("rt.jar"), sdk.join("jre/lib/rt.jar"))?;
-        Ok(())
-    };
     let start = || -> Result<Client> {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_rivo"));
-        cmd.env("RIVO_JAVA_HOME", &sdk)
+        cmd.env("RIVO_JAVA_HOME", &sdk.home)
             .env("RIVO_CACHE_DIR", &cache);
         Client::start(&app, &[], cmd)
     };
-    install("First")?;
+    sdk.install("First")?;
     let mut client = start()?;
     query(&mut client, 2, "Main.local")?;
     assert!(!graphs.exists());
@@ -127,6 +56,9 @@ class Child extends Parent implements Other {{}}"
     assert!(
         inherited.contains("sample.Parent.count()")
             && incoming.contains("sample.Calls.viaInterface(Api<String>)")
+            && incoming.contains("sourceOnly(Api<String>) [2 usages")
+            && incoming.contains("src.zip!/sample/Detached.java")
+            && !incoming.contains("unrelated(")
             && incoming.contains("viaClass(First) [2 usages")
             && incoming.contains("sample.Calls.Inner(Api<String>)")
             && incoming.contains("sample.Calls.Inner(String, Api)")
@@ -136,19 +68,68 @@ class Child extends Parent implements Other {{}}"
             && incoming.contains("longList(int, int, int, int, int, int, int, ...)"),
         "{inherited}\n{incoming}"
     );
-    drop(client);
+    let nested = client.call(
+        6,
+        "analyze_calls",
+        json!({"symbolFqn":"sample.Api.run","analysisKind":"INCOMING_CALLS","depth":1,
+            "treePath":["sample.Detached.sourceOnly(Api<String>)"]}),
+    )?;
+    assert!(
+        nested["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("sample.Detached.branch(Api<String>)"),
+        "{nested}"
+    );
+    assert!(
+        !nested["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("cross("),
+        "{nested}"
+    );
+    let standalone = client.call(
+        7,
+        "analyze_calls",
+        json!({"symbolFqn":"sample.Detached.sourceOnly","analysisKind":"INCOMING_CALLS","depth":0}),
+    )?;
+    assert!(
+        standalone["isError"] == true
+            && standalone["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("No callable symbol"),
+        "{standalone}"
+    );
     let graph = fs::read_dir(&graphs)?
         .next()
         .context("no persisted SDK graph")??
         .path();
     let original = fs::metadata(&graph)?.modified()?;
     assert_eq!(query(&mut start()?, 2, "sample.Api.run")?, expected);
+    sdk.attach("First", "updatedTool")?;
+    let changed = client.call(
+        8,
+        "analyze_calls",
+        json!({"symbolFqn":"sample.Api.run","analysisKind":"INCOMING_CALLS","depth":1}),
+    )?;
+    let text = changed["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("updatedTool(Api<String>) [2 usages")
+            && text.contains("sample.Detached.throughField()")
+            && !text.contains("toolsChain(")
+            && text.contains("sample.Detached.throughSubtype(First)")
+            && !text.contains("sourceOnly(")
+            && !text.contains("unrelated("),
+        "{text}"
+    );
     assert_eq!(fs::metadata(&graph)?.modified()?, original);
+    drop(client);
     fs::write(&graph, b"damaged")?;
     let mut client = start()?;
     assert_eq!(query(&mut client, 2, "sample.Api.run")?, expected);
     assert!(fs::metadata(&graph)?.len() > 7);
-    install("Replacement")?;
+    sdk.install("Replacement")?;
     let current = query(&mut client, 3, "sample.Api.run")?;
     assert!(
         current.contains("sample.Replacement.run(String)") && !current.contains("First"),

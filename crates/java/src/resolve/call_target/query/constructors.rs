@@ -37,6 +37,11 @@ impl CallQuery<'_> {
         if unit.lang != Lang::Java {
             return Ok(Exact(db.exact_targets(&self.raw.replace('#', "."), true)?));
         }
+        // A bare, unnamed-package class name goes through ordinary
+        // member search. Its constructor uses the repeated class name.
+        if repeated_owner.is_none() && !implicit && !name.contains('.') {
+            return Ok(Ordinary);
+        }
         let resolver = Resolver::new(db);
         let mut methods = Vec::new();
         for (n, &id) in db.named(self.member()).iter().enumerate() {
@@ -59,7 +64,7 @@ impl CallQuery<'_> {
             // short signature is displayed under the class itself.
             if let Some(params) = self.parameters {
                 methods.retain(|id| {
-                    db.short_signature(*id).strip_prefix(self.member()) == Some(params)
+                    db.display_signature(*id, true).strip_prefix(self.member()) == Some(params)
                 });
             }
             if !methods.is_empty() {

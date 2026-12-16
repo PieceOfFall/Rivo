@@ -15,7 +15,7 @@ fn erased(descriptor: &str) -> Option<Vec<String>> {
 }
 
 impl Graph {
-    fn owner_id(&self, mut name: String) -> Option<u32> {
+    pub(super) fn owner_id(&self, mut name: String) -> Option<u32> {
         name = name.replace('.', "/");
         loop {
             if let Some(id) = self.id(&name)
@@ -168,10 +168,7 @@ impl Graph {
         {
             *last = format!("{base}...");
         }
-        if params.len() > 7 {
-            params.truncate(7);
-            params.push("...".into());
-        }
-        Some(format!("{head}({})", params.join(", ")))
+        let display = rivo_java::display_call_parameters(params.into_iter(), true);
+        Some(format!("{head}({display})"))
     }
 }

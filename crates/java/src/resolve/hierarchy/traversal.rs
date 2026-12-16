@@ -63,7 +63,58 @@ impl Step {
     }
 }
 
+impl Snapshot {
+    fn incoming_signature(&self, caller: SymbolId, target: SymbolId) -> String {
+        // A call in a class initializer has no enclosing constructor.
+        if self.symbol(caller).kind.is_type()
+            && self.symbol(target).kind == rivo_syntax::Kind::Method
+        {
+            self.fqn(caller)
+        } else {
+            self.tree_signature(caller, true)
+        }
+    }
+}
+
 impl Resolver<'_> {
+    /// Incoming edges in an isolated, read-only source attachment. A
+    /// contract search excludes calls through sibling implementations.
+    pub fn library_callers(
+        &mut self,
+        target: SymbolId,
+        contract: bool,
+        budget: &Budget,
+    ) -> Result<Vec<(SymbolId, String, usize)>> {
+        let edges = if contract {
+            let owner = self.db.owner_type(target);
+            self.call_sites(target, Direction::Incoming, true, budget)?
+                .into_iter()
+                .filter_map(|(id, sites)| {
+                    let count = sites
+                        .into_iter()
+                        .filter(|&at| {
+                            let reference = self.db.reference(at);
+                            if reference.kind == rivo_syntax::UseKind::MethodLookup {
+                                return true;
+                            }
+                            let receiver = self.receiver(at.file, reference);
+                            reference.receiver != rivo_syntax::Expr::Super
+                                && owner.is_some()
+                                && self.class(&receiver) == owner
+                        })
+                        .count();
+                    (count > 0).then_some((id, count))
+                })
+                .collect()
+        } else {
+            self.edges(target, Direction::Incoming, true, budget)?
+        };
+        Ok(edges
+            .into_iter()
+            .map(|(id, count)| (id, self.db.incoming_signature(id, target), count))
+            .collect())
+    }
+
     pub fn hierarchy(
         &mut self,
         root: SymbolId,
@@ -146,17 +197,16 @@ impl Builder<'_, '_> {
                 .edges(id, self.direction, strict, self.budget)?
             {
                 if self.provider.visible(db, id, child)? {
-                    let mut step = Step::symbol(db, child, sites, strict);
-                    // A call made directly in a class initializer has
-                    // no enclosing constructor declaration.
-                    if strict
-                        && self.direction == Direction::Incoming
-                        && db.symbol(child).kind.is_type()
-                        && db.symbol(id).kind == rivo_syntax::Kind::Method
-                    {
-                        step.signature = db.fqn(child);
-                    }
-                    steps.push(step);
+                    steps.push(if strict && self.direction == Direction::Incoming {
+                        Step {
+                            key: CallKey::Symbol(child),
+                            signature: db.incoming_signature(child, id),
+                            usages: sites,
+                            external_path: None,
+                        }
+                    } else {
+                        Step::symbol(db, child, sites, strict)
+                    });
                 }
             }
         }
@@ -181,11 +231,13 @@ impl Builder<'_, '_> {
         }
         steps.sort_by(|a, b| a.order().cmp(&b.order()));
         if strict {
-            // The tree provider combines anonymous implementations of
-            // the same method before paging or following a path. Keep
-            // their actual identities distinct everywhere else.
+            // Anonymous implementations and long overloads can share a
+            // displayed path. Combine only for strict trees, after binding.
             steps.dedup_by(|next, first| {
-                if next.signature == first.signature && next.signature.starts_with("anonymous ") {
+                if next.signature == first.signature
+                    && (next.signature.starts_with("anonymous ")
+                        || next.signature.ends_with(", ...)"))
+                {
                     first.usages += next.usages;
                     true
                 } else {

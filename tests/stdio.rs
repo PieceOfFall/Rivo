@@ -13,7 +13,7 @@ mod maven_build;
 mod maven_cache;
 #[path = "stdio/output.rs"]
 mod output;
-#[path = "stdio/sdk_calls.rs"]
+#[path = "stdio/sdk_calls/mod.rs"]
 mod sdk_calls;
 struct Client {
     child: Child,

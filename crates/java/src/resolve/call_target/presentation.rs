@@ -30,7 +30,7 @@ impl Snapshot {
         if symbol.kind == Kind::Field {
             return self.fqn(id);
         }
-        let short = self.short_signature(id);
+        let short = self.display_signature(id, strict);
         if strict && let Some(owner) = self.owner_type(id) {
             let class = self.symbol(owner);
             if class.is_anonymous()
@@ -40,7 +40,17 @@ impl Snapshot {
                 return format!("anonymous {}.{short}", super::display_type(base));
             }
         }
-        self.fqn(self.call_identity(id, strict)) + &short[symbol.name.len()..]
+        let owner = self.fqn(self.call_identity(id, strict));
+        // The qualified name of a top-level constructor in the unnamed
+        // package has no package prefix. IDEA retains the repeated name.
+        if strict
+            && symbol.kind == Kind::Constructor
+            && self.unit(id.file).lang == Lang::Java
+            && !owner.contains('.')
+        {
+            return format!("{owner}.{short}");
+        }
+        owner + &short[symbol.name.len()..]
     }
 }
 

@@ -34,6 +34,16 @@ impl Candidates {
         let Some(loc) = catalog.location(name) else {
             return Ok(());
         };
+        // Legacy SDK attachments without a runtime class contribute
+        // references but cannot be selected as roots. Excluding one is
+        // a complete lookup and consumes no declaration budget.
+        if query.is_some()
+            && catalog.archives.roots[loc.root].kind == crate::roots::Kind::SdkSources
+            && let Some(stem) = loc.entry.strip_suffix(".java")
+            && catalog.sdk_unpaired.contains(&stem.replace('/', "."))
+        {
+            return Ok(());
+        }
         if self.seen.len() >= MAX_CANDIDATE_FILES
             || self.symbols >= MAX_SYMBOLS
             || self.bytes >= MAX_BYTES
@@ -103,11 +113,11 @@ impl Libraries {
     ) -> Result<(Arc<Snapshot>, SymbolId)> {
         let query = CallQuery::new(raw)?;
         let short_window = Cell::new(None);
-        let short_search = || -> Result<bool> {
+        let remaining = || -> Result<usize> {
             if let Some(value) = short_window.get() {
                 return Ok(value);
             }
-            let result = self.index(p, budget)?.short_search(
+            let result = self.index(p, budget)?.member_slots(
                 &project,
                 query.member(),
                 query.owner().is_some(),
@@ -116,6 +126,7 @@ impl Libraries {
             short_window.set(Some(result));
             Ok(result)
         };
+        let short_search = || Ok(remaining()? > 0);
         if !strict {
             if let Ok(root) = project.call_target(raw, false) {
                 return Ok((project, root));
@@ -181,10 +192,17 @@ impl Libraries {
         let pattern_text = query.name().replace('$', ".");
         let pattern = CallPattern::new(&pattern_text)?;
         let needle = pattern.member().trim_matches('*');
+        let member_slots = if short.is_none() && !needle.is_empty() {
+            remaining()?
+        } else {
+            CallPattern::LIMIT
+        };
+        if member_slots == 0 {
+            return query
+                .fallback_with_limit(&rivo_java::Resolver::new(&project), budget, 0)
+                .map(|id| (project, id));
+        }
         if !needle.is_empty() {
-            if short.is_none() && !short_search()? {
-                return query.no_match();
-            }
             let matches = catalog.call_members(&pattern, short.filter(|_| wide), budget)?;
             names.limited |= matches.incomplete;
             for name in &matches.names {
@@ -202,7 +220,7 @@ impl Libraries {
         let id = if let Some(id) = query.direct_in(&resolver, budget, short_search)? {
             id
         } else {
-            query.fallback_in(&resolver, budget)?
+            query.fallback_with_limit(&resolver, budget, member_slots)?
         };
         ensure!(
             !names.limited,

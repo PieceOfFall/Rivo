@@ -87,6 +87,10 @@ async fn sdk_class_literal_references_reach_only_the_overridden_contract() -> Re
                 "{tree}"
             );
             assert!(!tree.contains("lambda$asUncheckedRunnable"), "{tree}");
+            assert!(
+                !tree.contains("PollingWatchService.PollingWatchKey.poll()"),
+                "{tree}"
+            );
         }
         if name.starts_with("javax.management.remote.") {
             let home = rivo_toolchain::jdk::java_home().unwrap();

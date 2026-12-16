@@ -43,5 +43,7 @@ rivo --enhanced --root "$PROJECT" call analyze_calls '{"symbolFqn":"demo.Order(S
 * Java 允许无返回值的普通方法与类同名，如 `void Order() {}`。严格模式可能把它与构造器显示在同一条调用路径，合并次数后按第一处调用展开。增强模式保留 `demo.Order()` 和 `demo.Order.Order()` 两个路径。写操作始终独立核对声明和引用。
 * 继续展开时，复制上一次结果中的完整 `treePath` 数组，保留原来的 `symbolFqn` 和方向。路径中的参数按显示格式书写，构造器在路径里只显示一次类名。不要把路径手工改成入口的限定名格式。
 * 匿名类可能有相同的可见方法签名。严格模式按 IDEA 展示的路径合并这些节点，累计次数。继续展开时只选其中一个实现。增强模式用不同的源码身份区分它们。涉及多处修改时，先核对每个声明的文件和行号。
-* 短名称搜索也会匹配 SDK 和依赖里的符号。缩写、大小写和数字边界都会影响候选。多个候选的先后顺序可能与 IDEA 不同，建议按完整签名选择。
+* 短名称搜索也会匹配 SDK 和依赖里的符号。严格模式的候选上限是 500。类型会占用名额，字段也会参与排序，最后只显示可调用项。只看到几个方法时，仍可能有其他方法排在上限以外。可用包名、类名和完整签名缩小范围。
+* 在[缩写样例](../../tools/compat/calls/unqualified.py)中，裸名称 `planqe` 可以找到 `planQueryEngine` 和 `planQuickEntry`。限定类名后使用 `words.Dispatch.planQE` 指明单词首字母。要选择其中一个方法，传入 `words.Dispatch.planQueryEngine()`。候选次序可能与 IDEA 有差异。
+* 严格模式下，超过七个参数的调用节点会省略后面的类型。复制 `treePath` 时保留省略号。直接查找重载时，使用完整的声明签名。沿着 JDK 8 的入向调用树，可能遇到只存在于 `src.zip` 的工具或其他平台源码。这类文件可以用于导航，工程编译时仍需要实际依赖。
 * Java 8 的方法引用还包括可以绑定的 `getMethod` 与 `getDeclaredMethod` 字面量。严格模式的调用树允许按唯一可见名称查找。增强模式的查找与改名还会核实擦除后的参数类型。Spring 测试的 `invokeGetterMethod` 和 `invokeSetterMethod` 可依据目标类型和属性名参与未使用检查。

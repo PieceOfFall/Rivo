@@ -1,8 +1,8 @@
 """Java call hierarchy project builders and MCP probes."""
 from typing import NamedTuple, Callable
 from . import (acronyms, anonymous, archive_members, candidates, chains, collisions, constructor_members,
-               constructor_origins, constructors, fragments, identity, methods, qualifiers, reflection,
-               reflection_details, resources, sdk_pages, sdk_reflection, suffix, targets)
+               constructor_origins, constructors, fragments, identity, long_signatures, methods, pairs, qualifiers, reflection,
+               reflection_details, resources, sdk_pages, sdk_reflection, sdk_sources, suffix, targets, unnamed, unqualified, window)
 
 
 class Suite(NamedTuple):
@@ -37,6 +37,16 @@ SUITES = {
     'call-chains': Suite(chains.extend, chains.cases, 'Multilevel Java 8 dispatch'),
     'call-reflection-details': Suite(reflection_details.extend, reflection_details.cases,
                                      'Reflective access, visibility and type erasure'),
+    'call-unqualified': Suite(unqualified.extend, unqualified.cases,
+                               'Unqualified method abbreviations and word boundaries'),
+    'call-pairs': Suite(pairs.extend, pairs.cases, 'Two-letter fragments and initials'),
+    'call-fields': Suite(window.extend_fields, window.fields, 'Non-callable members in short search'),
+    'call-window': Suite(window.extend, window.cases, 'Short-name candidate limits'),
+    'call-unnamed': Suite(unnamed.extend, unnamed.cases, 'Unnamed package constructors and paths'),
+    'call-long-signatures': Suite(long_signatures.extend, long_signatures.cases,
+                                  'Signatures and paths with eight or more parameters'),
+    'call-sdk-sources': Suite(sdk_sources.extend, sdk_sources.cases,
+                              'Incoming paths in SDK source-only attachments'),
     'call-sdk-pages': Suite(sdk_pages.extend, sdk_pages.cases,
                             'Paged Java 8 SDK incoming hierarchies'),
     'call-sdk-reflection': Suite(sdk_reflection.extend, sdk_reflection.cases,

@@ -337,7 +337,7 @@ cargo test --locked -p rivo-classpath --lib -- calls::platform::
 python3 benchmarks/call_hierarchy.py --sdk --rounds 20
 ```
 
-[接口测试](../crates/engine/tests/analysis/calls/sdk.rs)检查工程调用方、SDK 内部调用方、增强模式隔离、泛型实现、treePath 和两页结果。[独立服务测试](../tests/stdio/sdk_calls.rs)通过真实 javac 和 jar 构建两版最小 SDK。检查桥接分派、父类提供实现、同文件非同名类、构造器的合成参数、finally 复制、普通查询延迟建表、重启复用、损坏恢复和同路径替换。测试归档不运行项目代码。归档读取测试还覆盖接收端取消、无数据时的读错误和解析异常后的重试。名称表和调用记录测试检查 UTF-8 边界、缓存往返和每条记录的内存上限。
+[接口测试](../crates/engine/tests/analysis/calls/sdk.rs)检查工程调用方、SDK 内部调用方、增强模式隔离、泛型实现、treePath 和两页结果。[独立服务测试](../tests/stdio/sdk_calls/mod.rs)用[独立的构建代码](../tests/stdio/sdk_calls/fixture.rs)调用 javac 和 jar 生成两版最小 SDK。替换 src.zip 时保持运行时归档不变，验证读取新增调用方、旧缓存失效及缺少工具类时的可见性。检查桥接分派、父类提供实现、同文件非同名类、构造器的合成参数、finally 复制、普通查询延迟建表、重启复用、损坏恢复和同路径替换。测试归档不运行项目代码。归档读取测试还覆盖接收端取消、无数据时的读错误和解析异常后的重试。名称表和调用记录测试检查 UTF-8 边界、缓存往返和每条记录的内存上限。
 
 还可在 JDK 21 上用 jlink 生成不带源码或模块归档的压缩镜像。在新临时目录中执行，输出目录应尚不存在。
 
@@ -517,5 +517,7 @@ cargo test --locked --workspace --test analysis -- calls:: rename::anonymous:: r
 * [归档候选](../crates/engine/tests/analysis/calls/candidates)使用编译后的库和 JDK 8 源码附件核对嵌套类型、覆写链和缩写筛选。回放选项为 `--call-archive-members`、`--call-suffix`、`--call-fragments`、`--call-acronyms`。每个选项用独立的工程和结果目录，命令同构造器部分。
 * [资源管理](../tools/compat/calls/resources.py)、[多层覆写](../tools/compat/calls/chains.py)和[反射查找](../tools/compat/calls/reflection.py)使用 `--call-resources`、`--call-chains`、`--call-reflection`。同时比对调用方向、调用次数、限定的接收者、仅有方法引用时的路径、`getMethod` 和 `getDeclaredMethod` 的差异。
 * [SDK 反射](../tools/compat/calls/sdk_reflection.py)使用 `--call-sdk-reflection` 检查同名接口、RMI 存根、数组、基本类型和资源释放。[接口测试](../crates/engine/tests/analysis/calls/sdk/reflection.rs)覆盖 JDK 8 的 rt.jar、现代 jmods 和只有 lib/modules 的模块镜像。[字节码测试](../crates/classpath/src/classfile/reflection/tests.rs)检查截断、错误常量和来自另一分支的类值。
+* [纯源码调用方](../tools/compat/calls/sdk_sources.py)使用 `--call-sdk-sources`，验证 JDK 8 的源码入口、实际运行时类型和逐层展开。[长签名](../tools/compat/calls/long_signatures.py)与[默认包](../tools/compat/calls/unnamed.py)分别用 `--call-long-signatures` 和 `--call-unnamed` 验证参数省略、重载、嵌套构造器及路径。
+* [裸名称](../tools/compat/calls/unqualified.py)、[字母对](../tools/compat/calls/pairs.py)和[候选数量](../tools/compat/calls/window.py)分别用 `--call-unqualified`、`--call-pairs` 和 `--call-window`。用 `--call-fields` 改变字段在候选中的位置，检查筛选方法前的名额分配。按序比较候选，并另外按集合核对漏项和重复项。带限定名的查询验证范围隔离。
 * [SDK 分页](../tools/compat/calls/sdk_pages.py)使用 `--call-sdk-pages` 在独立工程里查询七个方法，每页最多 500 个调用方。先运行 `python3 tools/compat/check_calls.py <结果目录>` 核对原始响应，再用 `python3 tools/compat/check_call_pages.py <结果目录>` 检查重复、偏移和总数，分别报告遗漏、多余、位置与次数差异。
 * [更新归档](../crates/engine/tests/analysis/calls/candidates/archives.rs)在同一进程里新增源码并更换 JAR，逐次核对候选名称、个数和最终声明路径。另用 `python3 benchmarks/call_hierarchy.py --bin target/release/rivo --rounds 20 --max-p95-ms 5` 检查小工程预热后的响应时间。

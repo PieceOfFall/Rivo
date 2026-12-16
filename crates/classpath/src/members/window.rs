@@ -1,6 +1,6 @@
 //! The class and symbol providers share a bounded result window. When it
-//! fills with library declarations the short fallback cannot introduce
-//! more project matches. Qualified lookups have an independent window.
+//! fills, matching project constructors can remain visible even if no
+//! method fits. Qualified lookups have an independent window.
 use super::{Budget, Catalog, Location, Result, disk};
 use crate::classfile;
 use anyhow::ensure;
@@ -43,20 +43,20 @@ impl Shape {
 }
 
 impl Catalog {
-    pub(crate) fn short_search(
+    pub(crate) fn member_slots(
         &self,
         project: &Snapshot,
         member: &str,
         qualified: bool,
         budget: &Budget,
-    ) -> Result<bool> {
+    ) -> Result<usize> {
         if member.is_empty() {
-            return Ok(false);
+            return Ok(0);
         }
         let pattern = CallPattern::new(member)?;
         let local = pattern.project_type_count(project, budget)?;
         if local >= CallPattern::LIMIT {
-            return Ok(false);
+            return Ok(0);
         }
         let cached = self.windows.lock().get(member).copied();
         let (types, roots) = if let Some(counts) = cached {
@@ -73,7 +73,7 @@ impl Catalog {
             counts
         };
         // For unqualified input the library methods are also candidates.
-        Ok(local + types + if qualified { roots } else { 0 } < CallPattern::LIMIT)
+        Ok(CallPattern::LIMIT.saturating_sub(local + types + if qualified { roots } else { 0 }))
     }
 
     fn window_counts(&self, pattern: &CallPattern<'_>, budget: &Budget) -> Result<(usize, usize)> {

@@ -1,5 +1,5 @@
 //! Qualified hierarchy search treats lowercase runs as literal fragments.
-use super::{Arc, Config, Engine, OUT, Result, alternatives, calls, fs, json};
+use super::{Arc, Config, Engine, OUT, Result, alternatives, calls, fs, json, members};
 
 fn fixture() -> Result<(tempfile::TempDir, Arc<Engine>)> {
     let dir = tempfile::tempdir()?;
@@ -35,22 +35,6 @@ class Label {
     )?;
     let e = Engine::new(&[dir.path().into()], Config::default())?;
     Ok((dir, e))
-}
-
-async fn members(e: &Arc<Engine>, query: &str) -> Result<Vec<String>> {
-    let mut names = alternatives(e, query)
-        .await?
-        .into_iter()
-        .map(|s| {
-            s.rsplit('.')
-                .next()
-                .unwrap()
-                .trim_end_matches("()")
-                .to_owned()
-        })
-        .collect::<Vec<_>>();
-    names.sort();
-    Ok(names)
 }
 
 #[tokio::test]

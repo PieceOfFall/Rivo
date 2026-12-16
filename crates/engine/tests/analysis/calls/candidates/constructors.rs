@@ -344,3 +344,18 @@ async fn implicit_binary_constructor_candidates_keep_parameter_names_from_attach
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn source_only_sdk_candidates_do_not_exhaust_the_project_search() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("Holder.java"),
+        "package ct; class Root { Root() { log(); } void log() {} }",
+    )?;
+    let engine = Engine::new(&[dir.path().into()], Config::default())?;
+    for (input, name) in [("ct.Root.Root()", "Root()"), ("ct.Root.lo", "log()")] {
+        let text = calls(&engine, input, OUT, json!({"depth":0})).await?;
+        assert!(text.contains(name), "{text}");
+    }
+    Ok(())
+}

@@ -63,10 +63,10 @@ impl<'a> CallQuery<'a> {
             return true;
         };
         let db = resolver.db;
-        if db.short_signature(id).strip_prefix(self.member()) == Some(params) {
+        if db.display_signature(id, true).strip_prefix(self.member()) == Some(params) {
             return true;
         }
-        if self.owner().is_none() || !params.contains('.') {
+        if self.owner().is_none() || (!params.contains('.') && db.symbol(id).params.len() <= 7) {
             return false;
         }
         Self::canonical_parameters(resolver, id, params)
@@ -203,9 +203,20 @@ impl<'a> CallQuery<'a> {
     }
 
     pub fn fallback_in(&self, resolver: &Resolver<'_>, budget: &Budget) -> Result<SymbolId> {
+        self.fallback_with_limit(resolver, budget, MAX_HITS)
+    }
+
+    /// Unqualified type hits share the chooser with member matches.
+    /// Keep the type hits even when they leave no room for methods.
+    pub fn fallback_with_limit(
+        &self,
+        resolver: &Resolver<'_>,
+        budget: &Budget,
+        member_slots: usize,
+    ) -> Result<SymbolId> {
         let db = resolver.db;
         let name = self.path.replace('$', ".");
-        let mut matches = CallPattern::new(&name)?.find(resolver, budget)?;
+        let mut matches = CallPattern::new(&name)?.find(resolver, budget, member_slots)?;
         // Class hits in the project precede fuzzy member hits for a type
         // query. Other name searches keep the normal method ranking.
         if db
@@ -241,6 +252,6 @@ impl<'a> CallQuery<'a> {
             })
             .take(MAX_HITS)
             .collect::<Vec<_>>();
-        db.select_call_target(self.raw, &ids)
+        db.select_call_target(self.raw, &ids, true)
     }
 }

@@ -7,7 +7,12 @@ use rivo_java::{RefId, Resolver, Snapshot, SymbolId};
 use rivo_syntax::{Expr, UseKind};
 use std::collections::{BTreeSet, VecDeque};
 
-fn inputs(db: &Snapshot, at: RefId, refs: &mut BTreeSet<RefId>, budget: &Budget) -> Result<()> {
+pub(super) fn inputs(
+    db: &Snapshot,
+    at: RefId,
+    refs: &mut BTreeSet<RefId>,
+    budget: &Budget,
+) -> Result<()> {
     if !refs.insert(at) {
         return Ok(());
     }

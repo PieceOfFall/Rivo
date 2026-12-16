@@ -1,6 +1,7 @@
 //! Strict hierarchy navigation. These abbreviations are never used for
 //! binding source invocations, resolving usages or authorizing an edit.
-use super::{Name, Query, Ranking, pattern::word_start};
+mod words;
+use super::{Name, Pattern, Query, Ranking, pattern::word_start};
 use crate::{Resolver, Snapshot, SymbolId};
 use anyhow::Result;
 use rivo_core::Budget;
@@ -8,8 +9,8 @@ use rivo_syntax::Kind;
 
 pub(crate) const MAX_HITS: usize = 500;
 
-// A lowercase pair is a fragment. An initialism needs a word boundary
-// marked by a capital, e.g. "lC" can select loadCart but "lc" cannot.
+// A qualified lowercase pair is a literal fragment. In an unqualified
+// lookup both "lc" and "lC" can stand for the initials of loadCart.
 fn lowercase_pair(term: &str) -> bool {
     term.len() == 2 && term.bytes().all(|c| c.is_ascii_lowercase())
 }
@@ -24,6 +25,7 @@ pub struct CallPattern<'a> {
     spelling: &'a str,
     query: Query<'a>,
     ranking: Ranking<'a>,
+    word_search: bool,
 }
 
 impl<'a> CallPattern<'a> {
@@ -32,7 +34,17 @@ impl<'a> CallPattern<'a> {
     pub fn new(name: &'a str) -> Result<Self> {
         let query = Query::parse(name, true)?;
         let ranking = Ranking::new(query.tail.raw, !query.head.is_empty());
+        // The bare name chooser accepts initials in any case for pairs.
+        // Longer mixed-case names use their internal capitals as boundaries.
+        let member = query.tail.raw;
+        let word_search = query.head.is_empty()
+            && member.chars().nth(1).is_some()
+            && member.chars().all(char::is_alphabetic)
+            && (member.chars().nth(2).is_none()
+                || !member.chars().skip(1).any(char::is_uppercase)
+                || member.chars().all(char::is_uppercase));
         Ok(Self {
+            word_search,
             spelling: name,
             query,
             ranking,
@@ -69,6 +81,12 @@ impl<'a> CallPattern<'a> {
     /// from that type, even when the spelling is lowercase in a method.
     pub fn type_fragment(&self) -> bool {
         !self.query.head.is_empty() && self.member().starts_with(char::is_uppercase)
+    }
+
+    /// A word search can jump from any letter to the next initial.
+    /// Longer literal prefixes are not safe archive filters.
+    pub fn may_skip_letters(&self) -> bool {
+        self.word_search || self.type_fragment()
     }
 
     fn relaxed_rank(&self, name: &str) -> Option<(u8, u8)> {
@@ -124,13 +142,27 @@ impl<'a> CallPattern<'a> {
         if method.is_ascii() && super::prefilter::mask(method) & q.required != q.required {
             return None;
         }
-        if lowercase_pair(self.member()) && !contains_pair(method, self.member()) {
+        if !self.word_search
+            && lowercase_pair(self.member())
+            && !contains_pair(method, self.member())
+        {
             return None;
         }
         let text = self.member().trim_matches('*');
-        let score = q.tail.rank_call(method, !q.head.is_empty())?;
-        if score == 6 && text.starts_with(char::is_uppercase) && !method.contains(text) {
+        let score = q
+            .tail
+            .rank_call(method, !q.head.is_empty(), self.word_search)?;
+        if score == 6
+            && !self.word_search
+            && text.starts_with(char::is_uppercase)
+            && !method.contains(text)
+        {
             return None;
+        }
+        if self.word_search
+            && let Some(rank) = words::quality(&q.tail, method, score)
+        {
+            return Some(rank);
         }
         let (grade, gap) = self.ranking.quality(method, score);
         let at_end = method
@@ -151,7 +183,13 @@ impl<'a> CallPattern<'a> {
         ))
     }
 
-    pub(crate) fn find(&self, resolver: &Resolver<'_>, budget: &Budget) -> Result<Vec<SymbolId>> {
+    pub(crate) fn find(
+        &self,
+        resolver: &Resolver<'_>,
+        budget: &Budget,
+        member_slots: usize,
+    ) -> Result<Vec<SymbolId>> {
+        let types_first = self.query.head.is_empty();
         let mut hits = Vec::new();
         let mut examined = 0usize;
         let db = resolver.db;
@@ -172,7 +210,16 @@ impl<'a> CallPattern<'a> {
                     budget.check()?;
                 }
                 let kind = db.symbol(id).kind;
-                if !matches!(kind, Kind::Method | Kind::Class | Kind::Record | Kind::Enum)
+                if (member_slots == 0 && !kind.is_type())
+                    || !matches!(
+                        kind,
+                        Kind::Method
+                            | Kind::Field
+                            | Kind::Constant
+                            | Kind::Class
+                            | Kind::Record
+                            | Kind::Enum
+                    )
                     || (!db.has_callable_name(id)
                         && (!self.query.head.is_empty() || db.anonymous_method(id).is_none()))
                     || (self.query.head.is_empty()
@@ -190,7 +237,7 @@ impl<'a> CallPattern<'a> {
                     continue;
                 }
                 hits.push((
-                    kind.is_type(),
+                    kind.is_type() != types_first,
                     score,
                     Name(name),
                     self.owner_distance(owner),
@@ -204,8 +251,18 @@ impl<'a> CallPattern<'a> {
             }
         }
         hits.sort_unstable();
+        if types_first && member_slots < MAX_HITS {
+            let constructors = hits.partition_point(|row| !row.0);
+            hits.truncate(constructors + member_slots);
+        }
         hits.truncate(MAX_HITS);
-        Ok(hits.into_iter().map(|(_, _, _, _, _, id)| id).collect())
+        // The symbol chooser spends slots on fields as well as methods.
+        // Keep them in ranking, but never select them as callable roots.
+        Ok(hits
+            .into_iter()
+            .map(|(_, _, _, _, _, id)| id)
+            .filter(|&id| !matches!(db.symbol(id).kind, Kind::Field | Kind::Constant))
+            .collect())
     }
 }
 

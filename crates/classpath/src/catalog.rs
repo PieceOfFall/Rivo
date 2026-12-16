@@ -21,12 +21,16 @@ pub(super) struct Catalog {
     pub call_names: crate::members::CallNames,
     pub windows: Mutex<std::collections::HashMap<String, (usize, usize)>>,
     pub standalone: BTreeSet<String>,
+    /// Java 8 src.zip also includes tools for other runtime images.
+    pub sdk_unpaired: BTreeSet<String>,
 }
 
 impl Catalog {
     fn build(roots: Vec<Root>, budget: &Budget) -> Result<Self> {
         let mut classes: BTreeMap<String, Location> = BTreeMap::new();
         let mut standalone = BTreeSet::new();
+        let mut sdk_unpaired = BTreeSet::new();
+        let legacy = roots.iter().any(|root| root.kind == Kind::SdkJar);
         let mut resources = crate::resources::Resources::default();
         let mut skipped = 0;
         let mut names = 0usize;
@@ -88,6 +92,9 @@ impl Catalog {
                 let name = stem.replace(['/', '$'], ".");
                 let is_binary = entry.ends_with(".class");
                 if is_binary {
+                    if root.kind == Kind::SdkJar {
+                        sdk_unpaired.remove(&name);
+                    }
                     if !standalone.is_empty() {
                         standalone.remove(&name);
                     }
@@ -101,6 +108,9 @@ impl Catalog {
                     .is_some_and(|loc| !loc.binary() || is_binary)
                 {
                     continue;
+                }
+                if legacy && sdk_src && entry.ends_with(".java") {
+                    sdk_unpaired.insert(name.clone());
                 }
                 names += name.len() + entry.len();
                 ensure!(
@@ -127,6 +137,7 @@ impl Catalog {
             windows: Default::default(),
             call_names: Default::default(),
             standalone,
+            sdk_unpaired,
             classes: crate::names::Names::new(classes),
             skipped,
             sdk_sources,

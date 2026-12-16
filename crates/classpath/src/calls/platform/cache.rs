@@ -12,6 +12,7 @@ use std::{
 
 pub(super) struct Data {
     pub graph: Graph,
+    pub attached: super::attached::Cache,
     pub roots: Vec<Root>,
 }
 
@@ -61,7 +62,11 @@ impl Cache {
                 "SDK changed during indexing. Retry the request"
             );
         }
-        let data = Arc::new(Data { graph, roots });
+        let data = Arc::new(Data {
+            graph,
+            roots,
+            attached: Default::default(),
+        });
         *slot = Some((Instant::now(), data.clone()));
         Ok(data)
     }

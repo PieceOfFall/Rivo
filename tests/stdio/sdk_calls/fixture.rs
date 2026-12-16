@@ -1,0 +1,136 @@
+//! Small, replaceable SDK layout, built with the selected JDK's actual tools.
+use anyhow::Result;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+pub(super) struct Sdk<'a> {
+    jdk: &'a Path,
+    work: &'a Path,
+    pub home: PathBuf,
+}
+
+impl<'a> Sdk<'a> {
+    pub fn new(jdk: &'a Path, work: &'a Path) -> Result<Self> {
+        let home = work.join("sdk");
+        fs::create_dir_all(home.join("bin"))?;
+        fs::create_dir_all(home.join("jre/lib"))?;
+        fs::create_dir_all(home.join("lib"))?;
+        for tool in ["javac", "java"] {
+            fs::write(
+                home.join(format!("bin/{tool}{}", std::env::consts::EXE_SUFFIX)),
+                "",
+            )?;
+        }
+        Ok(Self { jdk, work, home })
+    }
+
+    fn archive(&self, dir: &Path, dest: &str) -> Result<()> {
+        let temp = dir.join("replacement.jar");
+        assert!(
+            Command::new(self.jdk.join("bin/jar"))
+                .current_dir(dir)
+                .arg("cf")
+                .arg(&temp)
+                .arg("sample")
+                .status()?
+                .success()
+        );
+        fs::rename(temp, self.home.join(dest))?;
+        Ok(())
+    }
+
+    pub fn attach(&self, implementation: &str, method: &str) -> Result<()> {
+        let out = self.work.join(implementation);
+        fs::write(
+            out.join("source/sample/Separate.java"),
+            format!(
+                "package sample; class Separate {{
+                void cross(Detached d, Api<String> a) {{ d.{method}(a); }}
+            }}"
+            ),
+        )?;
+        fs::write(
+            out.join("source/sample/Detached.java"),
+            format!(
+                "package sample;
+                class Detached {{
+                    void {method}(Api<String> a) {{ a.run(null); a.run(null); }}
+                    void branch(Api<String> a) {{ {method}(a); }}
+                    void unrelated(Unrelated other) {{ other.run(null); }}
+                    void toolsChain() {{ ToolBox.get().run(null); }}
+                    void throughField() {{ Facade.standard.run(null); }}
+                    void throughSubtype({implementation} impl) {{ impl.run(null); }}
+                }}
+                interface Unrelated {{ String run(String s); }}"
+            ),
+        )?;
+        self.archive(&out.join("source"), "src.zip")
+    }
+
+    pub fn install(&self, name: &str) -> Result<()> {
+        let out = self.work.join(name);
+        fs::create_dir(&out)?;
+        let text = format!(
+            "package sample; public interface Api<T> {{ T run(T x); }}
+final class {name} implements Api<String> {{ public String run(String x) {{ return x; }} }}
+class Facade {{ static Api<String> standard; }}
+interface Other {{ int count(); }}
+class Parent {{ public int count() {{ return 0; }} }}
+class Child extends Parent implements Other {{}}"
+        );
+        fs::write(out.join("Api.java"), text)?;
+        fs::create_dir_all(out.join("source/sample"))?;
+        fs::write(
+            out.join("source/sample/ToolBox.java"),
+            "package sample; class ToolBox { static Api<String> get() { return null; } }",
+        )?;
+        fs::write(out.join("source/sample/Examples.java"),format!("package sample; class Calls {{
+           String viaInterface(Api<String> api) {{ return api.run(null); }}
+           class Inner {{
+              Inner(Api<String> api) {{ api.run(null); }}
+              Inner(String s, Api raw) {{ raw.run(s); }}
+           }}
+           void nested(Api<String> api) {{
+              try {{
+                 try {{ System.gc(); }} finally {{ System.gc(); }}
+              }} finally {{
+                 api.run(null);
+              }}
+           }}
+           void repeated(Api<String> api) {{
+              try {{
+                 System.gc();
+              }} finally {{
+                 api.run(null); api.run(null);
+              }}
+           }}
+           String viaClass({name} impl) {{ return impl.run(null); }}
+           int longList(int a,int b,int c,int d,int e,int f,int g,int h,{name} impl) {{ impl.run(null); return 0; }}
+        }}"))?;
+        assert!(
+            Command::new(self.jdk.join("bin/javac"))
+                .current_dir(&out)
+                .args([
+                    "-d",
+                    ".",
+                    "Api.java",
+                    "source/sample/Examples.java",
+                    "source/sample/ToolBox.java"
+                ])
+                .status()?
+                .success()
+        );
+        fs::create_dir_all(out.join("tools/sample"))?;
+        fs::rename(
+            out.join("sample/ToolBox.class"),
+            out.join("tools/sample/ToolBox.class"),
+        )?;
+        self.archive(&out.join("tools"), "lib/tools.jar")?;
+        self.archive(&out, "jre/lib/rt.jar")?;
+        // Add the source-only tool after compiling the runtime classes.
+        self.attach(name, "sourceOnly")
+    }
+}

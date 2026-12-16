@@ -191,3 +191,56 @@ class Scan {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn platform_callers_resolve_static_fields_and_preserve_overloads() -> Result<()> {
+    if !sdk() {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("Output.java"),
+        r#"package client;
+import static java.lang.System.out;
+class Output {
+    String text(int n) { return "" + n; }
+    String text(String s) { return s; }
+    void write() {
+        System.out.println(text("a"));
+        System.err.println(text(2));
+        System.out.println(7);
+        out.println("b");
+    }
+}
+class Local {
+    static final Local out = new Local();
+    void println(String s) {}
+    void write() { Local.out.println("local"); }
+}"#,
+    )?;
+    let e = Engine::new(&[dir.path().into()], Config::default())?;
+    for (ty, expected) in [("java.lang.String", 3), ("int", 1)] {
+        let result = calls(
+            &e,
+            &format!("java.io.PrintStream.println({ty})"),
+            IN,
+            json!({"depth":0, "treePath":["client.Output.write()"], "timeout":60000}),
+        )
+        .await?;
+        assert_eq!(result.contains("3 usages,"), expected == 3, "{result}");
+        if expected == 1 {
+            assert!(!result.contains("usages,"), "{result}");
+        }
+    }
+    let local = calls(
+        &e,
+        "java.io.PrintStream.println(java.lang.String)",
+        IN,
+        json!({"depth":0, "treePath":["client.Local.write()"], "timeout":60000}),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(local.contains("treePath component not found"), "{local}");
+    Ok(())
+}

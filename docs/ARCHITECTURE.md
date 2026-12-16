@@ -87,6 +87,8 @@
 3. [字节码读取器](../crates/classpath/src/classfile/code.rs)按指令长度定位常量池操作数。构造器解析会跟踪参数求值中的新对象，使用当前实例的 `invokespecial` 目标。遇到不支持的字节码时保留未知状态。描述符决定重载，方法参数先取 MethodParameters，再尝试方法入口的局部变量槽位，最后用类型建议名称。
 4. [Java 解析器](../crates/java/src/resolve/constructors.rs)处理源码重载、构造链和显式父类调用。[遍历](../crates/java/src/resolve/hierarchy/traversal.rs)区分递归、动态分派和分页。兼容模式呈现 IDEA 的类名、虚拟文件和调用次数，增强模式保留二进制路径和各条源调用的次数。重构和引用查询继续使用其独立的符号绑定。
 
+严格模式的[调用目标查找](../crates/java/src/resolve/call_target/query.rs)先匹配声明和参数。歧义提示采用缩短的显示签名，参数多于七个时仍保留完整类型供重载判定。按名字查找时，[类路径层](../crates/classpath/src/members/window.rs)计算类型占用的候选名额，[Java 层](../crates/java/src/index/search/calls.rs)按剩余名额排列成员。字段占用名额，但不会成为调用入口。裸名称可以跨单词首字母缩写。带限定名的查询另外匹配类名和成员名。调用层次的缩写规则只用于选择只读查询入口。
+
 ### SDK 调用索引
 
 [运行时归档](../crates/classpath/src/calls/platform/cache.rs)由选中的 JDK 提供。JDK 8 读取 rt.jar 和运行时目录里的 JAR，同时搜索工具和管理库中的调用方。模块化 JDK 优先用 jmods，缺少模块归档时可以通过[运行时镜像](../crates/classpath/src/jimage)读取 lib/modules。支持普通镜像及 jlink 的 zip 压缩，限定索引表大小、偏移与单个类的展开长度。旧版 compact-cp 编码暂未覆盖。
@@ -94,6 +96,8 @@
 兼容模式需要展开 SDK 方法或已确认覆写的 SDK 契约时，才构建[只读调用关系](../crates/classpath/src/calls/platform)。按方法名组织 JVM 调用指令和声明，再按接收者、描述符和泛型桥接方法筛选。类名、描述符和泛型签名在表内复用。父类提供的接口实现也会参与分派。[源码位置](../crates/classpath/src/calls/platform/mod.rs)参考 SourceFile 属性与实际源文件。异常表和行号表用于合并 javac 生成的 finally 副本。缺少行号表时保留字节码中的次数。
 
 入向查询优先采用 SDK 源码附件中的调用位置，出向的实现列表可包含只有类文件的条目。多个匿名实现共用显示签名时，优先选择实现同一接口的宿主，再按源码可用性和归档顺序选代表。合计次数与单个代表的位置分开计算。不同索引顺序仍可能让 IDEA 选择另一个文件。
+
+有些 JDK 附带工具类或其他平台的源码，却没有相应的运行时类。严格模式查询 SDK 入向调用时，[源码附件](../crates/classpath/src/calls/platform/attached)按包名和 SourceFile 去重，最多读取 2,048 份缺少运行时类的源码，合计 8 MiB。名称命中只选出待解析文件。[接收者绑定](../crates/classpath/src/calls/platform/attached/bindings.rs)补充所需的字段、类型和继承链，再由 Java 解析器确认调用。沿路径进入仅存于源码中的声明后，只在当前文件中追踪。源码不会进入工程索引或重构范围。结果缓存按 SDK 和源码归档版本隔离，最多 2,048 个查询，记录与签名合计最多 4 MiB。单独替换 src.zip 也会使旧结果失效。
 
 [反射查找](../crates/classpath/src/classfile/reflection.rs)识别直接类常量和旧版编译器缓存的类常量，检查方法名、形参数组、分支落点和访问级别。每次查找最多识别 32 个参数，单个 SDK 最多 65,536 个查找点。遇到动态值、未知控制流或不完整的常量不推断目标。[Lambda 绑定](../crates/classpath/src/classfile/view/lambdas.rs)读取引导方法表，只有唯一宿主才能接收合成方法里的调用点。[资源清理](../crates/classpath/src/classfile/cleanup.rs)利用异常表、接收者槽位和受抑制异常的处理分支区分显式调用和成对的自动关闭。以上步骤只读类文件，不执行类初始化器或引导方法。
 

@@ -38,7 +38,7 @@ impl Catalog {
             .skip(1)
             .find(|(_, c)| c.is_uppercase() || c.is_whitespace() || *c == '*')
             .map_or(query.len(), |(at, _)| at);
-        let lower = if pattern.type_fragment() {
+        let lower = if pattern.may_skip_letters() {
             query.chars().take(1).flat_map(char::to_lowercase).collect()
         } else {
             query[..end].to_lowercase()

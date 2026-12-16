@@ -76,6 +76,19 @@ Linux x86_64、4 核配额，源码和缓存位于本机。一次完整的 Sprin
 
 单独测 `sample.Pipeline.batch` 的八轮中，首次查询耗时中位数从 678 ms 降到 540 ms，总 CPU 时间从 665 ms 增至 705 ms。重启首次查询中位数从 116 ms 变为 120 ms。两次测量都观察到冷查询耗时和峰值内存下降。首次建表后常驻内存仍增加约 1.2 MiB，重启时延变化方向不一致。
 
+### JDK 8 源码附件和短名称
+
+以 `9839348` 为基准，加入 SDK 纯源码调用方和候选筛选后，在同一台机器用上面的 `--sdk --rounds 20` 命令交替跑六轮。表中为中位数。`String.trim` 的入向调用增加了源码附件里的声明，另外六项响应摘要未变。缓存大小只统计磁盘上的 SDK 调用图。
+
+| 版本 | 首次查询 | 热查询 P95 | 重启后首次查询 | 热查询后 RSS | 进程峰值 | 重启后 RSS | 缓存大小 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `9839348` | 567 ms | 2.06 ms | 97 ms | 81.2 MiB | 92.4 MiB | 72.5 MiB | 18.8 MiB |
+| 包含源码附件调用方 | 500 ms | 2.19 ms | 83 ms | 83.9 MiB | 94.6 MiB | 77.6 MiB | 18.8 MiB |
+
+单独测同一工程的 `sample.Pipeline.batch`，交替八轮。首次查询从 542 ms 变为 492 ms，重启后从 85 ms 变为 111 ms。重启读数波动较大，两项实验的变化方向不同。源码附件的增量索引保留在内存中，热查询后 RSS 和峰值均有增加。
+
+[歧义候选基准](../benchmarks/call_candidates.py)用 `python3 benchmarks/call_candidates.py --bin target/release/rivo --rounds 20` 在同一 JDK 8 上执行六轮。每轮验证七个查询的工程候选集合和完整响应摘要，预热后采集 140 次 MCP 往返。首次裸名称 `planqe` 查询包含归档成员索引，耗时中位数 257 ms。预热后各轮 P50 和 P95 的中位数分别为 0.33 和 1.37 ms，热查询后 RSS 中位数 47.2 MiB。这组请求只查入口，不展开调用树。
+
 ## 其他基准
 
 * [二进制依赖检查](../benchmarks/binary_checks.py)、[快速文档](../benchmarks/quick_documentation.py)、[受检异常](../crates/java/examples/checked_calls.rs)分别验证字节码、JDK 文档和调用筛选。

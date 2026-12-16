@@ -3,6 +3,13 @@
 //! Carrying every viable prefix avoids backtracking on repeated initials.
 use std::collections::HashMap;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MatchMode {
+    Symbol,
+    Call,
+    WordCall,
+}
+
 pub(super) struct Pattern<'a> {
     pub(super) raw: &'a str,
     folded: String,
@@ -82,6 +89,10 @@ impl<'a> Pattern<'a> {
         }
         p
     }
+    pub(super) fn ascii_mask(&self, ch: u8) -> u128 {
+        self.ascii[ch.to_ascii_lowercase() as usize]
+    }
+
     pub(super) fn owner(&self, name: &str, loose: bool) -> bool {
         if self.accept == 2 && self.plain {
             let mut prior = '\0';
@@ -105,14 +116,21 @@ impl<'a> Pattern<'a> {
         self.rank_in(name, false)
     }
     pub(super) fn rank_in(&self, name: &str, qualified: bool) -> Option<u8> {
-        self.rank_text(name, qualified, false)
+        self.rank_text(name, qualified, MatchMode::Symbol)
     }
 
-    pub(super) fn rank_call(&self, name: &str, qualified: bool) -> Option<u8> {
-        self.rank_text(name, qualified, self.plain)
+    pub(super) fn rank_call(&self, name: &str, qualified: bool, words: bool) -> Option<u8> {
+        let mode = if !self.plain {
+            MatchMode::Symbol
+        } else if words {
+            MatchMode::WordCall
+        } else {
+            MatchMode::Call
+        };
+        self.rank_text(name, qualified, mode)
     }
 
-    fn rank_text(&self, name: &str, qualified: bool, call: bool) -> Option<u8> {
+    fn rank_text(&self, name: &str, qualified: bool, mode: MatchMode) -> Option<u8> {
         if name == self.raw {
             return Some(0);
         }
@@ -164,8 +182,9 @@ impl<'a> Pattern<'a> {
         {
             best = Some(best.unwrap_or(6).min(6));
         }
-        // A substring may begin anywhere. Abbreviations may only skip the
-        // end of a word when they started on a boundary or an explicit *.
+        // Symbol search starts abbreviations on boundaries or explicit
+        // wildcards. The call chooser also accepts a contiguous fragment
+        // of three or more letters inside a word before another initial.
         let substring = self.boundary == 0
             && !(self.upper & 1 != 0
                 && (qualified || (self.capitals && self.raw.chars().any(char::is_lowercase))));
@@ -181,8 +200,12 @@ impl<'a> Pattern<'a> {
             // A word jump may only land on a new initial. A digit
             // does not capitalize a suffix.
             let initial_letter = !last.is_alphanumeric() || c.is_uppercase();
+            // A numeric suffix does not turn a following lowercase
+            // run into an initial for unqualified name abbreviations.
+            let boundary =
+                boundary && !(mode == MatchMode::WordCall && last.is_numeric() && c.is_lowercase());
             let at_word = u128::from(boundary || self.skip & !1 & !self.accept != 0);
-            let gap = if call {
+            let gap = if mode == MatchMode::Call {
                 if initial_letter && boundary {
                     self.upper
                 } else {
@@ -203,7 +226,7 @@ impl<'a> Pattern<'a> {
             } else {
                 allowed & !self.upper
             };
-            if call {
+            if mode != MatchMode::Symbol {
                 // A short interior fragment must be contiguous, even in
                 // an acronym (Id in GUID, but no oC in DOMClass). Only
                 // previous characters may authorize a jump at this one.

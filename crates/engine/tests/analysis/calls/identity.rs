@@ -139,3 +139,119 @@ async fn enhanced_paths_keep_methods_separate_from_construction() -> Result<()> 
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn long_signatures_are_shortened_only_in_idea_trees_and_choices() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("Many.java"),
+        r#"package arity;
+class Many {
+    void seven(int a, int b, int c, int d, int e, int f, int g) {}
+    void eight(java.util.Map<String, Integer> a, int b, int c, int d, int e, int f, int g, int h) {}
+    void send(int a, int b, int c, int d, int e, int f, int g, long h) { publish(); }
+    void send(int a, int b, int c, int d, int e, int f, int g, String h) { store(); }
+    void run() { send(1,2,3,4,5,6,7,8L); send(1,2,3,4,5,6,7,"hi"); }
+    void publish() {}
+    void store() {}
+}"#,
+    )?;
+    let strict = Engine::new(&[dir.path().into()], Config::default())?;
+    let short = "arity.Many.send(int, int, int, int, int, int, int, ...)";
+    let tree = calls(&strict, "arity.Many.run", OUT, json!({"depth":1})).await?;
+    assert!(
+        tree.contains(short) && tree.contains("[2 usages,") && tree.lines().count() == 2,
+        "{tree}"
+    );
+    let next = calls(
+        &strict,
+        "arity.Many.run",
+        OUT,
+        json!({"depth":1,"treePath":[short]}),
+    )
+    .await?;
+    assert!(
+        next.contains("publish()") && !next.contains("store()"),
+        "{next}"
+    );
+    for (name, signature) in [
+        (
+            "arity.Many.seven",
+            "seven(int, int, int, int, int, int, int)",
+        ),
+        (
+            "arity.Many.eight",
+            "eight(Map<String, Integer>, int, int, int, int, int, int, ...)",
+        ),
+    ] {
+        let view = calls(&strict, name, OUT, json!({"depth":0})).await?;
+        assert!(view.contains(signature), "{view}");
+    }
+    let err = calls(&strict, "arity.Many.send", IN, json!({"depth":0}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(err.matches(short).count(), 2, "{err}");
+    assert!(err.contains("int f, int g, ...): void"), "{err}");
+    let enhanced = Engine::new(
+        &[dir.path().into()],
+        Config {
+            enhanced: true,
+            ..Default::default()
+        },
+    )?;
+    let tree = calls(&enhanced, "arity.Many.run", OUT, json!({"depth":1})).await?;
+    assert!(
+        tree.contains("int, long)") && tree.contains("int, String)") && !tree.contains("..."),
+        "{tree}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn unnamed_package_constructors_repeat_only_the_top_level_name_in_strict_paths() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("Ticket.java"),
+        r#"class Ticket {
+    Ticket(String id) { save(); }
+    void save() {}
+    static class Label { Label(Ticket t) { t.save(); } }
+}
+class Desk {
+    void issue() { Ticket t = new Ticket("x"); new Ticket.Label(t); }
+}"#,
+    )?;
+    for enhanced in [false, true] {
+        let engine = Engine::new(
+            &[dir.path().into()],
+            Config {
+                enhanced,
+                ..Default::default()
+            },
+        )?;
+        let top = if enhanced {
+            "Ticket(String)"
+        } else {
+            "Ticket.Ticket(String)"
+        };
+        for (name, direction) in [("Ticket.save", IN), ("Desk.issue", OUT)] {
+            let tree = calls(&engine, name, direction, json!({"depth":1})).await?;
+            assert!(
+                tree.contains(&format!("treePath=[\"{top}\"]"))
+                    && tree.contains("treePath=[\"Ticket.Label(Ticket)\"]"),
+                "{tree}"
+            );
+        }
+        let next = calls(
+            &engine,
+            "Desk.issue",
+            OUT,
+            json!({"depth":1,"treePath":[top]}),
+        )
+        .await?;
+        assert!(next.contains("save()"), "{next}");
+    }
+    Ok(())
+}

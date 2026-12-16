@@ -1,4 +1,5 @@
 //! Lazy SDK callers and implementations for the strict IDEA call hierarchy.
+mod attached;
 mod build;
 mod cache;
 mod disk;
@@ -139,18 +140,21 @@ impl Session {
             }
             Ok(())
         };
-        match query {
-            Query::Member(CallKey::External(key)) => graph.visit(key, direction, budget, add)?,
-            Query::Member(CallKey::Symbol(id)) => {
-                if let Some(key) = graph.key(db, id) {
-                    graph.visit(key, direction, budget, add)?;
-                }
-            }
-            Query::Contracts(contracts) => {
-                for id in contracts {
-                    if let Some(key) = graph.key(db, id) {
-                        graph.contract(graph.methods[key as usize], budget, &mut add)?;
-                    }
+        let contract = matches!(query, Query::Contracts(_));
+        let keys: Vec<u32> = match query {
+            Query::Member(CallKey::External(key)) => vec![key],
+            Query::Member(CallKey::Symbol(id)) => graph.key(db, id).into_iter().collect(),
+            Query::Contracts(contracts) => contracts
+                .into_iter()
+                .filter_map(|id| graph.key(db, id))
+                .collect(),
+        };
+        for &key in &keys {
+            if let Some(&method) = graph.methods.get(key as usize) {
+                if contract {
+                    graph.contract(method, budget, &mut add)?;
+                } else {
+                    graph.visit(key, direction, budget, &mut add)?;
                 }
             }
         }
@@ -168,6 +172,9 @@ impl Session {
                     usages,
                 });
             }
+        }
+        if direction == Direction::Incoming && self.catalog.sdk_sources && !keys.is_empty() {
+            self.append_sources(&keys, contract, p, budget, &mut result, bytes)?;
         }
         Ok(result)
     }

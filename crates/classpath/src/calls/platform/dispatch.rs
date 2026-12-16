@@ -9,7 +9,7 @@ use rivo_java_se::descriptor;
 use std::collections::{HashSet, VecDeque};
 
 impl Graph {
-    fn subtypes(&self, target: Method, budget: &Budget) -> Result<HashSet<u32>> {
+    pub(super) fn subtypes(&self, target: Method, budget: &Budget) -> Result<HashSet<u32>> {
         let mut seen = HashSet::from([target.owner]);
         if !target.virtual_method()
             || self

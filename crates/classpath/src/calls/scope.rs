@@ -16,12 +16,17 @@ pub(super) struct Seed {
     primary: Option<u32>,
     constructors: BTreeSet<SymbolId>,
     refs: BTreeSet<RefId>,
+    // SDK receivers do not require scanning a project compiler classpath.
+    platform_refs: BTreeSet<RefId>,
     classes: BTreeSet<String>,
 }
 
 impl Seed {
     pub fn is_empty(&self) -> bool {
-        self.constructors.is_empty() && self.refs.is_empty() && self.classes.is_empty()
+        self.constructors.is_empty()
+            && self.refs.is_empty()
+            && self.platform_refs.is_empty()
+            && self.classes.is_empty()
     }
 
     /// Start in the caller's compile scope. An external query has no
@@ -88,6 +93,12 @@ impl Seed {
                                         sdk,
                                         budget,
                                     )?;
+                                } else if matches!(
+                                    db.reference(id).receiver,
+                                    Expr::Ref(_) | Expr::ArrayItem(..)
+                                ) && seed.platform_refs.len() < MAX_REFERENCES
+                                {
+                                    incoming::inputs(db, id, &mut seed.platform_refs, budget)?;
                                 }
                             } else {
                                 seed.refs.insert(id);
@@ -199,7 +210,7 @@ impl Seed {
         let mut result = self.classes.clone();
         let mut r = Resolver::new(db);
         let mut constructors = self.constructors.clone();
-        for &id in &self.refs {
+        for &id in self.refs.iter().chain(&self.platform_refs) {
             budget.check()?;
             let site = db.reference(id);
             let unit = db.unit(id.file);

@@ -15,6 +15,21 @@ fn compact(s: &str) -> String {
         .replace("...", "[]")
 }
 
+/// IDEA shortens the displayed argument list after seven parameters.
+/// Keep full types available for resolution and for enhanced trees.
+pub fn display_call_parameters(
+    args: impl ExactSizeIterator<Item = String>,
+    strict: bool,
+) -> String {
+    if strict && args.len() > 7 {
+        let mut first = args.take(7).collect::<Vec<_>>();
+        first.push("...".to_owned());
+        first.join(", ")
+    } else {
+        args.collect::<Vec<_>>().join(", ")
+    }
+}
+
 /// Display a JVM parameter in a call hierarchy. Java source FQNs remain
 /// available to resolution even when the protocol shows only a short name.
 pub fn display_type(ty: &str) -> String {
@@ -63,13 +78,15 @@ impl Snapshot {
     }
 
     pub fn short_signature(&self, id: SymbolId) -> String {
+        self.display_signature(id, false)
+    }
+
+    fn display_signature(&self, id: SymbolId, strict: bool) -> String {
         let s = self.symbol(id);
-        let params = s
-            .params
-            .iter()
-            .map(|p| display_type(&p.ty))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let params = display_call_parameters(
+            s.params.iter().map(|p| display_type(&p.ty)),
+            strict && self.unit(id.file).lang == Lang::Java,
+        );
         format!("{}({params})", s.name)
     }
 
@@ -98,7 +115,7 @@ impl Snapshot {
     /// Accept a class root only when it maps to an actual or implicit
     /// constructor. Never dispatch from a field or a bare interface name.
     pub fn call_target(&self, query: &str, idea_compat: bool) -> Result<SymbolId> {
-        self.select_call_target(query, &self.exact_targets(query, idea_compat)?)
+        self.select_call_target(query, &self.exact_targets(query, idea_compat)?, idea_compat)
     }
 
     fn exact_targets(&self, query: &str, idea_compat: bool) -> Result<Vec<SymbolId>> {
@@ -226,7 +243,12 @@ impl Snapshot {
         Ok(choices)
     }
 
-    fn select_call_target(&self, query: &str, choices: &[SymbolId]) -> Result<SymbolId> {
+    fn select_call_target(
+        &self,
+        query: &str,
+        choices: &[SymbolId],
+        strict: bool,
+    ) -> Result<SymbolId> {
         match choices {
             [one] => Ok(*one),
             [] => no_callable(query),
@@ -234,7 +256,7 @@ impl Snapshot {
                 const MAX_BYTES: usize = 1 << 20;
                 let mut signatures = String::new();
                 for &id in many.iter().take(crate::index::MAX_HITS) {
-                    let item = self.choice(id);
+                    let item = self.choice(id, strict);
                     if signatures.len() + item.len() + 1 > MAX_BYTES {
                         signatures.push_str("\n…");
                         break;
@@ -251,15 +273,16 @@ impl Snapshot {
         }
     }
 
-    fn choice(&self, id: SymbolId) -> String {
+    fn choice(&self, id: SymbolId, strict: bool) -> String {
         let symbol = self.symbol(id);
-        let params = symbol
-            .params
-            .iter()
-            .map(|p| format!("{} {}", display_type(&p.ty), p.name))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sig = self.tree_signature(id, true);
+        let params = display_call_parameters(
+            symbol
+                .params
+                .iter()
+                .map(|p| format!("{} {}", display_type(&p.ty), p.name)),
+            strict && self.unit(id.file).lang == Lang::Java,
+        );
+        let sig = self.tree_signature(id, strict);
         let (prefix, _) = sig.split_once('(').unwrap();
         let short = &sig[prefix.rfind('.').map_or(0, |n| n + 1)..];
         let returns = if symbol.ty.is_empty() {

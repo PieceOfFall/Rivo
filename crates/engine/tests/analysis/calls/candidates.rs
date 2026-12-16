@@ -3,6 +3,8 @@ mod archives;
 mod constructors;
 mod fragments;
 mod sdk;
+mod window;
+mod words;
 use super::{Arc, Config, Engine, IN, OUT, Result, calls, fs, json};
 
 fn project() -> Result<(tempfile::TempDir, Arc<Engine>)> {
@@ -28,6 +30,22 @@ async fn alternatives(e: &Arc<Engine>, name: &str) -> Result<Vec<String>> {
         .lines()
         .filter_map(|line| line.strip_prefix("  symbolFqn: ").map(String::from))
         .collect())
+}
+
+async fn members(e: &Arc<Engine>, query: &str) -> Result<Vec<String>> {
+    let mut names = alternatives(e, query)
+        .await?
+        .into_iter()
+        .map(|s| {
+            s.rsplit('.')
+                .next()
+                .unwrap()
+                .trim_end_matches("()")
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    names.sort();
+    Ok(names)
 }
 
 #[tokio::test]
