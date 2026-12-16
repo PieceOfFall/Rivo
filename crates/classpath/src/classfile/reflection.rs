@@ -1,5 +1,5 @@
 //! Recognize javac's literal Class.get[Declared]Method call sites without
-//! evaluating user code, dynamic constants, locals or computed strings.
+//! evaluating user code, dynamic constants or computed strings.
 #[cfg(test)]
 mod tests;
 use super::{code::Instructions, view::Details};
@@ -80,7 +80,7 @@ impl Literals {
             return None;
         };
         let name = pool.string(literal)?;
-        let receiver = input.class()?;
+        let receiver = input.receiver()?;
         let start = self.ops[input.ops.len()].0;
         let incoming = self.jumps.partition_point(|&dest| dest <= pc)
             - self.jumps.partition_point(|&dest| dest <= start);
@@ -124,6 +124,58 @@ impl Input<'_, '_> {
         let (&op, rest) = self.ops.split_last()?;
         self.ops = rest;
         Some(op)
+    }
+
+    /// Trace a Class-valued receiver only within the same straight-line
+    /// block. The caller also checks that no jump enters this span.
+    fn receiver(&mut self) -> Option<String> {
+        let &(_, op, index) = self.ops.last()?;
+        let slot = match op {
+            0x19 => Some(index),
+            0x2a..=0x2d => Some((op - 0x2a) as u16),
+            _ => None,
+        };
+        if let Some(slot) = slot {
+            self.take()?;
+            self.local(slot)?;
+        }
+        if self.ops.last()?.1 != 0xb8 {
+            return self.class();
+        }
+        let (_, _, method) = self.take()?;
+        if self.pool.method(method)?
+            != (
+                "java/lang/Class",
+                "forName",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+            )
+        {
+            return None;
+        }
+        let (_, 0x12 | 0x13, key) = self.take()? else {
+            return None;
+        };
+        let name = self.pool.string(key)?;
+        if name.len() > 4096 || name.contains(['/', '[', ';']) || name.split('.').any(str::is_empty)
+        {
+            return None;
+        }
+        Some(format!("L{};", name.replace('.', "/")))
+    }
+
+    fn local(&mut self, slot: u16) -> Option<()> {
+        for _ in 0..64 {
+            let (_, op, n) = self.take()?;
+            match op {
+                0x3a if n == slot => return Some(()),
+                0x4b..=0x4e if (op - 0x4b) as u16 == slot => return Some(()),
+                // Branches, returns, exception transfers, and wide local
+                // operations prevent proving the value at the use site.
+                0x99..=0xb1 | 0xbf | 0xc4 | 0xc6..=0xc9 => return None,
+                _ => {}
+            }
+        }
+        None
     }
 
     fn class(&mut self) -> Option<String> {

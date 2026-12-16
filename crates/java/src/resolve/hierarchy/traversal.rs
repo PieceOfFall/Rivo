@@ -67,7 +67,10 @@ impl Snapshot {
     fn incoming_signature(&self, caller: SymbolId, target: SymbolId) -> String {
         // A call in a class initializer has no enclosing constructor.
         if self.symbol(caller).kind.is_type()
-            && self.symbol(target).kind == rivo_syntax::Kind::Method
+            && matches!(
+                self.symbol(target).kind,
+                rivo_syntax::Kind::Method | rivo_syntax::Kind::Field | rivo_syntax::Kind::Constant
+            )
         {
             self.fqn(caller)
         } else {

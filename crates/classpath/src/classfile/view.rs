@@ -25,6 +25,7 @@ pub(crate) struct Details<'a> {
     pool: Vec<Constant>,
     lambda_handles: Vec<Option<u16>>,
     pub(super) annotations: BTreeMap<Option<usize>, Vec<Record<'a>>>,
+    pub local: Option<(&'a str, &'a str)>,
     pub enclosing_instance: bool,
     pub constant_predicate: bool,
     pub shared_predicate: bool,
@@ -195,6 +196,7 @@ impl<'a> Details<'a> {
     pub(super) fn nested(
         &mut self,
         owner: &str,
+        enclosing: Option<u16>,
         bytes: Option<&'a [u8]>,
         names: &[Option<&'a str>],
         classes: &[usize],
@@ -216,6 +218,18 @@ impl<'a> Details<'a> {
             let outer = class(r.short()?);
             let simple = r.short()?;
             let flags = r.short()?;
+            // JVMS 4.7.6–7. A local class has no outer_class_info,
+            // but unlike an anonymous one it has a declared simple name.
+            if inner == Some(owner)
+                && outer.is_none()
+                && simple != 0
+                && let Some(host) = enclosing.and_then(|i| class(i as usize))
+                && let Some(Some(name)) = names.get(simple)
+                && !name.is_empty()
+                && !name.contains(['/', '.', ';', '['])
+            {
+                self.local = Some((host, name));
+            }
             if inner == Some(owner) && outer.is_some() && flags & 0x0008 == 0 {
                 self.enclosing_instance = true;
             }

@@ -42,6 +42,10 @@ impl Builder {
             .into_iter()
             .map(|name| self.words.intern(name))
             .collect::<Result<_>>()?;
+        if let Some((host, simple)) = details.local {
+            let pair = (self.words.intern(host)?, self.words.intern(simple)?);
+            self.graph.local_classes.insert(owner, pair);
+        }
         self.graph.classes.push(Class {
             name: owner,
             inner: details.enclosing_instance,

@@ -22,6 +22,7 @@ pub(super) struct Attributes<'a> {
     pub exceptions: Option<&'a [u8]>,
     pub parameters: Option<&'a [u8]>,
     pub code: Option<&'a [u8]>,
+    pub enclosing: Option<u16>,
     pub nested: Option<&'a [u8]>,
     pub bootstrap: Option<&'a [u8]>,
 }
@@ -51,6 +52,9 @@ impl<'a> Reader<'a> {
                 Some("Exceptions") => result.exceptions = Some(value),
                 Some("Code") => result.code = Some(value),
                 Some("MethodParameters") => result.parameters = Some(value),
+                Some("EnclosingMethod") if size == 4 => {
+                    result.enclosing = Some(Reader(value).short()? as u16);
+                }
                 Some("InnerClasses") => result.nested = Some(value),
                 Some("BootstrapMethods") => result.bootstrap = Some(value),
                 Some("Deprecated") if capture && size == 0 => {

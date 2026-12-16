@@ -27,7 +27,7 @@ impl Resolver<'_> {
         } else {
             self.db.owner_type(owner)?
         };
-        let ty = Ty::named(self.db.fqn(class));
+        let ty = self.declaration_type(class);
         let target = if current {
             ty
         } else {

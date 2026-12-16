@@ -79,6 +79,7 @@ pub(super) struct Graph {
     pub methods: Vec<Method>,
     pub calls: Vec<Invocation>,
     pub lookups: Vec<Lookup>,
+    pub local_classes: std::collections::BTreeMap<u32, (u32, u32)>,
     pub bridges: HashMap<(u32, u32, u32), u32>,
     ordered: Vec<u32>,
     declarations: Vec<u32>,
@@ -106,8 +107,10 @@ impl Graph {
         self.heirs.sort_unstable();
         self.methods.shrink_to_fit();
         self.declarations = (0..self.methods.len() as u32).collect();
-        self.declarations
-            .sort_unstable_by_key(|&i| self.methods[i as usize].name);
+        self.declarations.sort_unstable_by_key(|&i| {
+            let method = self.methods[i as usize];
+            (method.name, method.owner)
+        });
         self.calls.sort_unstable_by_key(|i| i.name);
         self.calls.shrink_to_fit();
         self.lookups.sort_unstable_by_key(|i| i.name);
@@ -146,6 +149,11 @@ impl Graph {
                 .calls
                 .iter()
                 .all(|i| method(i.caller) && word(i.owner) && word(i.name) && word(i.descriptor()))
+            && self.local_classes.len() <= self.classes.len()
+            && self
+                .local_classes
+                .iter()
+                .all(|(&id, &(host, simple))| word(id) && word(host) && word(simple))
             && self
                 .bridges
                 .iter()
@@ -174,6 +182,12 @@ impl Graph {
     pub fn methods_named(&self, name: u32) -> &[u32] {
         rows(&self.declarations, name, |&i| self.methods[i as usize].name)
     }
+    /// Find overloads without visiting every constructor in the SDK.
+    pub fn declared(&self, owner: u32, name: u32) -> &[u32] {
+        rows(self.methods_named(name), owner, |&i| {
+            self.methods[i as usize].owner
+        })
+    }
     pub fn invoking(&self, name: u32) -> &[Invocation] {
         rows(&self.calls, name, |c| c.name)
     }
@@ -190,6 +204,40 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::Invocation;
+
+    #[test]
+    fn declarations_are_grouped_by_name_and_owner() {
+        use super::{Graph, Method, Words};
+        let mut words = Words::default();
+        let init = words.intern("<init>").unwrap();
+        let other = words.intern("create").unwrap();
+        let owner = words.intern("pkg/Base").unwrap();
+        let child = words.intern("pkg/Child").unwrap();
+        let mut graph = Graph::default();
+        for (class, name, descriptor) in [
+            (child, init, "(I)V"),
+            (owner, init, "()V"),
+            (child, other, "()Lpkg/Child;"),
+            (child, init, "(Ljava/lang/String;)V"),
+        ] {
+            let descriptor = words.intern(descriptor).unwrap();
+            graph.methods.push(Method {
+                owner: class,
+                name,
+                descriptor,
+                signature: descriptor,
+                flags: 1,
+            });
+        }
+        graph.finish(words);
+        assert_eq!(graph.methods_named(init).len(), 3);
+        assert_eq!(graph.declared(owner, init), &[1]);
+        assert!(graph.declared(owner, other).is_empty());
+        assert_eq!(graph.declared(child, other), &[2]);
+        let mut overloaded = graph.declared(child, init).to_vec();
+        overloaded.sort_unstable();
+        assert_eq!(overloaded, [0, 3]);
+    }
 
     #[test]
     fn three_million_sites_fit_in_48_megabytes() {

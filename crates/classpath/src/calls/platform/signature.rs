@@ -28,18 +28,44 @@ impl Graph {
         }
     }
 
+    /// A named local class has no qualified source name. Match its
+    /// EnclosingMethod host and InnerClasses name only if both are unique.
+    pub(super) fn class_key(&self, db: &Snapshot, class: SymbolId) -> Option<u32> {
+        let unit = db.unit(class.file);
+        if !unit.is_local_type(class.local) {
+            return self.owner_id(db.fqn(class));
+        }
+        let host = db.owner_type(class)?;
+        let name = &db.symbol(class).name;
+        if db.named(name).iter().any(|&other| {
+            other != class
+                && other.file == class.file
+                && unit.is_local_type(other.local)
+                && db.owner_type(other) == Some(host)
+        }) {
+            return None;
+        }
+        let enclosing = self.owner_id(db.fqn(host))?;
+        let simple = self.id(name)?;
+        let mut matches = self
+            .local_classes
+            .iter()
+            .filter_map(|(&key, &pair)| (pair == (enclosing, simple)).then_some(key));
+        let owner = matches.next()?;
+        matches.next().is_none().then_some(owner)
+    }
+
     pub(super) fn key(&self, db: &Snapshot, id: SymbolId) -> Option<u32> {
         let symbol = db.symbol(id);
-        let owner = self.owner_id(db.fqn(db.owner_type(id)?))?;
+        let owner = self.class_key(db, db.owner_type(id)?)?;
         let name = self.id(&symbol.name)?;
         let candidates: Vec<_> = self
-            .methods_named(name)
+            .declared(owner, name)
             .iter()
             .copied()
             .filter(|&key| {
                 let m = self.methods[key as usize];
-                m.owner == owner
-                    && descriptor::arity(self.text(m.descriptor)) == Some(symbol.params.len())
+                descriptor::arity(self.text(m.descriptor)) == Some(symbol.params.len())
             })
             .collect();
         match candidates.as_slice() {
@@ -69,15 +95,14 @@ impl Graph {
             rivo_syntax::Kind::Constructor => {
                 // Source constructors lack the synthetic enclosing instance
                 // and enum parameters present in a JVM descriptor.
-                let owner = self.owner_id(db.fqn(db.owner_type(id)?))?;
+                let owner = self.class_key(db, db.owner_type(id)?)?;
                 let mut candidates = self
-                    .methods_named(self.id("<init>")?)
+                    .declared(owner, self.id("<init>")?)
                     .iter()
                     .copied()
                     .filter(|&key| {
                         let member = self.methods[key as usize];
-                        member.owner == owner
-                            && self.signature(member).as_deref() == Some(signature)
+                        self.signature(member).as_deref() == Some(signature)
                     });
                 let key = candidates.next()?;
                 candidates.next().is_none().then_some(key)
@@ -135,7 +160,10 @@ impl Graph {
         false
     }
 
-    fn owner_name(&self, owner: u32) -> Option<String> {
+    pub(super) fn owner_name(&self, owner: u32) -> Option<String> {
+        if let Some(&(_, name)) = self.local_classes.get(&owner) {
+            return Some(self.text(name).to_owned());
+        }
         if self.anonymous(owner) {
             let class = self.class(owner)?;
             let parent = class

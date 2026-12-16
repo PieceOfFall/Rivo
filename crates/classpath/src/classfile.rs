@@ -269,7 +269,13 @@ fn read<'a>(
         out.signature = attrs.signature;
         out.source = attrs.source;
         if let Some(info) = details {
-            info.nested(out.name, attrs.nested, &names, &classes.unwrap_or_default())?;
+            info.nested(
+                out.name,
+                attrs.enclosing,
+                attrs.nested,
+                &names,
+                &classes.unwrap_or_default(),
+            )?;
             if !attrs.annotations.is_empty() {
                 info.annotations.insert(None, attrs.annotations);
             }

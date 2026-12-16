@@ -274,10 +274,7 @@ impl<'a> Resolver<'a> {
                     file,
                     local: local as u32,
                 };
-                let mut t = Ty::named(self.db.fqn(id));
-                if self.db.unit(file).is_local_type(id.local) {
-                    t.local = Some(id);
-                }
+                let t = self.declaration_type(id);
                 if *expr == Expr::Super {
                     self.immediate_parents(id, &t)
                         .into_iter()
@@ -503,7 +500,7 @@ impl Resolver<'_> {
     /// Reachable superclass/interface names and actual type arguments after
     /// substituting generic parameters along the source inheritance chain.
     pub fn generic_supertypes(&self, id: SymbolId) -> Vec<(String, Vec<String>)> {
-        self.lineage(&Ty::named(self.db.fqn(id)))
+        self.lineage(&self.declaration_type(id))
             .into_iter()
             .flat_map(|(parent, bound, _)| self.immediate_parents(parent, &bound))
             .filter(|ty| !ty.args.is_empty())

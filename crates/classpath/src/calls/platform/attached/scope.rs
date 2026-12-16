@@ -1,7 +1,7 @@
 //! Resolve candidates with the Java type resolver. A text hit selects a
 //! file to parse, never a callable. Only the resolved rows are retained.
 use super::super::graph::Method;
-use super::{Document, HashSet, Index, Location, Origin, Row, Session};
+use super::{Document, HashSet, Index, Location, Origin, Row, Session, initializers};
 use crate::declarations::MAX_SYMBOLS;
 use anyhow::{Context, Result, ensure};
 use memchr::memmem::Finder;
@@ -26,7 +26,7 @@ impl Document {
         })
     }
 
-    fn parse(&self, budget: &Budget) -> Result<Source> {
+    pub(super) fn parse(&self, budget: &Budget) -> Result<Source> {
         let unit = parse(Lang::Java, &self.text, budget)?;
         ensure!(
             unit.symbols.len() <= MAX_SYMBOLS,
@@ -48,13 +48,16 @@ impl Index {
         contract: bool,
         p: &Project,
         budget: &Budget,
+        compiled: &[rivo_java::ExternalCall],
     ) -> Result<Vec<Row>> {
-        let query = Query {
+        let mut query = Query {
             session,
             key,
             contract,
             p,
             budget,
+            receivers: Vec::new(),
+            initializers: initializers::Plan::new(session, compiled),
         };
         let graph = &session.data.graph;
         let mut rows = Vec::new();
@@ -62,6 +65,9 @@ impl Index {
             let name = graph.text(method.name);
             if !name.is_empty() && !name.starts_with('<') {
                 query.detached(self, name, &mut rows)?;
+                if !contract {
+                    query.receivers = graph.receiver_sources(*method, budget)?;
+                }
                 query.compiled(self, *method, &mut rows)?;
             }
         } else {
@@ -77,6 +83,8 @@ struct Query<'a> {
     contract: bool,
     p: &'a Project,
     budget: &'a Budget,
+    initializers: initializers::Plan,
+    receivers: Vec<u32>,
 }
 
 impl Query<'_> {
@@ -143,12 +151,7 @@ impl Query<'_> {
             .collect::<Vec<_>>();
         if !self.contract {
             let mut seen = selected.iter().copied().collect::<HashSet<_>>();
-            for owner in self
-                .session
-                .data
-                .graph
-                .receiver_sources(target, self.budget)?
-            {
+            for &owner in &self.receivers {
                 if let Some(location) = self.session.source(owner)
                     && seen.insert(location)
                 {
@@ -168,26 +171,17 @@ impl Query<'_> {
         let mut files = Vec::new();
         let mut origins = Vec::new();
         let (mut bytes, mut symbols, mut total) = (0, 0, 0);
-        for location in self.select(index, target)? {
-            self.budget.check()?;
-            let data = self
-                .session
-                .catalog
-                .archives
-                .content(location, self.budget)?;
-            total += data.len();
-            ensure!(
-                total <= super::conditional::MAX_BYTES,
-                "SDK source lookup limit exceeded"
-            );
-            let Ok(text) = String::from_utf8(data) else {
-                continue;
-            };
-            let mut source = Document {
-                location: location.clone(),
-                text,
-            }
-            .parse(self.budget)?;
+        let selected = self.select(index, target)?;
+        let added = self
+            .initializers
+            .sources(self.session, &mut selected.iter().copied().collect());
+        let mut init_bytes = 0;
+        let candidates = selected.into_iter().map(|loc| (loc, None)).chain(
+            added
+                .into_iter()
+                .map(|(loc, instance)| (loc, Some(instance))),
+        );
+        let mut batch = super::batch::Batch::new(self.budget, |location, origin, mut source| {
             // Use the same identity as declaration_in when the target
             // and caller share one compilation unit.
             source.path = self.session.source_path(self.p, location);
@@ -203,8 +197,48 @@ impl Query<'_> {
             symbols += source.unit.symbols.len();
             bytes += source.bytes;
             files.push(source);
-            origins.push(Origin::Compiled);
+            origins.push(origin);
+            Ok(())
+        });
+        for (location, initializer) in candidates {
+            self.budget.check()?;
+            let data = self
+                .session
+                .catalog
+                .archives
+                .content(location, self.budget)?;
+            if initializer.is_some() {
+                init_bytes += data.len();
+                if init_bytes > initializers::MAX_BYTES {
+                    break;
+                }
+            } else {
+                total += data.len();
+            }
+            ensure!(
+                total <= super::conditional::MAX_BYTES,
+                "SDK source lookup limit exceeded"
+            );
+            let Ok(text) = String::from_utf8(data) else {
+                continue;
+            };
+            let origin = if let Some(instance) = initializer {
+                if !initializers::candidate(&text, name, instance) {
+                    continue;
+                }
+                Origin::Initializer(None)
+            } else {
+                Origin::Compiled
+            };
+            batch.push(
+                Document {
+                    location: location.clone(),
+                    text,
+                },
+                origin,
+            )?;
         }
+        batch.finish()?;
         self.resolve(files, &origins, name, None, rows)
     }
 
@@ -222,6 +256,7 @@ impl Query<'_> {
             contract,
             p,
             budget,
+            ..
         } = *self;
         let graph = &session.data.graph;
         if files.is_empty() {
@@ -232,7 +267,14 @@ impl Query<'_> {
             if db.references_named(name).is_empty() {
                 return Ok(());
             }
-            db = super::bindings::resolve(session, db, graph.methods[key as usize], p, budget)?;
+            db = super::bindings::resolve(
+                session,
+                db,
+                graph.methods[key as usize],
+                &self.receivers,
+                p,
+                budget,
+            )?;
         }
         let target = source_id.or_else(|| {
             db.named(name)
@@ -244,9 +286,15 @@ impl Query<'_> {
             return Ok(());
         };
         let mut resolver = Resolver::new(&db);
+        let mut found = std::collections::BTreeMap::new();
         for (caller, signature, usages) in resolver.library_callers(target, contract, budget)? {
             if let Some(&location) = origins.get(caller.file as usize) {
+                if !matches!(location, Origin::Detached(_)) {
+                    self.initializers
+                        .record(session, &db, caller, &signature, usages, &mut found);
+                }
                 let (key, signature) = match location {
+                    Origin::Initializer(_) => continue,
                     Origin::Detached(file) => (
                         SOURCE + (file * MAX_SYMBOLS) as u32 + caller.local,
                         signature,
@@ -270,6 +318,7 @@ impl Query<'_> {
                 });
             }
         }
+        self.initializers.project(graph, found, rows);
         Ok(())
     }
 }

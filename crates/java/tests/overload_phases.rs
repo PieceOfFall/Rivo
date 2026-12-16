@@ -160,3 +160,33 @@ class Cases {
     assert!(error.to_string().contains("Ambiguous target"), "{error}");
     Ok(())
 }
+
+// Generic supertypes feed framework repository discovery as well as Java navigation.
+#[test]
+fn declared_variables_survive_generic_ancestry_but_raw_subclasses_erase_their_parents() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("Repositories.java"),
+        r#"package db;
+interface Repository<T, K> {}
+class Entry {}
+interface Fixed<K> extends Repository<Entry, K> {}
+interface Typed extends Fixed<String> {}
+interface Raw extends Fixed {}
+"#,
+    )?;
+    let db = Index::new(Project::open(dir.path())?).refresh(&Budget::seconds(5))?;
+    let r = Resolver::new(&db);
+    let parents = |name: &str| r.generic_supertypes(db.types_named(name)[0]);
+    assert!(
+        parents("db.Fixed")
+            .contains(&("db.Repository".into(), vec!["db.Entry".into(), "K".into()]))
+    );
+    assert!(parents("db.Typed").contains(&(
+        "db.Repository".into(),
+        vec!["db.Entry".into(), "String".into()]
+    )));
+    assert!(parents("db.Raw").is_empty());
+    Ok(())
+}

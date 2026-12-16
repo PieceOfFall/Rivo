@@ -1,7 +1,7 @@
 //! The call hierarchy includes virtual dispatch and implicit construction.
 //! Keep the direct site API separate so refactoring only sees precise bindings.
 mod presentation;
-use super::{Direction, Resolver, Ty};
+use super::{Direction, Resolver};
 use crate::SymbolId;
 use anyhow::Result;
 use rivo_core::Budget;
@@ -19,7 +19,10 @@ impl Resolver<'_> {
         let mut counts = BTreeMap::new();
         let db = self.db;
         let sym = db.symbol(target);
-        if idea_compat && sym.kind == Kind::Field {
+        if idea_compat
+            && direction == Direction::Outgoing
+            && matches!(sym.kind, Kind::Field | Kind::Constant)
+        {
             return Ok(vec![]);
         }
         let direct = self.call_sites(target, direction, idea_compat, budget)?;
@@ -75,7 +78,7 @@ impl Resolver<'_> {
                     let uses = if base {
                         let accepted = receivers.get_or_insert_with(|| {
                             db.owner_type(target)
-                                .map(|ty| self.lineage(&Ty::named(db.fqn(ty))))
+                                .map(|ty| self.lineage(&self.declaration_type(ty)))
                                 .unwrap_or_default()
                         });
                         sites

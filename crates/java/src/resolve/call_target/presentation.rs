@@ -27,7 +27,19 @@ impl Snapshot {
 
     pub(in crate::resolve) fn tree_signature(&self, id: SymbolId, strict: bool) -> String {
         let symbol = self.symbol(id);
-        if symbol.kind == Kind::Field {
+        if strict
+            && let Some(owner) = self.owner_type(id)
+            && self.unit(owner.file).is_local_type(owner.local)
+            && !self.symbol(owner).is_anonymous()
+        {
+            let class = &self.symbol(owner).name;
+            return match symbol.kind {
+                Kind::Field | Kind::Constant => format!("{class}.{}", symbol.name),
+                Kind::Constructor => self.display_signature(id, strict),
+                _ => format!("{class}.{}", self.display_signature(id, strict)),
+            };
+        }
+        if matches!(symbol.kind, Kind::Field | Kind::Constant) {
             return self.fqn(id);
         }
         let short = self.display_signature(id, strict);

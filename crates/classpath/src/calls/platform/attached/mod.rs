@@ -1,8 +1,11 @@
 //! SDK attachments may contain tools omitted from the runtime image, or
 //! branches omitted by javac. Resolve their callers for strict incoming
 //! trees without adding them to the editable project reference index.
+mod batch;
 mod bindings;
 mod conditional;
+pub(super) mod fields;
+mod initializers;
 mod memo;
 mod scope;
 
@@ -41,6 +44,7 @@ struct Row {
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum Origin {
     Detached(usize),
+    Initializer(Option<u32>),
     Compiled,
 }
 
@@ -52,6 +56,37 @@ struct Index {
     conditional: Vec<Location>,
     memo: memo::Memo,
     file: Option<super::disk::File>,
+}
+
+/// Overlap the one-time source pass with cold runtime indexing. Nothing is
+/// spawned for outgoing requests or a graph restored from the disk cache.
+pub(super) fn build_with_guards<T>(
+    sources: Option<&Catalog>,
+    budget: &Budget,
+    build: impl FnOnce() -> Result<T>,
+) -> Result<(T, Option<Vec<usize>>)> {
+    let Some(catalog) = sources else {
+        return Ok((build()?, None));
+    };
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .name("rivo-sdk-guards".into())
+            .spawn_scoped(scope, move || {
+                use conditional::guards;
+                guards::scan(catalog, &guards::entries(catalog), budget)
+            });
+        // If a thread cannot be created, scan on demand in Index::load.
+        let graph = build();
+        let hits = match worker {
+            Ok(handle) => Some(
+                handle
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("SDK source scan failed"))??,
+            ),
+            Err(_) => None,
+        };
+        Ok((graph?, hits))
+    })
 }
 
 impl Session {
@@ -121,6 +156,9 @@ impl Session {
         result: &mut Vec<ExternalCall>,
         mut bytes: usize,
     ) -> Result<()> {
+        if keys == [initializers::LEAF] {
+            return Ok(());
+        }
         let mut guard = loop {
             budget.check()?;
             if let Some(guard) = self.data.attached.0.try_lock_for(Duration::from_millis(25)) {
@@ -137,10 +175,29 @@ impl Session {
         for &key in keys {
             budget.check()?;
             dirty |= !index.memo.matches.contains_key(&(key, contract));
-            let rows = index.callers(self, key, contract, p, budget)?;
+            let inputs = if contract { &[][..] } else { result.as_slice() };
+            let rows = index.callers(self, key, contract, p, budget, inputs)?;
+            let graph = &self.data.graph;
+            let restored = rows
+                .iter()
+                .filter(|r| matches!(r.location, Origin::Initializer(_)))
+                .filter_map(|r| initializers::owner(graph, r.key))
+                .collect::<HashSet<_>>();
+            if !restored.is_empty() {
+                result.retain(|r| {
+                    initializers::owner(graph, r.key).is_none_or(|o| !restored.contains(&o))
+                });
+                positions = None;
+            }
             for row in rows.iter() {
                 let loc = match row.location {
                     Origin::Detached(file) => &index.documents[file].location,
+                    Origin::Initializer(_) => {
+                        let Some(loc) = self.source(graph.methods[row.key as usize].owner) else {
+                            continue;
+                        };
+                        loc
+                    }
                     Origin::Compiled => {
                         // The same source body includes live calls already
                         // observed in the class. Do not add those twice.
@@ -170,7 +227,14 @@ impl Session {
                     "SDK hierarchy exceeds limits"
                 );
                 result.push(ExternalCall {
-                    key: row.key,
+                    key: match row.location {
+                        Origin::Initializer(Some(local)) => self
+                            .fields
+                            .lock()
+                            .intern(graph.methods[row.key as usize].owner, local)?,
+                        Origin::Initializer(None) => initializers::LEAF,
+                        _ => row.key,
+                    },
                     signature: row.signature.clone(),
                     file_path,
                     usages: row.usages,
@@ -192,10 +256,11 @@ impl Index {
         contract: bool,
         p: &Project,
         budget: &Budget,
+        compiled: &[ExternalCall],
     ) -> Result<Arc<[Row]>> {
         let query = (key, contract);
         if !self.memo.matches.contains_key(&query) {
-            let rows = self.resolve(session, key, contract, p, budget)?;
+            let rows = self.resolve(session, key, contract, p, budget, compiled)?;
             let size = memo::size(&rows);
             ensure!(size <= MAX_RESULT_BYTES, "Too many SDK source callers");
             if self.memo.matches.len() >= 2048 || self.memo.bytes + size > MAX_RESULT_BYTES {

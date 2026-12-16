@@ -77,6 +77,23 @@ impl<'a> Sdk<'a> {
         self.archive(&out.join("source"), "src.zip")
     }
 
+    pub fn install_source(&self, filename: &str, text: &str) -> Result<()> {
+        let src = self.work.join("source");
+        let path = src.join("sample").join(filename);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(&path, text)?;
+        assert!(
+            Command::new(self.jdk.join("bin/javac"))
+                .current_dir(self.work)
+                .args(["-proc:none", "-d", "."])
+                .arg(path)
+                .status()?
+                .success()
+        );
+        self.archive(self.work, "jre/lib/rt.jar")?;
+        self.archive(&src, "src.zip")
+    }
+
     pub fn install(&self, name: &str) -> Result<()> {
         let out = self.work.join(name);
         fs::create_dir(&out)?;

@@ -29,7 +29,7 @@ impl File {
         file.limit = 8 << 20;
         let mut hasher = blake3::Hasher::new();
         hasher.update(file.revision.as_bytes());
-        hasher.update(b"source-bindings-v3");
+        hasher.update(b"source-bindings-v10");
         // Library order can affect name visibility, even when all
         // navigable origins are in the SDK sources.
         for root in archives {
@@ -49,7 +49,7 @@ impl File {
             .join("sdk-calls-v1")
             .join(id.as_str());
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"class-attributes-v9");
+        hasher.update(b"class-attributes-v12");
         for root in roots {
             hasher.update(root.path.as_os_str().as_encoded_bytes());
             hasher.update(&[0]);
@@ -100,19 +100,24 @@ impl File {
     }
 }
 
-pub(super) fn load(roots: &[Root], budget: &Budget) -> Result<Graph> {
-    let Some(file) = File::for_roots(roots) else {
-        return build::build(roots, budget);
-    };
-    if let Some(graph) = file.read::<Graph>()
+pub(super) fn load(
+    roots: &[Root],
+    sources: Option<&super::Catalog>,
+    budget: &Budget,
+) -> Result<(Graph, Option<Vec<usize>>)> {
+    let file = File::for_roots(roots);
+    if let Some(graph) = file.as_ref().and_then(File::read::<Graph>)
         && graph.valid(roots.len())
     {
         budget.check()?;
-        return Ok(graph);
+        return Ok((graph, None));
     }
     budget.check()?;
-    let graph = build::build(roots, budget)?;
-    let _ = file.write(&graph, budget);
+    let (graph, guards) =
+        super::attached::build_with_guards(sources, budget, || build::build(roots, budget))?;
+    if let Some(file) = file {
+        let _ = file.write(&graph, budget);
+    }
     budget.check()?;
-    Ok(graph)
+    Ok((graph, guards))
 }

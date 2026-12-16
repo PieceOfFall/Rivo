@@ -24,13 +24,27 @@ pub(super) enum Query {
 pub(super) struct Session {
     data: Arc<cache::Data>,
     catalog: Arc<Catalog>,
+    initial_guards: Option<Vec<usize>>,
+    fields: parking_lot::Mutex<attached::fields::Slots>,
 }
 
 impl Session {
-    pub(super) fn new(libraries: &Libraries, p: &Project, budget: &Budget) -> Result<Self> {
+    pub(super) fn new(
+        libraries: &Libraries,
+        p: &Project,
+        direction: Direction,
+        budget: &Budget,
+    ) -> Result<Self> {
         let catalog = libraries.index(p, budget)?;
-        let data = libraries.calls.load(budget)?;
-        Ok(Self { catalog, data })
+        let sources =
+            (direction == Direction::Incoming && catalog.sdk_sources).then_some(catalog.as_ref());
+        let (data, initial_guards) = libraries.calls.load(sources, budget)?;
+        Ok(Self {
+            catalog,
+            data,
+            initial_guards,
+            fields: Default::default(),
+        })
     }
 
     fn source(&self, owner: u32) -> Option<&crate::archive::Location> {
@@ -88,6 +102,11 @@ impl Session {
         p: &Project,
         budget: &Budget,
     ) -> Result<Vec<ExternalCall>> {
+        if let Query::Member(CallKey::External(key)) = query
+            && attached::fields::is_field(key)
+        {
+            return self.field_callers(key, p, budget);
+        }
         let graph = &self.data.graph;
         let mut counts = BTreeMap::<String, (u32, usize)>::new();
         let mut bytes = 0;

@@ -103,6 +103,7 @@ impl rivo_java::CallProvider for Visibility<'_> {
             self.platform = Some(super::platform::Session::new(
                 self.libraries,
                 self.project,
+                direction,
                 self.budget,
             )?);
         }

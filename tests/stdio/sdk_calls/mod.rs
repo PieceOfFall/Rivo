@@ -3,6 +3,8 @@
 mod conditional;
 mod dispatch;
 mod fixture;
+mod initializers;
+mod lookups;
 use super::Client;
 use anyhow::{Context, Result};
 use serde_json::json;

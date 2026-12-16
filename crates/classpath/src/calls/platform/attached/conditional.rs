@@ -1,6 +1,7 @@
 //! A constant field can erase invocations from an otherwise compiled class.
 //! Keep only a short list of suspect source units per JVM method name. The
 //! Java resolver checks every selected file before it can contribute an edge.
+pub(super) mod guards;
 use super::{HashMap, HashSet, Location, Session};
 use anyhow::{Result, ensure};
 use rivo_core::Budget;
@@ -8,7 +9,11 @@ use rivo_core::Budget;
 pub(super) const MAX_BYTES: usize = 32 << 20;
 pub(super) const MAX_NAMES: usize = 256 * 1024;
 
-pub(super) fn files(session: &Session, budget: &Budget) -> Result<Vec<Location>> {
+pub(super) fn files<'a>(
+    session: &'a Session,
+    extra: impl Iterator<Item = &'a Location>,
+    budget: &Budget,
+) -> Result<Vec<Location>> {
     let graph = &session.data.graph;
     let mut seen = HashSet::new();
     let mut files = Vec::new();
@@ -39,6 +44,14 @@ pub(super) fn files(session: &Session, budget: &Budget) -> Result<Vec<Location>>
         files.len() <= super::MAX_FILES,
         "Too many conditional SDK sources"
     );
+    for loc in extra {
+        if files.len() == super::MAX_FILES {
+            break;
+        }
+        if seen.insert(loc) {
+            files.push(loc.clone());
+        }
+    }
     Ok(files)
 }
 

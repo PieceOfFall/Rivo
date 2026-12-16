@@ -63,6 +63,40 @@ impl Graph {
         Ok(direct)
     }
 
+    // A sibling can inherit a declaration on the target's own parent
+    // chain. A bare call to that declaration is visible to a root search,
+    // but explicit calls through the sibling and its own overrides are not.
+    fn inherited_base(&self, target: Method, owner: u32, bases: &HashSet<u32>) -> bool {
+        if bases.contains(&owner) {
+            return false;
+        }
+        let mut search = vec![owner];
+        let mut next = 0;
+        while let Some(&class) = search.get(next) {
+            if bases.contains(&class) {
+                return true;
+            }
+            if self.declared(class, target.name).iter().any(|&id| {
+                let m = self.methods[id as usize];
+                m.virtual_method() && self.matches(target, class, m.descriptor)
+            }) {
+                return false;
+            }
+            if let Some(info) = self.class(class) {
+                for &parent in &info.parents {
+                    if search.len() == 128 {
+                        return false;
+                    }
+                    if !search.contains(&parent) {
+                        search.push(parent);
+                    }
+                }
+            }
+            next += 1;
+        }
+        false
+    }
+
     /// Bytecode does not distinguish a bare call from this.m(). Select
     /// only possible self calls to overrides for a Java source check.
     pub(in super::super) fn receiver_sources(
@@ -70,7 +104,12 @@ impl Graph {
         target: Method,
         budget: &Budget,
     ) -> Result<Vec<u32>> {
-        if self.bases(target, budget)?.is_empty() {
+        let bases = self
+            .bases(target, budget)?
+            .into_iter()
+            .map(|m| m.owner)
+            .collect::<HashSet<_>>();
+        if bases.is_empty() {
             return Ok(Vec::new());
         }
         let types = self.subtypes(target, budget)?;
@@ -83,9 +122,9 @@ impl Graph {
             let caller = self.methods[call.caller as usize];
             if !call.special()
                 && call.owner == caller.owner
-                && types.contains(&call.owner)
                 && !direct.contains(&call.owner)
                 && self.matches(target, call.owner, call.descriptor())
+                && (types.contains(&call.owner) || self.inherited_base(target, call.owner, &bases))
             {
                 owners.push(call.owner);
             }

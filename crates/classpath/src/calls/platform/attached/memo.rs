@@ -9,6 +9,7 @@ use std::{collections::HashMap, sync::Arc};
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Memo {
+    guards: Vec<usize>,
     pub by_name: HashMap<u32, Vec<usize>>,
     pub matches: HashMap<(u32, bool), Arc<[Row]>>,
     #[serde(skip)]
@@ -49,6 +50,10 @@ impl Memo {
                         || r.signature.is_empty()
                         || match r.location {
                             Origin::Detached(f) => f >= detached || source_file(r.key) != Some(f),
+                            Origin::Initializer(field) => {
+                                field.is_some_and(|v| v as usize >= MAX_SYMBOLS)
+                                    || super::initializers::owner(graph, r.key).is_none()
+                            }
                             Origin::Compiled => !valid_method(r.key),
                         }
                 })
@@ -63,19 +68,48 @@ impl Memo {
 impl Index {
     pub(super) fn load(session: &Session, budget: &Budget) -> Result<Self> {
         let documents = session.documents(budget)?;
-        let conditional = conditional::files(session, budget)?;
+        let locations = conditional::guards::entries(&session.catalog);
         let file = disk::File::sources(&session.data.roots, &session.catalog.archives.roots);
         let cached = file
             .as_ref()
             .and_then(disk::File::read::<Memo>)
-            .and_then(|m| m.checked(session, conditional.len(), documents.len()));
+            .filter(|m| {
+                m.guards.len() <= super::MAX_FILES
+                    && m.guards.last().is_none_or(|i| *i < locations.len())
+                    && m.guards.windows(2).all(|w| w[0] < w[1])
+            });
         budget.check()?;
-        let memo = match cached {
-            Some(memo) => memo,
-            None => Memo {
-                by_name: conditional::select(session, &conditional, budget)?,
-                ..Default::default()
-            },
+        let files = |ids: &[usize]| {
+            let extra = ids
+                .iter()
+                .map(|&i| locations[i])
+                .filter(|loc| !documents.iter().any(|d| &d.location == *loc));
+            conditional::files(session, extra, budget)
+        };
+        let loaded = if let Some(memo) = cached {
+            let compiled = files(&memo.guards)?;
+            memo.checked(session, compiled.len(), documents.len())
+                .map(|m| (compiled, m))
+        } else {
+            None
+        };
+        let (conditional, memo) = if let Some(pair) = loaded {
+            pair
+        } else {
+            let guards = match &session.initial_guards {
+                Some(hits) => hits.clone(),
+                None => conditional::guards::scan(&session.catalog, &locations, budget)?,
+            };
+            let compiled = files(&guards)?;
+            let by_name = conditional::select(session, &compiled, budget)?;
+            (
+                compiled,
+                Memo {
+                    guards,
+                    by_name,
+                    ..Default::default()
+                },
+            )
         };
         Ok(Self {
             catalog: Arc::downgrade(&session.catalog),

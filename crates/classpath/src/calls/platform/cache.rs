@@ -35,7 +35,11 @@ fn archives(budget: &Budget) -> Result<Vec<Root>> {
 }
 
 impl Cache {
-    pub(super) fn load(&self, budget: &Budget) -> Result<Arc<Data>> {
+    pub(super) fn load(
+        &self,
+        sources: Option<&super::Catalog>,
+        budget: &Budget,
+    ) -> Result<(Arc<Data>, Option<Vec<usize>>)> {
         let roots = archives(budget)?;
         let mut slot = loop {
             budget.check()?;
@@ -52,9 +56,9 @@ impl Cache {
                 .all(|(a, b)| a.path == b.path && a.stamp == b.stamp)
         {
             *used = Instant::now();
-            return Ok(data.clone());
+            return Ok((data.clone(), None));
         }
-        let graph = disk::load(&roots, budget)?;
+        let (graph, guards) = disk::load(&roots, sources, budget)?;
         for root in &roots {
             budget.check()?;
             ensure!(
@@ -68,7 +72,7 @@ impl Cache {
             attached: Default::default(),
         });
         *slot = Some((Instant::now(), data.clone()));
-        Ok(data)
+        Ok((data, guards))
     }
     pub(crate) fn release_if_idle(&self, duration: Duration) {
         if let Some(mut slot) = self.0.try_lock()

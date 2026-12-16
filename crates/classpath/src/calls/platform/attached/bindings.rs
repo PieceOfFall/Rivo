@@ -26,6 +26,7 @@ pub(super) fn resolve(
     session: &Session,
     mut db: Snapshot,
     method: Method,
+    receivers: &[u32],
     project: &Project,
     budget: &Budget,
 ) -> Result<Snapshot> {
@@ -39,7 +40,8 @@ pub(super) fn resolve(
         symbols: 0,
     };
     let graph = &session.data.graph;
-    let types = graph.subtypes(method, budget)?;
+    let mut types = graph.subtypes(method, budget)?;
+    types.extend(receivers);
     let mut pending = vec![method.owner];
     for pass in 0..=3 {
         let extra = scope.expand(pending, pass == 0)?;

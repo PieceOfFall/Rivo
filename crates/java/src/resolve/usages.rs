@@ -1,4 +1,4 @@
-use super::{Bindings, Definition, Resolver, Ty};
+use super::{Bindings, Definition, Resolver};
 use crate::{RefId, SymbolId};
 use anyhow::{Result, ensure};
 use rivo_core::Budget;
@@ -103,7 +103,7 @@ impl Resolver<'_> {
         {
             return false;
         }
-        let child_ty = Ty::named(db.fqn(sub));
+        let child_ty = self.declaration_type(sub);
         let Some((_, parent_ty, _)) = self
             .lineage(&child_ty)
             .into_iter()
@@ -143,7 +143,7 @@ impl Resolver<'_> {
             return false;
         }
         for (base, _, _) in self
-            .lineage(&Ty::named(self.db.fqn(owner)))
+            .lineage(&self.declaration_type(owner))
             .into_iter()
             .skip(1)
         {
@@ -178,7 +178,7 @@ impl Resolver<'_> {
                 if candidate == target || !sym.kind.is_type() || sym.parents.is_empty() {
                     continue;
                 }
-                let t = Ty::named(self.db.fqn(candidate));
+                let t = self.declaration_type(candidate);
                 if self.lineage(&t).iter().any(|(base, _, _)| *base == target) {
                     found.push(candidate);
                 }
@@ -219,8 +219,11 @@ impl Resolver<'_> {
         let db = self.db;
         let mut calls = BTreeMap::<SymbolId, Vec<RefId>>::new();
         let kind = db.symbol(target).kind;
+        let field = idea_compat
+            && direction == Direction::Incoming
+            && matches!(kind, Kind::Field | Kind::Constant);
         ensure!(
-            kind.callable() || kind.is_type(),
+            kind.callable() || kind.is_type() || field,
             "Expected a callable or type"
         );
         if direction == Direction::Incoming {
@@ -248,10 +251,15 @@ impl Resolver<'_> {
             }
             for reference in incoming {
                 let r = db.reference(reference);
-                if !matches!(
-                    r.kind,
-                    UseKind::Call | UseKind::New | UseKind::MethodRef | UseKind::MethodLookup
-                ) {
+                let eligible = if field {
+                    r.kind == UseKind::Value
+                } else {
+                    matches!(
+                        r.kind,
+                        UseKind::Call | UseKind::New | UseKind::MethodRef | UseKind::MethodLookup
+                    )
+                };
+                if !eligible {
                     continue;
                 }
                 let Some(local) = r.owner() else { continue };
@@ -260,7 +268,10 @@ impl Resolver<'_> {
                     local,
                 };
                 let kind = db.symbol(owner).kind;
-                if kind.callable() || kind.is_type() || (idea_compat && kind == Kind::Field) {
+                if kind.callable()
+                    || kind.is_type()
+                    || (idea_compat && matches!(kind, Kind::Field | Kind::Constant))
+                {
                     calls.entry(owner).or_default().push(reference);
                 } else if let Some(class) = db.owner_type(owner) {
                     calls.entry(class).or_default().push(reference);

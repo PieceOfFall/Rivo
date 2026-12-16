@@ -54,7 +54,7 @@
 
 ### 嵌套类和调用接收者
 
-Java 语法缓存 v35 保存命名构造器引用的类型标识符和 `new` 关键字位置。函数接口给出形参列表，解析器在当前快照中选择重载。改名仍然使用原有的类名绑定。数组构造引用不关联普通构造器。
+Java 语法缓存 v36 保存接口常量的初始化归属、命名构造器引用的类型标识符和 `new` 关键字位置。函数接口给出形参列表，解析器在当前快照中选择重载。改名仍然使用原有的类名绑定。数组构造引用不关联普通构造器。
 
 语法缓存从 v34 开始保留 `TypeName.this` 的限定名。[外层实例查找](../crates/java/src/resolve/enclosing.rs)按声明链逐层检查，遇到静态边界停止访问外层实例。内部类有同名方法时，即便参数不匹配也不能跳到被遮蔽的外层方法。改名和导航共用声明绑定。
 
@@ -114,21 +114,29 @@ Java 语法缓存 v35 保存命名构造器引用的类型标识符和 `new` 关
 
 严格模式的[调用目标查找](../crates/java/src/resolve/call_target/query.rs)先匹配声明和参数。歧义提示采用缩短的显示签名，参数多于七个时仍保留完整类型供重载判定。按名字查找时，[类路径层](../crates/classpath/src/members/window.rs)计算类型占用的候选名额，[Java 层](../crates/java/src/index/search/calls.rs)按剩余名额排列成员。字段占用名额，但不会成为调用入口。裸名称可以跨单词首字母缩写。带限定名的查询另外匹配类名和成员名。调用层次的缩写规则只用于选择只读查询入口。
 
+[Java 泛型解析](../crates/java/src/resolve/types/generics.rs)区分声明中的类型变量、调用处的显式实参和省略参数的原始类型。原始类型上的类变量取最左边的上界，未声明界限时取 `Object`。原始类型的父类和接口也按擦除规则处理。类内部的 `this`、`super`、覆写判定和框架的泛型父接口查询保留声明中的类型变量。
+
 ### SDK 调用索引
 
 [运行时归档](../crates/classpath/src/calls/platform/cache.rs)由选中的 JDK 提供。JDK 8 读取 rt.jar 和运行时目录里的 JAR，同时搜索工具和管理库中的调用方。模块化 JDK 优先用 jmods，缺少模块归档时可以通过[运行时镜像](../crates/classpath/src/jimage)读取 lib/modules。支持普通镜像及 jlink 的 zip 压缩，限定索引表大小、偏移与单个类的展开长度。旧版 compact-cp 编码暂未覆盖。
 
-兼容模式需要展开 SDK 方法或已确认覆写的 SDK 契约时，才构建[只读调用关系](../crates/classpath/src/calls/platform)。按方法名组织 JVM 调用指令和声明，再按接收者、描述符和泛型桥接方法筛选。类名、描述符和泛型签名在表内复用。父类提供的接口实现也会参与分派。[源码位置](../crates/classpath/src/calls/platform/mod.rs)参考 SourceFile 属性与实际源文件。异常表和行号表用于合并 javac 生成的 finally 副本。缺少行号表时保留字节码中的次数。
+兼容模式需要展开 SDK 方法或已确认覆写的 SDK 契约时，才构建[只读调用关系](../crates/classpath/src/calls/platform)。按方法名组织 JVM 调用指令，按方法名和声明类排列成员，再按接收者、描述符和泛型桥接方法筛选。类名、描述符和泛型签名在表内复用。父类提供的接口实现也会参与分派。[源码位置](../crates/classpath/src/calls/platform/mod.rs)参考 SourceFile 属性与实际源文件。异常表和行号表用于合并 javac 生成的 finally 副本。缺少行号表时保留字节码中的次数。
 
 入向查询优先采用 SDK 源码附件中的调用位置，出向的实现列表可包含只有类文件的条目。多个匿名实现共用显示签名时，优先选择实现同一接口的宿主，再按源码可用性和归档顺序选代表。合计次数与单个代表的位置分开计算。不同索引顺序仍可能让 IDEA 选择另一个文件。
 
 有些 JDK 附带工具类或其他平台的源码，却没有相应的运行时类。严格模式查询 SDK 入向调用时，[源码附件](../crates/classpath/src/calls/platform/attached)按包名和 SourceFile 去重，最多读取 2,048 份缺少运行时类的源码，合计 8 MiB。名称命中只选出待解析文件。[接收者绑定](../crates/classpath/src/calls/platform/attached/bindings.rs)补充所需的字段、类型和继承链，再由 Java 解析器确认调用。沿路径进入仅存于源码中的声明后，只在当前文件中追踪。源码不会进入工程索引或重构范围。结果缓存按 SDK 和源码归档版本隔离，最多 2,048 个查询，记录与签名合计最多 4 MiB。单独替换 src.zip 也会使旧结果失效。
 
-编译器可能删去常量控制的分支。[候选筛选](../crates/classpath/src/calls/platform/attached/conditional.rs)读取带 `ConstantValue` 的布尔字段，也考虑可继承常量的子类。按源码文件统计疑似调用和声明的名称，扣除字节码已覆盖的次数。对剩余文件按批解析，核对调用目标、重载和所属方法，再以同一个 JVM 方法为键保留两种结果中较大的次数。内部类构造器先剔除隐式参数。筛选最多覆盖 2,048 份文件、32 MiB 源码和 262,144 对文件与名称，单批达到 768 KiB 前换批，单个大文件单独处理。纯字面量条件及其他类的常量可能漏检。
+在兼容模式下，入向树的类初始化、字段和构造器要能分别展开。图中按方法名和声明类二分查找重载。[初始化器归属](../crates/classpath/src/calls/platform/attached/initializers.rs)只检查有对应字节码调用的最多 256 个类，额外解析上限为 6 MiB。[源码筛选](../crates/classpath/src/calls/platform/attached/initializers/filter.rs)跳过只在显式方法体内出现的名字。Java 解析器核对剩余调用与 `<clinit>`、显式构造器和重复拷贝的实例初始化语句。次数无法配平时保留字节码结果。
+
+[字段路径](../crates/classpath/src/calls/platform/attached/fields.rs)在本次遍历中分配临时编号。持久缓存只记录所属类及符号在源文件中的位置编号。重新跟随 `treePath` 会核对当前源码，并查找同一编译单元内的读、写与其他初始化语句。局部类通过 `InnerClasses` 的声明名和 `EnclosingMethod` 的宿主匹配，不能唯一匹配时不猜测。SDK 字段不会进入可写工程快照。
+
+编译器可能删去常量控制的分支。[候选筛选](../crates/classpath/src/calls/platform/attached/conditional.rs)读取带 `ConstantValue` 的布尔字段，也考虑可继承常量的子类。按源码文件统计疑似调用和声明的名称，扣除字节码已覆盖的次数。对剩余文件按批解析，核对调用目标、重载和所属方法，再以同一个 JVM 方法为键保留两种结果中较大的次数。内部类构造器先剔除隐式参数。筛选最多覆盖 2,048 份文件、32 MiB 源码和 262,144 对文件与名称，单批达到 768 KiB 前换批，单个大文件单独处理。另对 SDK 归档做一次[条件初筛](../crates/classpath/src/calls/platform/attached/conditional/guards.rs)，覆盖常见布尔字面量和形如 `Flags.TRACE` 的限定字段。最多检查 40,000 份 Java 源码、256 MiB 内容，只记录文件序号。复杂表达式、静态导入或超出限额的文件可能漏检。
+
+首次构建入向调用图时，源码初筛与运行时归档处理可以同时进行。命中源码缓存时复用候选表。[源码解析](../crates/classpath/src/calls/platform/attached/batch.rs)每批最多 12 份文件、384 KiB。只有一份文件、合计不足 32 KiB 或无法启动辅助线程时顺序解析。其余批次按源码字节数平分工作，由请求线程和一个临时辅助线程处理。单个超限文件单独解析。按输入次序合并结果，让任务完成顺序不影响编号、错误顺序或后续解析范围。
 
 [源码调用缓存](../crates/classpath/src/calls/platform/attached/memo.rs)独立于运行时调用图。每个 JDK 最多一份 8 MiB 文件，按运行时归档、源码和类路径版本校验。缓存存放候选编号和调用结果。文件位置每次根据当前项目重新生成。版本、摘要或编号范围不通过校验时重建，写入失败时仍可使用内存结果。
 
-[反射查找](../crates/classpath/src/classfile/reflection.rs)识别直接类常量和旧版编译器缓存的类常量，检查方法名、形参数组、分支落点和访问级别。每次查找最多识别 32 个参数，单个 SDK 最多 65,536 个查找点。遇到动态值、未知控制流或不完整的常量不推断目标。[Lambda 绑定](../crates/classpath/src/classfile/view/lambdas.rs)读取引导方法表，只有唯一宿主才能接收合成方法里的调用点。[资源清理](../crates/classpath/src/classfile/cleanup.rs)利用异常表、接收者槽位和受抑制异常的处理分支区分显式调用和成对的自动关闭。以上步骤只读类文件，不执行类初始化器或引导方法。
+[反射查找](../crates/classpath/src/classfile/reflection.rs)识别直接类常量、旧版编译器缓存的类常量和单参数 `Class.forName` 的固定类名。局部变量只回溯同一段直线代码中的最多 64 条指令。解析时检查方法名、形参数组、分支落点和访问级别。每次查找最多识别 32 个参数，单个 SDK 最多 65,536 个查找点。遇到动态值、未知控制流或不完整的常量不推断目标。[Lambda 绑定](../crates/classpath/src/classfile/view/lambdas.rs)读取引导方法表，只有唯一宿主才能接收合成方法里的调用点。[资源清理](../crates/classpath/src/classfile/cleanup.rs)利用异常表、接收者槽位和受抑制异常的处理分支区分显式调用和成对的自动关闭。以上步骤只读类文件，不执行类初始化器或引导方法。
 
 [归档读取线程](../crates/classpath/src/calls/platform/build/archives.rs)解压一批后直接交给索引线程，通道不排队。每批最多 32 个类，累计达到 256 KiB 即交接。单个类仍可能超过这一阈值。只有索引线程能分配编号，避免解压速度影响结果顺序。任一侧取消或失败时，关闭通道并等待线程退出，不保存未完成的调用图。
 

@@ -85,7 +85,7 @@ impl Resolver<'_> {
 
     pub fn constructor_delegate(&mut self, caller: SymbolId) -> Option<SymbolId> {
         let class = self.constructor_owner(caller)?;
-        let current = Ty::named(self.db.fqn(class));
+        let current = self.declaration_type(class);
         let (same, args) = match self.db.unit(caller.file).constructor_call(caller.local) {
             Some(ConstructorCall::Source { current, arguments }) => (*current, arguments.as_ref()),
             Some(ConstructorCall::Binary { delegate, .. }) => {

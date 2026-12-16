@@ -1,3 +1,4 @@
+mod generics;
 mod inherited;
 pub(super) mod qualification;
 use super::Resolver;
@@ -227,23 +228,26 @@ impl Resolver<'_> {
             _ => None,
         }
     }
-    pub(super) fn class_params(&self, class: SymbolId, ty: &Ty) -> Bindings {
-        self.db
-            .symbol(class)
-            .type_params
-            .iter()
-            .cloned()
-            .zip(ty.args.iter().cloned())
-            .collect()
-    }
     pub(super) fn immediate_parents(&self, id: SymbolId, ty: &Ty) -> Vec<Ty> {
-        let bindings = self.class_params(id, ty);
+        let raw = self.is_raw(id, ty);
+        let bindings = if raw {
+            Bindings::new()
+        } else {
+            self.class_params(id, ty)
+        };
         let sym = self.db.symbol(id);
         sym.parents
             .iter()
             // A method's start can precede local superclasses declared in the
             // same block. Resolve in the scope of the extending type.
             .map(|p| {
+                // A raw class inherits the erased superclass and interfaces
+                // even when the declaration uses fixed type arguments.
+                let p = if raw {
+                    p.split_once('<').map_or(p.as_str(), |(base, _)| base)
+                } else {
+                    p
+                };
                 self.parse_ty(id.file, sym.owner, p, &bindings, sym.at.start, 0)
                     .unwrap_or_default()
             })

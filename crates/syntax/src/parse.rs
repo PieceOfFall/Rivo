@@ -182,7 +182,8 @@ pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
         };
         // A Java field declaration can contain multiple declarators.
         // Each initializer belongs to its field, even on a shared line.
-        let fields = lang == Lang::Java && node.kind() == "field_declaration";
+        let fields = lang == Lang::Java
+            && matches!(node.kind(), "field_declaration" | "constant_declaration");
         let mut declared = before..extract.unit.symbols.len();
         let start = stack.len();
         for kid in node

@@ -1,8 +1,8 @@
 """Java call hierarchy project builders and MCP probes."""
 from typing import NamedTuple, Callable
 from . import (acronyms, anonymous, archive_members, candidates, chains, collisions, constructor_members,
-               constructor_origins, constructors, fragments, identity, long_signatures, methods, pairs, qualifiers, receivers, reflection,
-               reflection_details, resources, sdk_pages, sdk_reflection, sdk_sources, suffix, targets, unnamed, unqualified, window)
+               constructor_origins, constructors, field_readers, fragments, identity, long_signatures, methods, pairs, qualifiers, raw_types, receivers, reflection,
+               reflection_details, resources, siblings, sdk_initializers, sdk_pages, sdk_reflection, sdk_sources, suffix, targets, unnamed, unqualified, window)
 
 
 class Suite(NamedTuple):
@@ -48,6 +48,12 @@ SUITES = {
                                   'Signatures and paths with eight or more parameters'),
     'call-sdk-sources': Suite(sdk_sources.extend, sdk_sources.cases,
                               'Incoming paths in SDK source-only attachments'),
+    'call-raw-types': Suite(raw_types.extend, raw_types.cases, 'Java 8 raw types and bounded methods'),
+    'call-siblings': Suite(siblings.extend, siblings.cases, 'Inherited methods through sibling classes'),
+    'call-field-readers': Suite(field_readers.extend, field_readers.cases,
+                                'Follow field initializers into reads and writes'),
+    'call-sdk-initializers': Suite(sdk_initializers.extend, sdk_initializers.cases,
+                                   'Caller ownership of Java fields and initializer blocks'),
     'call-sdk-pages': Suite(sdk_pages.extend, sdk_pages.cases,
                             'Paged Java 8 SDK incoming hierarchies'),
     'call-sdk-reflection': Suite(sdk_reflection.extend, sdk_reflection.cases,

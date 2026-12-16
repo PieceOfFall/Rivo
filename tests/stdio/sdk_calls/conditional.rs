@@ -105,3 +105,70 @@ fn conditional_sdk_calls_have_binary_identity_and_source_usage_counts() -> Resul
     assert!(!compiled.contains("trace()"), "{compiled}");
     Ok(())
 }
+
+const CONDITIONAL: &str = r#"package sample;
+class Events {
+    static void record(int code) {}
+    static void record(String id) {}
+}
+class Monitor {
+    void off() { if (false) Events.record(0); }
+    void guard(boolean enabled) {
+        if (false && enabled) {
+            Events.record(1);
+            Events.record(2);
+        }
+    }
+    void inner() { if (false) Events.record("other"); }
+    void ignored() { String text = "if (false) Events.record(7)"; }
+    // void fake() { if(false) Events.record(8); }
+    void entry() { off(); }
+}
+"#;
+
+#[test]
+fn literal_and_qualified_conditions_recover_only_bound_calls() -> Result<()> {
+    let Some(home) = std::env::var_os("JAVA_HOME") else {
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    let sdk = fixture::Sdk::new(Path::new(&home), dir.path())?;
+    sdk.install_source(
+        "Config.java",
+        "package sample; class Config { static final boolean ENABLED=false, SILENT=true; }",
+    )?;
+    sdk.install_source("Events.java", CONDITIONAL)?;
+    sdk.install_source(
+        "Reporter.java",
+        r#"package sample;
+class Reporter {
+    void external() { if (Config.ENABLED) Events.record(3); }
+    void mixed() { Events.record(4); if (Config.ENABLED) Events.record(5); }
+    void negative() { if (!Config.SILENT) Events.record(6); }
+}"#,
+    )?;
+    let app = dir.path().join("app");
+    fs::create_dir(&app)?;
+    fs::write(app.join("Main.java"), "class Main {}")?;
+    let mut client = sdk.start(&app)?;
+    let target = "sample.Events.record(int)";
+    let root = incoming(&mut client, 2, target, &[])?;
+    for part in [
+        "off() [filePath",
+        "guard(boolean) [2 usages",
+        "external() [filePath",
+        "mixed() [2 usages",
+        "negative() [filePath",
+    ] {
+        assert!(root.contains(part), "{part}\n{root}");
+    }
+    assert_eq!(root.matches("treePath=[\"").count(), 5, "{root}");
+    let other = incoming(&mut client, 3, "sample.Events.record(String)", &[])?;
+    assert!(other.contains("sample.Monitor.inner()"), "{other}");
+    assert_eq!(other.matches("treePath=[\"").count(), 1, "{other}");
+    let mut restarted = sdk.start(&app)?;
+    assert_eq!(incoming(&mut restarted, 2, target, &[])?, root);
+    let entry = incoming(&mut restarted, 3, target, &["sample.Monitor.off()"])?;
+    assert!(entry.contains("sample.Monitor.entry()"), "{entry}");
+    Ok(())
+}

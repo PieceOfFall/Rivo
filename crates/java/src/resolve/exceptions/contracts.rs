@@ -57,7 +57,7 @@ impl Resolver<'_> {
             .map(|p| self.ty(id.file, method.owner, &p.ty, &Bindings::new()))
             .collect::<Vec<_>>();
         let release = self.db.release(id.file);
-        let ty = Ty::named(self.db.fqn(owner));
+        let ty = self.declaration_type(owner);
         for (base, base_ty, level) in self.lineage(&ty) {
             if level > 0 {
                 for (local, s) in self.db.unit(base.file).symbols.iter().enumerate() {

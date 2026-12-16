@@ -76,3 +76,58 @@ fn sdk_dispatch_counts_direct_references_once_per_root_contract() -> Result<()> 
     );
     Ok(())
 }
+
+#[test]
+fn a_bare_inherited_call_uses_the_base_declaration_in_other_branches() -> Result<()> {
+    let Some(home) = std::env::var_os("JAVA_HOME") else {
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    let sdk = fixture::Sdk::new(Path::new(&home), dir.path())?;
+    sdk.install_source(
+        "Branches.java",
+        include_str!("../../fixtures/navigation/siblings/Branches.java"),
+    )?;
+    let app = dir.path().join("app");
+    fs::create_dir(&app)?;
+    fs::write(app.join("Main.java"), "class Main {}")?;
+    let mut client = sdk.start(&app)?;
+    let root = incoming(&mut client, 2, "sample.First.act", &[])?;
+    for part in [
+        "bare() [filePath",
+        "implicit() [filePath",
+        "left(First) [2 usages",
+        "mixed(Second) [filePath",
+        "own() [2 usages",
+        "plain() [filePath",
+        "through(Target) [filePath",
+    ] {
+        assert!(root.contains(part), "{part}\n{root}");
+    }
+    assert_eq!(root.matches("treePath=[\"").count(), 7, "{root}");
+    for excluded in [
+        "explicit(",
+        "parent(",
+        "peer(",
+        "self(",
+        "child(",
+        "right(",
+        "Unrelated",
+    ] {
+        assert!(!root.contains(excluded), "{root}");
+    }
+    let deeper = incoming(
+        &mut sdk.start(&app)?,
+        2,
+        "sample.First.act",
+        &["sample.Second.implicit()"],
+    )?;
+    assert!(deeper.contains("sample.Second.call()"), "{deeper}");
+    let other = incoming(&mut client, 3, "sample.Unrelated.act", &[])?;
+    assert!(
+        !other.contains("implicit()") && !other.contains("bare()"),
+        "{other}"
+    );
+    assert_eq!(other.matches("treePath=[\"").count(), 3, "{other}");
+    Ok(())
+}
