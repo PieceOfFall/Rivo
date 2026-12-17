@@ -11,3 +11,10 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 jni.workspace = true
+
+[dev-dependencies]
+rivo-jdwp.workspace = true
+
+[[example]]
+name = "idea-reference"
+path = "../../tools/compat/navigation/reference/rust/main.rs"

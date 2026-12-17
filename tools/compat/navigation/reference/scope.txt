@@ -1,0 +1,267 @@
+lib/intellij.libraries.fastutil.jar
+    it/unimi/dsi/fastutil HashCommon
+    it/unimi/dsi/fastutil/objects Object2ObjectOpenCustomHashMap
+
+lib/intellij.platform.analysis.impl.jar
+    com/intellij/codeInsight TargetElementEvaluatorEx2 TargetElementUtilBase
+    com/intellij/openapi/roots/impl LibraryScopeCache
+
+lib/intellij.platform.analysis.jar
+    com/intellij/openapi/vfs/newvfs ArchiveFileSystem
+    com/intellij/psi Weigher WeighingComparable WeighingService
+
+lib/intellij.platform.concurrency.jar
+    com/intellij/concurrency ConcurrentCollectionFactory
+
+lib/intellij.platform.core.impl.jar
+    com/intellij/concurrency ConcurrencyUtils JobLauncher
+    com/intellij/extapi/psi ASTDelegatePsiElement StubBasedPsiElementBase
+    com/intellij/psi PsiReferenceServiceImpl
+    com/intellij/psi/impl ElementBase PsiElementBase
+    com/intellij/psi/impl/light LightElement
+    com/intellij/psi/impl/source PsiFileImpl
+    com/intellij/psi/stubs ObjectStubTree StubTree StubTreeBuilder StubTreeLoader
+    com/intellij/util/indexing IndexUpToDateCheckIn
+
+lib/intellij.platform.core.jar
+    com/intellij/ide/util PsiNavigationSupport
+    com/intellij/navigation NavigationItem
+    com/intellij/psi ElementDescriptionUtil PsiReferenceService ReferenceRange ResolvingHint
+    com/intellij/psi/search GlobalSearchScope GlobalSearchScopeUtil LocalSearchScope PsiSearchScopeUtil SearchScope
+    com/intellij/psi/stubs IndexSink
+    com/intellij/psi/util PsiFormatUtilBase PsiTreeUtil PsiUtilCore
+    com/intellij/usageView UsageInfo
+
+lib/intellij.platform.ide.concurrency.jar
+    com/intellij/concurrency JobLauncherImpl
+
+lib/intellij.platform.indexing.impl.jar
+    com/intellij/psi/impl/search LowLevelSearchUtil PsiSearchHelperImpl
+    com/intellij/psi/stubs SerializedStubTree StubForwardIndexExternalizer StubIndexEx StubIndexKeyDescriptorCache StubUpdatingIndex
+    com/intellij/util/indexing FileBasedIndexEx UpdatableIndex VfsAwareIndexStorage
+    com/intellij/util/indexing/impl/storage IndexStorageLayoutLocator KeyHashLog TransientChangesIndexStorage VfsAwareMapIndexStorage
+    com/intellij/util/indexing/storage MapReduceIndexBase
+
+lib/intellij.platform.indexing.jar
+    com/intellij/psi/search PsiSearchHelper SearchRequestCollector
+    com/intellij/psi/search/searches ReferencesSearch
+    com/intellij/psi/stubs StubIndex StubIndexExtension
+
+lib/intellij.platform.lang.impl.jar
+    com/intellij/codeInsight TargetElementUtil
+    com/intellij/ide/actions GotoClassPresentationUpdater
+    com/intellij/ide/hierarchy CallHierarchyBrowserBase HierarchyBrowserBaseEx HierarchyNodeDescriptor HierarchyTreeStructure ReferenceAwareNodeDescriptor
+    com/intellij/ide/hierarchy/actions BrowseHierarchyActionBase
+    com/intellij/ide/util PsiNavigationSupportImpl
+    com/intellij/ide/util/gotoByName ChooseByNameBase ChooseByNameFilterConfiguration ChooseByNameItemProvider ChooseByNameMatcherFactory ChooseByNameModelEx ChooseByNamePopup ChooseByNameViewModel ContributorsBasedGotoByModel CustomMatcherModel DefaultChooseByNameItemProvider DisposableGotoModelWithPersistentFilter FilteringGotoByModel GotoClassModel2 GotoClassSymbolConfiguration GotoSymbolModel2 LanguageRef MatchResult MatchResultCustomizerModel
+    com/intellij/largeFilesEditor/search SearchResult
+    com/intellij/navigation ChooseByNameContributorEx ChooseByNameContributorEx2
+    com/intellij/psi/stubs StubIndexImpl StubTreeLoaderImpl StubUpdatingIndexStorage
+    com/intellij/psi/util/proximity DirectoryTypeWeigher InResolveScopeWeigher OpenedInEditorWeigher ProximityStatistician ProximityWeigher PsiProximityComparator SameDirectoryWeigher SameModuleWeigher SameSourceRootWeigher SdkOrLibraryWeigher
+    com/intellij/util/indexing FileBasedIndexImpl FindSymbolParameters
+    com/intellij/util/indexing/impl/storage VfsAwareMapReduceIndex
+
+lib/intellij.platform.lang.jar
+    com/intellij/ide/actions/searcheverywhere FoundItemDescriptor
+    com/intellij/ide/hierarchy HierarchyProvider LanguageCallHierarchy
+    com/intellij/ide/util EditSourceUtil
+    com/intellij/ide/util/gotoByName ChooseByNameModel
+    com/intellij/navigation ChooseByNameContributor ChooseByNameRegistry GotoClassContributor
+    com/intellij/openapi/module ModuleUtil
+    com/intellij/psi/search GlobalSearchScopes
+    com/intellij/psi/util ProximityLocation
+
+lib/intellij.platform.lsp.impl.jar
+    com/intellij/platform/lsp/impl/features/workspaceSymbol LspGoToClassContributor LspGoToSymbolContributor LspWorkspaceSymbolContributor
+
+lib/intellij.platform.projectModel.impl.jar
+    com/intellij/openapi/roots/impl ModuleFileIndexImpl OrderEntryUtil OrderEnumeratorBase ProjectFileIndexImpl
+    com/intellij/psi/presentation/java SymbolPresentationUtil
+
+lib/intellij.platform.projectModel.jar
+    com/intellij/openapi/module ModuleUtilCore
+    com/intellij/openapi/roots ProjectFileIndex
+
+lib/intellij.platform.refactoring.jar
+    com/intellij/ide/actions FqnUtil QualifiedNameProvider QualifiedNameProviderUtil
+
+lib/intellij.platform.usageView.jar
+    com/intellij/usageView UsageViewLongNameLocation UsageViewNodeTextLocation UsageViewShortNameLocation UsageViewUtil
+
+lib/intellij.platform.util.text.matching.jar
+    com/intellij/psi/codeStyle AllOccurrencesMatcher BitapMinisculeMatcher FixingLayoutMatcher FixingLayoutTypoTolerantMatcher MatcherWithFallback MinusculeMatcher MinusculeMatcherImpl NameUtil PinyinMatcher PlatformKeyboardLayoutConverter PreferStartMatchMatcherWrapper TypoTolerantMatcher WordPrefixMatcher
+    com/intellij/util/text/matching AsciiUtils BitSetKt BitapFuzzySearchAlgorithm CharArrayUtilKt KeyboardLayoutConverter KeyboardLayoutUtil MatchedFragment MatchedFragmentKt MatchingMode RussianToEnglishKeyboardLayoutConverter
+
+lib/util-8.jar
+    com/intellij/openapi/util GlobUtilKt
+    com/intellij/serialization ClassUtil
+    com/intellij/util/containers CollectionFactory FastUtilHashingStrategies HashingStrategy
+    com/intellij/util/indexing/impl IndexStorage IndexStorageLockingBase MapIndexStorage MapReduceIndex ValueContainerMap
+    com/intellij/util/io PersistentBTreeEnumerator PersistentEnumerator PersistentEnumeratorBase PersistentHashMap PersistentMapBuilder PersistentMapImpl
+    com/intellij/util/io/keyStorage AppendableStorageBackedByResizableMappedFile
+    com/intellij/util/text NameUtilCore
+
+plugins/DatabaseTools/lib/modules/intellij.database.sql.core.impl.ex.jar
+    com/intellij/sql SqlGoToSymbolContributor
+
+plugins/Groovy/lib/Groovy.jar
+    org/jetbrains/plugins/groovy/gotoclass GroovyGoToSymbolContributor
+    org/jetbrains/plugins/groovy/lang/completion/weighers GrReferenceListWeigher
+
+plugins/Kotlin/lib/modules/intellij.kotlin.base.analysis.jar
+    org/jetbrains/kotlin/idea/goto AbstractKotlinGotoSymbolContributor KotlinAbstractGotoClassContributor KotlinGotoClassContributor KotlinGotoClassSymbolContributor KotlinGotoFacadeClassContributor KotlinGotoFunctionSymbolContributor KotlinGotoJvmNameSymbolContributor KotlinGotoPropertySymbolContributor KotlinGotoTypeAliasContributor
+
+plugins/Kotlin/lib/modules/intellij.kotlin.completion.impl.jar
+    org/jetbrains/kotlin/idea/completion/implCommon/weighers PreferKotlinxLibrariesWeigher
+
+plugins/Spring/lib/modules/intellij.spring.core.jar
+    com/intellij/spring/ide/providers/navigation GotoSpringBeanProvider
+
+plugins/angular-plugin/lib/modules/intellij.angular.backend.jar
+    org/angular2/navigation Angular2GotoSymbolContributor
+
+plugins/css-plugin/lib/modules/intellij.css.common.psi.jar
+    com/intellij/psi/css/index CssGotoSymbolContributor DumbAwareChooseByNameContributor
+
+plugins/editorconfig-plugin/lib/modules/intellij.editorconfig.backend.jar
+    org/editorconfig/language/codeinsight/findusages EditorConfigGoToSymbolContributor
+
+plugins/html-tools/lib/html-tools.jar
+    com/intellij/htmltools/html HtmlGotoSymbolProvider
+
+plugins/indexing-shared/lib/indexing-shared.jar
+    com/intellij/indexing/composite CompositeInvertedIndexBase
+
+plugins/java/lib/intellij.java.frontback.psi.impl.jar
+    com/intellij/ide/highlighter JavaClassFileType JavaFileType
+
+plugins/java/lib/intellij.java.frontback.psi.jar
+    com/intellij/core JavaPsiBundle
+    com/intellij/psi/codeStyle JavaFileCodeStyleFacade
+    com/intellij/psi/compiled ClassFileDecompilers ClsStubBuilder
+
+plugins/java/lib/intellij.java.psi.impl.jar
+    com/intellij/psi ClassFileViewProvider
+    com/intellij/psi/impl ElementPresentationUtil InheritanceImplUtil JavaClassSupersImpl JavaPsiFacadeImpl JavaPsiImplementationHelper PsiClassImplUtil PsiSubstitutorImpl PsiSuperMethodImplUtil
+    com/intellij/psi/impl/compiled ClassFileDecompiler ClassFileStubBuilder ClsAnonymousClass ClsClassImpl ClsCustomNavigationPolicy ClsElementImpl ClsFieldImpl ClsFileImpl ClsJavaCodeReferenceElementImpl ClsMemberImpl ClsMethodImpl ClsParsingUtil ClsRecordComponentImpl ClsRepositoryPsiElement FirstPassData InnerClassSourceStrategy ModuleStubBuildingVisitor SignatureParsing StubBuildingVisitor
+    com/intellij/psi/impl/java/stubs JavaClassElementType JavaFieldStubElementType JavaMethodElementType JavaRecordComponentElementType JavaStubElementTypes
+    com/intellij/psi/impl/java/stubs/impl PsiClassStubImpl PsiJavaFileStubImpl PsiMethodStubImpl
+    com/intellij/psi/impl/light LightDefaultConstructor LightMemberReference LightRecordCanonicalConstructor LightRecordMember
+    com/intellij/psi/impl/source ClassInnerStuffCache JavaLightStubBuilder JavaStubPsiElement PsiAnonymousClassImpl PsiClassImpl PsiClassReferenceType PsiEnumConstantImpl PsiFieldImpl PsiImmediateClassType PsiImplicitClassImpl PsiJavaFileImpl PsiJavaModuleImpl PsiMethodImpl PsiRecordComponentImpl
+    com/intellij/psi/impl/source/resolve JavaResolveCache JavaResolveUtil
+    com/intellij/psi/impl/source/tree/java PsiTypeParameterImpl PsiTypeParameterListImpl
+    com/intellij/psi/presentation/java ClassPresentationProvider ClassPresentationUtil FieldPresentationProvider JavaModulePresentationProvider JavaPresentationUtil MethodPresentationProvider
+    com/intellij/psi/util JavaMultiReleaseUtil JavaPsiRecordUtil
+
+plugins/java/lib/intellij.java.psi.jar
+    com/intellij/codeInsight ClassUtil
+    com/intellij/lang/jvm/util JvmClassUtil
+    com/intellij/psi JVMElementFactory JavaDirectoryService JavaPsiFacade LambdaUtil PsiArrayType PsiCapturedWildcardType PsiClassType PsiDisjunctionType PsiEllipsisType PsiMethodReferenceUtil PsiNameHelper PsiPrimitiveType PsiResolveHelper PsiType PsiWildcardType
+    com/intellij/psi/codeStyle JavaCodeStyleManager
+    com/intellij/psi/impl/java/stubs/index JavaStubIndexKeys
+    com/intellij/psi/search/searches DeepestSuperMethodsSearch SuperMethodsSearch
+    com/intellij/psi/util ClassUtil InheritanceUtil MethodSignatureBackedByPsiMethod MethodSignatureUtil PropertyUtilBase PsiFormatUtil PsiMethodUtil PsiSuperMethodUtil PsiUtil TypeConversionUtil
+    com/intellij/util JavaPsiConstructorUtil
+
+plugins/java/lib/intellij.java.syntax.jar
+    com/intellij/pom/java LanguageLevel
+
+plugins/java/lib/modules/intellij.java.analysis.impl.jar
+    com/intellij/openapi/roots JavaProjectRootsUtil
+    com/intellij/psi/impl/file/impl JavaFileManagerImpl
+
+plugins/java/lib/modules/intellij.java.impl.jar
+    com/intellij/codeInsight JavaTargetElementEvaluator
+    com/intellij/ide/actions JavaQualifiedNameProvider
+    com/intellij/ide/hierarchy JavaHierarchyNodeDescriptor
+    com/intellij/ide/hierarchy/call CallHierarchyBrowser CallHierarchyNodeDescriptor CalleeMethodsTreeStructure CallerMethodsTreeStructure JavaCallHierarchyProvider JavaCallReferenceProcessor
+    com/intellij/ide/util/gotoByName DefaultClassNavigationContributor DefaultFieldNavigationContributor DefaultMethodNavigationContributor DefaultSymbolNavigationContributor IgnoreLanguageInDefaultProvider JavaModuleNavigationContributor
+    com/intellij/java/impl/template JavaTemplatePresentationSupport
+    com/intellij/lang/java JavaFindUsagesProvider
+    com/intellij/psi/impl JavaPsiImplementationHelperImpl
+    com/intellij/psi/impl/file JavaDirectoryServiceImpl
+    com/intellij/psi/impl/source/resolve/reference/impl/providers JavaClassReferenceProvider
+    com/intellij/psi/util/proximity AccessibilityWeigher ExplicitlyImportedWeigher JavaInheritanceWeigher KnownElementWeigher ReferenceListWeigher SamePsiMemberWeigher
+    com/intellij/usageView JavaUsageViewDescriptionProvider
+    com/intellij/usages/impl/rules JavaUsageTypeProvider
+
+plugins/java/lib/modules/intellij.java.indexing.impl.jar
+    com/intellij/psi/impl CompositeShortNamesCache PsiShortNamesCacheImpl
+    com/intellij/psi/impl/java/stubs/index JavaFieldNameIndex JavaFullClassNameIndex JavaMethodNameIndex JavaShortClassNameIndex
+    com/intellij/psi/impl/search ConstructorReferencesSearchHelper CustomPropertyScopeProvider JavaAllOverridingMethodsSearcher JavaClassInheritorsSearcher JavaDirectInheritorsSearcher JavaFilesSearchScopeProvider JavaFilesSearchScopeProviderImpl JavaOverridingMethodsSearcher JavaSourceFilterScope MethodDeepestSuperSearcher MethodTextOccurrenceProcessor MethodUsagesSearcher PsiAnnotationMethodReferencesSearcher SimpleAccessorReferenceSearcher
+
+plugins/java/lib/modules/intellij.java.indexing.jar
+    com/intellij/psi/search PsiShortNamesCache
+    com/intellij/psi/search/searches AllOverridingMethodsSearch ClassInheritorsSearch DirectClassInheritorsSearch MethodReferencesSearch OverridingMethodsSearch
+
+plugins/java/lib/modules/intellij.java.indexing.serializers.jar
+    com/intellij/psi/impl/java/stubs/serializers JavaClassStubSerializer JavaFieldStubSerializer JavaMethodStubSerializer JavaRecordComponentStubSerializer
+    com/intellij/psi/impl/search MethodSuperSearcher
+
+plugins/java/lib/modules/intellij.java.jar
+    com/intellij/ide/hierarchy/call CallHierarchyElementProvider CallReferenceProcessor JavaCallHierarchyData
+    com/intellij/java JavaBundle
+
+plugins/javaee-cdi/lib/javaee-cdi.jar
+    com/intellij/cdi/providers CdiGotoSymbolProvider
+
+plugins/javascript-plugin/lib/modules/intellij.javascript.analysis.impl.jar
+    com/intellij/lang/javascript/findUsages JavaScriptFindUsagesProvider
+    com/intellij/lang/javascript/psi/stubs JSClassIndex JSGlobalSymbolIndex JSNonGlobalSymbolIndex JSSymbolIndex2
+    com/intellij/lang/javascript/psi/stubs/impl JSDefinitionExpressionStubImpl JSFunctionExpressionStubImpl JSFunctionStubBaseImpl JSFunctionStubImpl JSNamedObjectStubBase JSPropertyStubImpl JSQualifiedObjectStubBase JSStubBase JSStubIndexingUtils JSVariableStubImpl
+    com/intellij/lang/javascript/stubs/factories JSFunctionStubFactory JSPropertyStubFactory
+    com/intellij/lang/javascript/stubs/serializers JSDefinitionExpressionStubSerializer JSFunctionStubSerializer JSPropertyStubSerializer JSStubSerializer
+
+plugins/javascript-plugin/lib/modules/intellij.javascript.backend.jar
+    com/intellij/javascript/testing/navigation JsTestNameGoToSymbolProvider
+    com/intellij/lang/javascript/findUsages JSQualifiedNameProvider
+    com/intellij/lang/javascript/hierarchy JSHierarchyUtils
+    com/intellij/lang/javascript/hierarchy/call JSCallHierarchyBrowser JSCallHierarchyNodeDescriptor JSCallHierarchyProvider JSCalleeMethodsTreeStructure JSCallerMethodsTreeStructure
+    com/intellij/lang/javascript/navigation DumbAwareChooseByNameContributor JavaScriptClassContributor JavaScriptSymbolContributor
+
+plugins/javascript-plugin/lib/modules/intellij.javascript.common.jar
+    com/intellij/lang/javascript/findUsages JSPropertyElementDescriptionProvider JavaScriptUsageViewDescriptionProvider
+
+plugins/javascript-plugin/lib/modules/intellij.javascript.parser.jar
+    com/intellij/lang/javascript JSElementType
+    com/intellij/lang/javascript/types JSFunctionPropertyElementType JSPropertyElementType
+
+plugins/javascript-plugin/lib/modules/intellij.javascript.psi.impl.jar
+    com/intellij/lang/javascript StubIndexSupport
+    com/intellij/lang/javascript/index JSIndexKeys JSItemPresentationProvider
+    com/intellij/lang/javascript/presentable JSNamedElementPresenter
+    com/intellij/lang/javascript/psi JSCommonTypeNames JSElementType JSFunctionItem
+    com/intellij/lang/javascript/psi/ecmal4 JSQualifiedNamedElement
+    com/intellij/lang/javascript/psi/impl JSDefinitionExpressionImpl JSFunctionExpressionImpl JSFunctionImpl JSPropertyImpl JSVariableImpl
+    com/intellij/lang/javascript/psi/resolve JSClassResolver
+    com/intellij/lang/javascript/psi/stubs JSElementIndexingData
+    com/intellij/lang/javascript/settings JSSymbolPresentationProvider
+    com/intellij/lang/javascript/types JSDefinitionExpressionElementType JSFunctionElementType JSFunctionExpressionElementType JSVariableElementType
+
+plugins/less/lib/less.jar
+    org/jetbrains/plugins/less LessGotoSymbolContributor
+
+plugins/mcpserver-plugin/lib/intellij.mcpserver.jar
+    com/intellij/mcpserver McpToolKt
+    com/intellij/mcpserver/util Analysis_utilKt Fs_utilKt IndexingCheckResult
+
+plugins/mcpserver-plugin/lib/modules/intellij.mcpserver.toolsets.jar
+    com/intellij/mcpserver/toolsets/general AnalysisToolset AnalysisToolsetKt CallHierarchyAnalysisSupportKt CallHierarchyAnalyzer CallHierarchyRequest CallHierarchyTree CallNode CallSymbol CallableSignatureParts ChooseByNameSearchResult HierarchyBrowserTreeStructureFactory McpChooseByNameViewModel McpNavigationItemLocation McpNavigationItemMapper MutableCallNode NavigationAnchor PathFilteredGlobalSearchScope PathPattern PathScope SearchItem SearchResult SearchSnippet SearchSymbolSupportKt SearchTimeoutState SearchToolset SearchToolsetKt SymbolSearchEngine TargetPsiElement UsageViewTextKind
+
+plugins/postcss-plugin/lib/modules/intellij.postcss.paid.jar
+    org/intellij/plugins/postcss PostCssGotoSymbolContributor
+
+plugins/restClient/lib/restClient.jar
+    com/intellij/httpClient/http/request/searcheverywhere HttpRequestChooseByNameContributor
+
+plugins/sass-plugin/lib/modules/intellij.sass.backend.jar
+    org/jetbrains/plugins/sass SassScssGotoSymbolContributor
+
+plugins/xml-plugin/lib/modules/intellij.relaxng.jar
+    org/intellij/plugins/relaxNG GotoSymbolContributor
+
+plugins/xml-plugin/lib/modules/intellij.xml.dom.impl.jar
+    com/intellij/util/xml/model/gotosymbol GoToSymbolProvider
+
+plugins/xpath/lib/xpath.jar
+    org/intellij/lang/xpath/xslt/impl XsltChooseByNameContributor
