@@ -2,8 +2,8 @@
 //! the exact input document, which can differ from the working tree.
 use crate::{compile::Program, runtime::Runtime};
 use anyhow::{Context, Result, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use rivo_core::{Budget, Project, normalized, slash};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -73,6 +73,25 @@ pub(super) struct Problem {
     pub data: Value,
 }
 
+#[derive(Serialize, Deserialize)]
+pub(super) struct Entry {
+    pub group: usize,
+    pub path: String,
+    pub target: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Report {
+    pub file: usize,
+    pub start: usize,
+    pub end: usize,
+    pub message: String,
+}
+
+pub(super) const MAX_OUTPUT: usize = 8 * 1024 * 1024;
+pub(super) const MAX_PROBLEMS: usize = 50_000;
+
 pub(super) async fn execute(
     runtime: &Runtime,
     program: &Program,
@@ -81,7 +100,7 @@ pub(super) async fn execute(
 ) -> Result<Vec<Problem>> {
     let classes = program.classes.as_ref().context("Script is not compiled")?;
     let dir = tempfile::tempdir()?;
-    let mut manifest = String::new();
+    let mut manifest = Vec::with_capacity(files.len());
     let mut total = 0;
     for (i, file) in files.iter().enumerate() {
         budget.check()?;
@@ -90,41 +109,47 @@ pub(super) async fn execute(
             total <= 128 * 1024 * 1024 && i < 20_000,
             "Script input limit exceeded"
         );
-        manifest.push_str(&format!(
-            "{}\t{}\t{}\n",
-            file.group,
-            u8::from(file.target),
-            STANDARD.encode(&file.path)
-        ));
+        manifest.push(Entry {
+            group: file.group,
+            path: file.path.clone(),
+            target: file.target,
+        });
         tokio::fs::write(dir.path().join(format!("source-{i}")), &file.text).await?;
     }
-    tokio::fs::write(dir.path().join("inputs"), manifest).await?;
-    let cmd = runtime.command(
-        dir.path(),
-        std::slice::from_ref(classes),
-        "rivo.bridge.RunInspection",
-    )?;
-    let response = rivo_process::run(cmd, budget, 8 * 1024 * 1024)
+    tokio::fs::write(
+        dir.path().join("inputs.json"),
+        serde_json::to_vec(&manifest)?,
+    )
+    .await?;
+    let mut cmd = runtime.worker(dir.path())?;
+    cmd.arg("inspect").arg(classes);
+    rivo_process::run(cmd, budget, MAX_OUTPUT)
         .await?
         .checked()?;
-    let text = String::from_utf8(response)?;
+
+    // Script output is arbitrary text. Only read the completed worker report.
+    let path = dir.path().join("reports.json");
+    let metadata = tokio::fs::symlink_metadata(&path)
+        .await
+        .context("Inspection script exited before completing")?;
     ensure!(
-        text.lines().any(|s| s == "@RIVO-DONE"),
-        "Inspection script exited before completing"
+        metadata.is_file() && metadata.len() <= MAX_OUTPUT as u64,
+        "Invalid inspection report"
     );
+    let rows: Vec<Report> = serde_json::from_slice(&tokio::fs::read(path).await?)?;
+    ensure!(rows.len() <= MAX_PROBLEMS, "Too many inspection results");
     let mut positions = HashMap::new();
     let mut problems = vec![];
-    for row in text.lines().filter_map(|s| s.strip_prefix("@RIVO\t")) {
+    for Report {
+        file,
+        start,
+        end,
+        message,
+    } in rows
+    {
         budget.check()?;
-        ensure!(problems.len() < 50_000, "Too many inspection results");
-        let mut fields = row.split('\t');
-        let mut next = || fields.next().context("Incomplete inspection result");
-        let file = next()?.parse::<usize>()?;
         let input = files.get(file).context("Unknown inspection target")?;
-        let start = next()?.parse::<usize>()?;
-        let end = next()?.parse::<usize>()?;
         ensure!(start <= end, "Inverted inspection range");
-        let message = String::from_utf8(STANDARD.decode(next()?)?)?;
         let offsets = positions
             .entry(file)
             .or_insert_with(|| Positions::new(&input.text));

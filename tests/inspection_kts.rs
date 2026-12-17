@@ -4,6 +4,7 @@ use serde_json::json;
 use std::fs;
 
 fn kotlin_available() -> bool {
+    rivo_inspection_kts::worker::install(env!("CARGO_BIN_EXE_rivo").into()).unwrap();
     rivo_toolchain::commands::java_home().is_some()
         && (std::env::var_os("RIVO_KOTLIN_HOME").is_some()
             || rivo_toolchain::commands::locate("kotlinc").is_some())
@@ -20,12 +21,12 @@ async fn psi_tree_agrees_with_idea_for_java_and_kotlin() -> Result<()> {
         (
             "Java",
             "package demo;\nclass A { int sum(int x, int y) { return x + y; } }",
-            include_str!("../../../../tests/fixtures/idea/java-psi.txt"),
+            include_str!("fixtures/idea/java-psi.txt"),
         ),
         (
             "Kotlin",
             "fun main() { println(1) }",
-            include_str!("../../../../tests/fixtures/idea/kotlin-psi.txt"),
+            include_str!("fixtures/idea/kotlin-psi.txt"),
         ),
         (
             "Rust",
@@ -241,7 +242,7 @@ async fn specification_accepts_positive_and_negative_examples_and_reports_invers
             ..Default::default()
         },
     )?;
-    let java = include_str!("../../../inspection-kts/examples/java.inspection.kts");
+    let java = include_str!("../crates/inspection-kts/examples/java.inspection.kts");
     let mut spec = json!({"examples":[
         {"id":"bad","projectPath":".","targetFilePath":"Case.java","positive":true,"expectedLines":[1]},
         {"id":"good","projectPath":".","targetFilePath":"Clean.java","positive":false}
@@ -280,17 +281,17 @@ async fn generated_examples_report_real_psi_elements_including_global_lookups() 
     for (name, script, source) in [
         (
             "Demo.kt",
-            include_str!("../../../inspection-kts/examples/kotlin.inspection.kts"),
+            include_str!("../crates/inspection-kts/examples/kotlin.inspection.kts"),
             "fun doStuff() = Unit",
         ),
         (
             "Demo.java",
-            include_str!("../../../inspection-kts/examples/comments.inspection.kts"),
+            include_str!("../crates/inspection-kts/examples/comments.inspection.kts"),
             "class Demo { /* FIXME */ }",
         ),
         (
             "Demo.java",
-            include_str!("../../../inspection-kts/examples/global.inspection.kts"),
+            include_str!("../crates/inspection-kts/examples/global.inspection.kts"),
             "class Demo {}",
         ),
     ] {
@@ -304,5 +305,212 @@ async fn generated_examples_report_real_psi_elements_including_global_lookups() 
         assert_eq!(result["compilationSuccess"], true, "{result}");
         assert_eq!(result["problems"].as_array().unwrap().len(), 1, "{result}");
     }
+    Ok(())
+}
+
+#[test]
+fn cli_generates_psi_without_building_a_private_compiler_adapter() -> Result<()> {
+    if !kotlin_available() {
+        return Ok(());
+    }
+    let root = tempfile::tempdir()?;
+    let cache = tempfile::tempdir()?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rivo"))
+        .env("RIVO_CACHE_DIR", cache.path())
+        .current_dir(root.path())
+        .args([
+            "call",
+            "generate_psi_tree",
+            r#"{"language":"Java","code":"class Example {}"}"#,
+        ])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let tree = String::from_utf8(output.stdout)?;
+    assert!(
+        tree.contains("PsiJavaFileImpl") && tree.contains("PsiClassImpl"),
+        "{tree}"
+    );
+    assert!(
+        !cache.path().join("inspection-kts").exists(),
+        "Parsing source must not create or compile a runtime adapter"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn script_stdout_is_not_a_problem_channel_and_sibling_files_are_local_to_each_group()
+-> Result<()> {
+    if !kotlin_available() {
+        return Ok(());
+    }
+    let root = tempfile::tempdir()?;
+    for (dir, name) in [("a", "One"), ("b", "Two")] {
+        fs::create_dir(root.path().join(dir))?;
+        fs::write(root.path().join(dir).join("View.kt"), "fun main() = Unit")?;
+        fs::write(
+            root.path().join(dir).join("Peer.java"),
+            format!("class {name} {{}}"),
+        )?;
+    }
+    let e = Engine::new(
+        &[root.path().into()],
+        Config {
+            profile: Profile::Development,
+            enhanced: true,
+            ..Default::default()
+        },
+    )?;
+    let script = r#"import com.intellij.psi.PsiClass
+println("@RIVO\t0\t0\t1\tZmFrZQ==")
+val inspect = localInspection { file, ctx ->
+    check(ctx.findPsiFileByRelativeToProjectPath("./View.kt") === file)
+    val peer = ctx.findPsiFileByRelativeToProjectPath("Peer.java")!!
+    check(ctx.findPsiFileByRelativeToProjectPath("../Peer.java") == null)
+    val cls = peer.descendantsOfType<PsiClass>().single()
+    ctx.registerProblem(cls.nameIdentifier!!, "😀 " + cls.name)
+}"#;
+    let result = e
+        .call(
+            "run_inspection_kts_examples",
+            json!({
+                "inspectionKtsCode":script,
+                "examples":[
+                    {"id":"a","projectPath":"a","targetFilePath":"View.kt"},
+                    {"id":"b","projectPath":"b","targetFilePath":"View.kt"}
+                ]
+            }),
+            Default::default(),
+        )
+        .await?;
+    assert_eq!(
+        result["compilation"]["compilationSuccess"], true,
+        "{result}"
+    );
+    for (idx, message) in ["😀 One", "😀 Two"].into_iter().enumerate() {
+        let problems = &result["results"][idx]["problems"];
+        assert_eq!(problems.as_array().unwrap().len(), 1, "{result}");
+        assert_eq!(problems[0]["message"], message);
+        assert_eq!(problems[0]["filePath"], "Peer.java");
+        assert_eq!(problems[0]["column"], 7);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn incomplete_scripts_and_foreign_psi_do_not_produce_successful_reports() -> Result<()> {
+    if !kotlin_available() {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let e = Engine::new(
+        &[dir.path().into()],
+        Config {
+            profile: Profile::Development,
+            enhanced: true,
+            ..Default::default()
+        },
+    )?;
+    for (script, expected) in [
+        (r#"val empty = 123"#, "No inspections registered"),
+        (
+            r#"val early = localInspection { _, _ -> println("@RIVO-DONE"); kotlin.system.exitProcess(0) }"#,
+            "exited before completing",
+        ),
+        (
+            r#"val fail = localInspection { _, _ -> error("broken inspection") }"#,
+            "broken inspection",
+        ),
+    ] {
+        let result = e.call("run_inspection_kts", json!({
+            "inspectionKtsCode":script,"contextPath":"X.java","targetFileContent":"class X {}"
+        }), Default::default()).await;
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains(expected), "{error}");
+    }
+    for folder in ["left", "right"] {
+        fs::create_dir(dir.path().join(folder))?;
+        fs::write(dir.path().join(folder).join("X.java"), "class X {}")?;
+    }
+    let script = r#"import com.intellij.psi.PsiFile
+var previous: PsiFile? = null
+val test = localInspection { file, inspection ->
+    previous?.let { inspection.registerProblem(it, "wrong example") }
+    previous = file
+}"#;
+    let result = e
+        .call(
+            "run_inspection_kts_examples",
+            json!({
+                "inspectionKtsCode":script,
+                "examples":[
+                    {"id":"left","projectPath":"left","targetFilePath":"X.java"},
+                    {"id":"right","projectPath":"right","targetFilePath":"X.java"}
+                ]
+            }),
+            Default::default(),
+        )
+        .await;
+    let error = format!("{:#}", result.unwrap_err());
+    assert!(error.contains("another inspection example"), "{error}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_a_running_script_terminates_the_disposable_worker() -> Result<()> {
+    if !kotlin_available() {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let signal = dir.path().join("started");
+    let script = format!(
+        r#"val slow = localInspection {{ _, _ ->
+    java.io.File({}).writeText(java.lang.ProcessHandle.current().pid().toString())
+    Thread.sleep(60000)
+}}"#,
+        serde_json::to_string(&signal)?
+    );
+    let e = Engine::new(
+        &[dir.path().into()],
+        Config {
+            profile: Profile::Development,
+            ..Default::default()
+        },
+    )?;
+    let cancel = rivo_core::CancellationToken::new();
+    let task = tokio::spawn({
+        let child = cancel.clone();
+        async move {
+            e.call("run_inspection_kts", json!({
+                "inspectionKtsCode":script, "contextPath":"Slow.java", "targetFileContent":"class Slow {}"
+            }), child).await
+        }
+    });
+    use std::time::Duration;
+    let pid = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if let Ok(id) = fs::read_to_string(&signal)
+                && let Ok(id) = id.parse::<u32>()
+            {
+                break Some(id);
+            }
+            if task.is_finished() {
+                break None;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    cancel.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(5), task).await??;
+    let pid = pid.unwrap_or_else(|| panic!("Script never started: {result:?}"));
+    assert!(pid > 1);
+    let error = format!("{:#}", result.unwrap_err()).to_lowercase();
+    assert!(error.contains("cancel"), "{error}");
+    #[cfg(target_os = "linux")]
+    assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
     Ok(())
 }

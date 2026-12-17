@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
 const LAYERS: &[&[&str]] = &[
-    &["core", "jdwp"],
+    &["core", "jdwp", "jvm"],
     &["process", "syntax", "project", "db-core", "java-se"],
     &["java", "vcs", "toolchain", "db-sql", "db-nosql", "data"],
     &["j2k", "framework", "inspection-kts", "run", "classpath"],
@@ -85,6 +85,40 @@ fn workspace_modules_have_an_owner_and_dependencies_point_inward() -> Result<()>
         layers.len(),
         members.len(),
         "Remove stale modules from the architecture map"
+    );
+    Ok(())
+}
+
+#[test]
+fn java_sources_are_only_test_fixtures() -> Result<()> {
+    fn check(dir: &Path, root: &Path, found: &mut Vec<String>) -> Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let relative = path.strip_prefix(root)?;
+            if entry.file_type()?.is_dir() {
+                if !matches!(relative.to_str(), Some(".git" | ".rivo-work" | "target"))
+                    && relative != Path::new("tests/fixtures")
+                {
+                    check(&path, root, found)?;
+                }
+            } else if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("java"))
+            {
+                found.push(relative.display().to_string());
+            }
+        }
+        Ok(())
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut found = vec![];
+    check(root, root, &mut found)?;
+    found.sort();
+    ensure!(
+        found.is_empty(),
+        "Java implementation sources outside tests/fixtures: {found:?}"
     );
     Ok(())
 }

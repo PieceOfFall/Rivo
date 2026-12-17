@@ -12,7 +12,10 @@
 | [refactoring](refactoring) | 按重载改名、修改方法签名、提取变量、提取方法和真实项目回归 |
 | [stdio](stdio) | Rust 进程级测试，由 [stdio.rs](stdio.rs) 汇总 |
 | [support](support) | 多个领域复用的测试客户端与子进程配置 |
+| [inspection_kts.rs](inspection_kts.rs) | 真实 Rust 子进程、PSI、脚本编译与执行、错误报告和取消 |
 | [fixtures](fixtures) | 随源码版本化的最小工程与 JVM 源文件 |
+
+`.java` 文件只允许放在 [fixtures](fixtures)。它们是解析、编译、重构和运行测试的输入。[结构测试](architecture.rs)会检测其他目录中的 Java 源文件。验收程序可以直接调用外部 `javac`。
 
 ## 快速验证
 

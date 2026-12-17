@@ -78,8 +78,16 @@ enum Action {
     },
 }
 
+fn main() -> Result<()> {
+    if rivo_inspection_kts::worker::dispatch()? {
+        return Ok(());
+    }
+    rivo_inspection_kts::worker::install(std::env::current_exe()?)?;
+    cli()
+}
+
 #[tokio::main(worker_threads = 2)]
-async fn main() -> Result<()> {
+async fn cli() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)

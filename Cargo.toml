@@ -23,6 +23,8 @@ rivo-profiler = { path = "crates/profiler" }
 rivo-coverage = { path = "crates/coverage" }
 rivo-debug = { path = "crates/debug" }
 rivo-jdwp = { path = "crates/jdwp" }
+rivo-jvm = { path = "crates/jvm" }
+jni = { version = "0.22.5", features = ["invocation"] }
 rivo-syntax = { path = "crates/syntax" }
 rivo-java-se = { path = "crates/java-se" }
 rivo-java = { path = "crates/java" }
@@ -88,6 +90,7 @@ workspace = true
 [dependencies]
 rivo-core.workspace = true
 rivo-engine.workspace = true
+rivo-inspection-kts.workspace = true
 rivo-mcp.workspace = true
 anyhow.workspace = true
 clap.workspace = true
@@ -96,6 +99,7 @@ tokio.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+rivo-toolchain.workspace = true
 tempfile.workspace = true
 
 [profile.dev]

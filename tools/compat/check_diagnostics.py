@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -21,24 +22,32 @@ def verify(binary, dest, examples):
     compiler = Path(os.environ['JAVA_HOME']) / 'bin'
     classes = dest / 'classes'
     classes.mkdir()
-    helper = Path(__file__).resolve().parent / 'javac' / 'CompileCases.java'
-    subprocess.run([compiler / 'javac', '-proc:none', '-d', classes, helper],
-                   check=True, timeout=60)
+    javac = compiler / 'javac'
+    version = subprocess.check_output([javac, '-version'], stderr=subprocess.STDOUT,
+                                      text=True, timeout=30)
+    if not re.search(r'(?m)^javac \d+', version):
+        raise RuntimeError(f'Unrecognized javac version: {version}')
     classpath = str(classes)
     if examples is binary_cases:
         classpath += os.pathsep + str(binary_cases.attach(root))
-    output = subprocess.check_output(
-        [compiler / 'java', '-Xmx320m', '-cp', classpath, 'CompileCases', classes,
-         *[root / path for path in sources]], text=True, timeout=120)
+    command = [javac, '-J-Xmx320m', '-J-XX:TieredStopAtLevel=1',
+               '-proc:none', '-XDrawDiagnostics', '-encoding', 'UTF-8',
+               '-classpath', classpath, '-d', classes]
+    if not re.search(r'(?m)^javac 1\.8\b', version):
+        command += ['--release', '8']
+
+    # Separate compilations keep a failed type check from suppressing flow analysis
+    # of the next case. Compiler failures must never count as expected diagnostics.
     expected = set()
-    rows = output.splitlines()
-    assert len(rows) == len(sources)
-    for path, row in zip(sources, rows, strict=True):
-        name, status, *details = row.split('\t')
-        assert name == path.name and status in ('ok', 'error'), row
-        assert (status == 'ok') == (path.stem in examples.CLEAN), row
-        if status == 'error':
-            assert details, row
+    for path in sources:
+        result = subprocess.run([*command, root / path], text=True, timeout=30,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        error = re.search(rf'(?m)^{re.escape(path.name)}:\d+:\d+: compiler\.err\.', result.stdout)
+        if result.returncode not in (0, 1) or bool(error) != bool(result.returncode):
+            raise RuntimeError(f'{path}: javac exit {result.returncode}\n{result.stdout}')
+        if (result.returncode == 0) != (path.stem in examples.CLEAN):
+            raise AssertionError(f'Unexpected javac result for {path}\n{result.stdout}')
+        if error:
             expected.add(str(path))
     request = dict(files=list(map(str, sources)), min_severity='error')
     data = json.loads(subprocess.check_output(

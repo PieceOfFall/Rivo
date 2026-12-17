@@ -6,6 +6,7 @@ pub mod reference;
 mod run;
 mod runtime;
 mod validation;
+pub mod worker;
 pub use validation::validate;
 
 pub async fn compile_script(code: &str, budget: &Budget) -> Result<serde_json::Value> {
@@ -53,8 +54,8 @@ pub async fn psi_tree(language: &str, code: &str, budget: &Budget) -> Result<Str
     let runtime = Runtime::prepare(budget).await?;
     let temp = tempfile::tempdir()?;
     tokio::fs::write(temp.path().join(name), code).await?;
-    let mut cmd = runtime.command(temp.path(), &[], "rivo.bridge.PsiBridge")?;
-    cmd.arg(name);
+    let mut cmd = runtime.worker(temp.path())?;
+    cmd.arg("tree").arg(name);
     let bytes = rivo_process::run(cmd, budget, 8 * 1024 * 1024)
         .await?
         .checked()?;

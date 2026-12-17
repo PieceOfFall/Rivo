@@ -10,7 +10,8 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
-base64 = "0.22"
+jni.workspace = true
+rivo-jvm.workspace = true
 blake3.workspace = true
 rivo-core.workspace = true
 rivo-process.workspace = true
@@ -19,3 +20,4 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+thiserror = "2"

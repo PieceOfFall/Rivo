@@ -18,7 +18,9 @@ cargo test --locked -p rivo-engine --test analysis -- exceptions::
 python3 tools/compat/check_diagnostics.py --binary target/debug/rivo --exceptions
 ```
 
-[编译器辅助程序](../tools/compat/javac/CompileCases.java)仅供验收，在禁用注解处理器的进程中逐文件编译。JDK 8 直接编译，较新版本指定 --release 8。控制流组有 42 个错误样本、14 个正常样本。类型组有 38 个错误样本、38 个正常样本。受检异常组有 120 个错误样本、52 个正常样本，含字段和初始化块、构造器委托、重写、资源、Lambda、方法引用和泛型供应器。逐文件比较结果集合。诊断文字与列号以 [IDEA 实机对照](MCP_COMPATIBILITY.md#java-控制流诊断) 为准。测试程序不会编译用户工程。
+[脚本进程测试](../tests/inspection_kts.rs)通过 `cargo test --locked --test inspection_kts` 运行。配置工具 JDK 和 Kotlin 后验证 Java、Kotlin PSI 的逐字快照、脚本示例隔离、独立结果文件、异常退出和取消。项目 JDK 为 8 时另设 `RIVO_TOOLS_JAVA_HOME`。未配置工具链时跳过依赖编译器的用例。
+
+[诊断对照程序](../tools/compat/check_diagnostics.py)仅供验收，直接调用所选 JDK 的 `javac`，禁用注解处理器，逐文件独立编译，并校验诊断标识与文件位置。JDK 8 直接编译，较新版本指定 --release 8。控制流组有 42 个错误样本、14 个正常样本。类型组有 38 个错误样本、38 个正常样本。受检异常组有 120 个错误样本、52 个正常样本，含字段和初始化块、构造器委托、重写、资源、Lambda、方法引用和泛型供应器。逐文件比较结果集合。诊断文字与列号以 [IDEA 实机对照](MCP_COMPATIBILITY.md#java-控制流诊断) 为准。测试程序不会编译用户工程。
 
 ### Java 8 库文档
 

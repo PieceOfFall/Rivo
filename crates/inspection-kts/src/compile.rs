@@ -37,8 +37,7 @@ pub(super) async fn compile(runtime: &Runtime, code: &str, budget: &Budget) -> R
     hash.update(API.as_bytes());
     hash.update(source.as_bytes());
     let key = hash.finalize().to_hex();
-    let cache = runtime.cache.join("scripts");
-    fs::create_dir_all(&cache)?;
+    let cache = runtime.script_cache()?;
     let path = cache.join(key.as_str());
     if let Some(program) = cached(&path)? {
         return Ok(program);
@@ -48,7 +47,7 @@ pub(super) async fn compile(runtime: &Runtime, code: &str, budget: &Budget) -> R
     fs::write(stage.path().join("InspectionApi.kt"), API)?;
     let compiler = runtime.lib.join("kotlin-compiler.jar");
     let annotations = runtime.lib.join("annotations-13.0.jar");
-    let cp = env::join_paths([&runtime.bridge, &compiler, &annotations])?;
+    let cp = env::join_paths([&compiler, &annotations])?;
     let kotlin = runtime.lib.parent().context("Missing Kotlin directory")?;
     let mut cmd = jdk::host_command("java")?;
     cmd.current_dir(stage.path())

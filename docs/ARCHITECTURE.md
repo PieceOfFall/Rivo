@@ -27,6 +27,7 @@
 | [run](../crates/run) | 运行配置、主类、测试任务和启动参数 |
 | [profiler](../crates/profiler) | 按需录制 JVM 性能，解析 JFR 二进制、聚合热点及映射到项目源码 |
 | [coverage](../crates/coverage) | 覆盖率运行、二进制及 XML 报告解析、保留与查询 |
+| [jvm](../crates/jvm) | 供短生命周期 Rust 子进程按绝对路径加载指定工具 JDK，管理类路径与 JVM 启动选项 |
 | [jdwp](../crates/jdwp) | 本机 JVM 调试协议、事件编解码和有界传输 |
 | [debug](../crates/debug) | 工程断点、JVM 调试会话及调试器状态 |
 | [db-core](../crates/db-core) | 数据库类型、地址和凭据的边界、查询与返回值模型 |
@@ -77,9 +78,11 @@ Java 语法缓存 v36 保存接口常量的初始化归属、命名构造器引�
 
 首版不创建窗口。后续的 LSP 和 DAP 适配器将分别负责编辑缓冲区版本、未保存文本、客户端坐标换算及调试事件。它们可共享 Engine 中的工作区和权限，在领域库上构造请求。MCP 的工具名和 JSON 消息由现有适配器处理，Zed 无需通过终端模拟操作。
 
-## JVM 桥接与类路径
+## 按需使用 JVM 工具链
 
-内核、索引、访问控制和调度使用 Rust。Java 与 Kotlin 的检查脚本接口必须持有对应的 JVM 对象，因此单独隔离在 [bridge](../crates/inspection-kts/bridge) 中，随二进制嵌入源文件，首次使用时才通过外部编译器构建。常规索引、导航、重构与本地代码检查无需启动该适配层。
+常规索引、导航、重构与本地代码检查不加载 JVM。只有请求 PSI 或运行检查脚本时，[进程入口](../src/main.rs)才启动一次性 [Rust 子进程](../crates/inspection-kts/src/worker)。子进程按显式路径加载工具 JDK 和 Kotlin 编译器，Rust 通过类型化 JNI 接口建立编译环境、创建 PSI 文件、遍历节点、查找同组文件和收集诊断。父进程负责权限、取消、超时和输出上限。JDK 8 项目与现代工具 JDK 可以分开配置。
+
+[脚本接口](../crates/inspection-kts/bridge/InspectionApi.kt)只在编译用户检查脚本时提供 Kotlin 类型、泛型扩展和外部函数声明。外部函数由 Rust 注册，脚本实例仅在执行请求中创建。脚本日志和检查报告分开传递。嵌入 Engine 的其他宿主可通过 `rivo_inspection_kts::worker::install` 注册 Rivo 可执行文件，或者在自己的进程入口先调用 `worker::dispatch` 并注册自身。
 
 ### 编译库的 Java 快速文档
 
