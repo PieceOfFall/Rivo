@@ -1,4 +1,4 @@
-use super::{Bindings, Resolver, Ty, display};
+use super::{Bindings, Resolver, display};
 use crate::{SymbolId, resolve::functional::platform};
 use rivo_syntax::Kind;
 
@@ -81,34 +81,11 @@ impl Resolver<'_> {
                     continue;
                 }
                 for mut view in platform::views(&parent, release) {
-                    // Raw supertype parameters erase to the first bound.
-                    // A raw Map.Entry overrides setValue(Object).
-                    if view.args.is_empty() && parent.args.is_empty() {
-                        for variable in &view.decl.parameters {
-                            let erased = variable
-                                .bounds
-                                .first()
-                                .and_then(|bound| platform::expand(bound, &view.args))
-                                .filter(|ty| !ty.unknown())
-                                .unwrap_or_else(|| Ty::named("Object"));
-                            view.args.insert(variable.name.clone(), erased);
-                        }
-                    }
-                    for m in view.decl.methods(&method.name) {
-                        if m.is_static {
-                            continue;
-                        }
-                        let Some(sig) = m.signature() else { continue };
-                        if sig.inputs.len() == actual.len()
-                            && sig.inputs.iter().zip(&actual).all(|(param, argument)| {
-                                platform::expand(param, &view.args).as_ref() == Some(argument)
-                            })
-                        {
-                            result.push((
-                                display(&parent),
-                                m.exceptions().map(str::to_owned).collect(),
-                            ));
-                        }
+                    for m in view.overridden(&method.name, &actual, parent.args.is_empty()) {
+                        result.push((
+                            display(&parent),
+                            m.exceptions().map(str::to_owned).collect(),
+                        ));
                     }
                 }
             }

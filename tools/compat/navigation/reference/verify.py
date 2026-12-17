@@ -14,7 +14,7 @@ from evidence import digest, owner, targets
 
 HERE = Path(__file__).resolve().parent
 BUILD = "IU-263.8311.190"
-INVENTORY = "901a4be4d67fdb9d0882488bad20e93f17690e46efed08a0232654d77bc3cc4b"
+INVENTORY = "1b472603f4a8bdd824b8964f01d8989093e65c35c4b06045b888f2ad6e9a1448"
 
 
 def pinned_archives():

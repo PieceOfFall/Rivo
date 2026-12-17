@@ -1,5 +1,9 @@
 //! Compare an erased classfile signature with names as written in a
-//! source attachment, using only its actual package and imports.
+//! source attachment using its enclosing declarations, package and imports.
+mod mirror;
+mod navigation;
+pub(crate) use mirror::Mirror;
+pub(crate) use navigation::Signatures;
 use rivo_syntax::Unit;
 
 pub(crate) fn erase(ty: &str) -> String {

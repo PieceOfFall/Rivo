@@ -254,6 +254,26 @@ pub enum SimpleBody {
     UnverifiedInitializer,
 }
 
+/// JVMS §4.1. Keep the raw version pair for consumers that distinguish
+/// preview classes from regular classes produced by the same compiler.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ClassVersion {
+    pub minor: u16,
+    pub major: u16,
+}
+
+/// Per-method navigation data of a transient JVM declaration. The binary
+/// signature remains authoritative even when the display location changes.
+#[derive(Debug, Clone)]
+pub struct BinaryMethod {
+    pub local: u32,
+    pub descriptor: Box<str>,
+    /// Positions without a MethodParameters or LocalVariableTable name.
+    pub inferred: Box<[u8]>,
+    /// Declaration in the matching SourceFile, if its erasure agrees.
+    pub source: Option<u32>,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Unit {
     pub lang: Lang,
@@ -265,6 +285,20 @@ pub struct Unit {
     /// instance state is not a static utility class. Binary units are transient.
     #[serde(skip)]
     pub hidden_instance_members: bool,
+    /// Named member classes declared by this class file (JVMS 4.7.6).
+    /// Separate binary units retain their original paths and local IDs.
+    #[serde(skip)]
+    pub binary_inners: Box<[String]>,
+    /// Primary type name inferred from the package and SourceFile attribute.
+    #[serde(skip)]
+    pub binary_source: Option<Box<str>>,
+    #[serde(skip)]
+    pub binary_version: Option<ClassVersion>,
+    /// Visible JVM descriptors for read-only call candidates, indexed by
+    /// declaration id. The source index never persists library signatures.
+    #[serde(skip)]
+    pub binary_methods: Vec<BinaryMethod>,
+    pub(crate) owner_positions: Box<[(u32, u32)]>,
     pub(crate) type_attrs: std::collections::BTreeMap<u32, TypeAnnotations>,
     pub(crate) parameter_attrs: std::collections::BTreeMap<u32, Vec<Annotation>>,
     pub(crate) type_bounds: std::collections::BTreeMap<u32, Vec<(String, String)>>,
@@ -315,6 +349,11 @@ impl Unit {
             package,
             symbols,
             hidden_instance_members: false,
+            binary_inners: Box::default(),
+            binary_source: None,
+            binary_version: None,
+            binary_methods: Vec::new(),
+            owner_positions: Box::default(),
             type_attrs: Default::default(),
             parameter_attrs: Default::default(),
             type_bounds: Default::default(),

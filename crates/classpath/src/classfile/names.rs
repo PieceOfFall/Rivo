@@ -49,12 +49,21 @@ fn suggest(ty: &str) -> String {
 }
 
 pub(crate) fn assign(member: &mut Symbol, info: &Method<'_>) {
+    assign_visible(member, info, 0, |_| {})
+}
+
+pub(crate) fn assign_visible(
+    member: &mut Symbol,
+    info: &Method<'_>,
+    hidden: usize,
+    mut inferred: impl FnMut(u8),
+) {
     let mut used = HashSet::new();
-    let mut slot = usize::from(!member.has_flag("static"));
+    let mut slot = hidden + usize::from(!member.has_flag("static"));
     for (i, p) in member.params.iter_mut().enumerate() {
         let base = info
             .parameters
-            .get(i)
+            .get(i + hidden)
             .copied()
             .flatten()
             .or_else(|| {
@@ -64,7 +73,15 @@ pub(crate) fn assign(member: &mut Symbol, info: &Method<'_>) {
                     .map(|(_, v)| *v)
             })
             .filter(|s| valid(s))
-            .map_or_else(|| suggest(&p.ty), str::to_owned);
+            .map_or_else(
+                || {
+                    if let Ok(i) = u8::try_from(i) {
+                        inferred(i);
+                    }
+                    suggest(&p.ty)
+                },
+                str::to_owned,
+            );
         slot += if matches!(p.ty.as_str(), "long" | "double") {
             2
         } else {

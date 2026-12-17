@@ -337,6 +337,9 @@ async fn wildcard_can_cross_owner_boundaries_but_cannot_start_an_acronym_inside_
     Ok(())
 }
 
+mod models;
+mod multilingual;
+mod ranges;
 mod ranking;
 
 #[tokio::test]
@@ -351,7 +354,13 @@ async fn small_search_limits_are_stable_prefixes_after_ranking_and_path_filterin
                     let (rows, more) = app
                         .query(json!({"q":q,"paths":paths,"limit":limit}))
                         .await?;
-                    assert_eq!(more, all.len() > limit, "{q} {limit} {paths}");
+                    // The strict consumer stops as soon as it fills a page.
+                    let expected_more = if enhanced {
+                        all.len() > limit
+                    } else {
+                        all.len() >= limit
+                    };
+                    assert_eq!(more, expected_more, "{q} {limit} {paths}");
                     assert_eq!(rows, all[..all.len().min(limit)], "{q} {limit} {paths}");
                 }
             }

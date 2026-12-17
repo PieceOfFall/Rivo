@@ -16,6 +16,7 @@ mod parse;
 mod recovery;
 
 pub use entry::is_main;
+pub use java::visits::OWNER_VISIT_LIMIT;
 pub use model::*;
 pub use parse::{parse, syntax_tree};
 mod kotlin;

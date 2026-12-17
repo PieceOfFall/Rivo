@@ -30,7 +30,7 @@ export PATH="$WORK/rea/node_modules/.bin:$PATH"
 
 * [scope.txt](../../../tools/compat/navigation/reference/scope.txt) 按归档、包和顶级类列出范围，包含这些类的嵌套类。`evidence.py` 使用 `inspect-artifact` 取得已验证的条目，按 `occurrence_id` 调用 `extract-artifact`。逐项检查归档和条目摘要、归档原始字节、提取范围以及重复或缺失条目。
 * [verify.py](../../../tools/compat/navigation/reference/verify.py) 可独立运行。省略 `--manifest` 时从发行包直接读取，并检查固定构建、[归档摘要](../../../tools/compat/navigation/reference/archives.sha256)和按路径排序的类文件摘要。传入清单时再对照 REA 的每个结果。随后以 `javap` 逐类校验[关键方法的指令位置](../../../tools/compat/navigation/reference/branches.tsv)，要求每行只能匹配一个重载。BCI 是方法内字节码偏移，不是 Java 源码行号。
-* 固定范围为 54 个归档、464 个顶级类、963 份类文件。544 个关键位置来自 29 个类的 76 个方法。复核某个具体方法时，可用 `"$JDK25_HOME/bin/javap" -p -s -c -l` 读取提取目录内的单个 `.class`，结合调用者、异常表和局部变量表确认分支。不能把旧位置直接迁移到新构建。
+* 固定范围为 54 个归档、550 个顶级类、1,115 份类文件。1,242 个关键位置来自 95 个类的 223 个方法。复核某个具体方法时，可用 `"$JDK25_HOME/bin/javap" -p -s -c -l` 读取提取目录内的单个 `.class`，结合调用者、异常表和局部变量表确认分支。不能把旧位置直接迁移到新构建。
 
 本次另用 Vineflower 1.12.0 和 CFR 0.152 分别处理同一批关联类。Vineflower 合并依赖后仍有五处方法没有完整高级语言结果，包括 `isPresentableCallNode`、`safeUsageViewText`、`looksLikeVfsUrl`、覆盖搜索超时的协程和并发任务的一个 `toString`。CFR 对部分协程与控制流有警告，`IndexStorageLockingBase.lockMaybeCancellable` 和 `PersistentBTreeEnumerator.enumerateImpl` 出现反编译异常。两边都不能代替原始指令。与选择直接相关的前两个方法按有效性、文件、名称、展示回退与异常分支核对。`mapNavigationItem` 和 `toPsiElement` 的类型分派另查 JVM `typeSwitch`。分支位置、直接函数输出与 MCP 观察各自验证不同问题。
 
@@ -81,6 +81,17 @@ done
 | `related`、`implicit`、`reference`、`usage` | 接收者关系、隐式构造、同一引用再次进入和次数合并 |
 
 `index_order.py` 单独观察索引键。四轮依次是首次建库、复用索引反转声明、加入无关项和反序源码全新建库。这组测试检查 189 个名称的首次枚举和最终排序。长时间运行或调试会影响超时，需与不带断点的结果对照。
+
+## 编译类访问顺序
+
+```bash
+"$PY" "$P/live.py" "$IDEA_HOME" --jdk8 "$JDK8_HOME" --owners \
+  --javap "$JDK25_HOME/bin/javap" --output "$WORK/owners"
+JAVA_HOME="$JDK8_HOME" RIVO_TEST_OWNER_TRACE="$WORK/owners" \
+  cargo test --locked -p rivo-classpath --lib compiled_children_in_visit_order -- --ignored --nocapture
+```
+
+`--owners` 与常规 `--trace` 分开运行。它针对 [32 个 JDK 8 类](../../../tools/compat/navigation/reference/cases.py) 逐个记录 `visit` 和 `scan`。测试按每条请求的字节范围检查连续序号和总数，再独立读取相同 JDK 的 `rt.jar`，逐项核对节点类型与顺序。参考运行包括 59,992 个位置。缺失记录或次序不同均会失败，报告首个分歧位置。测试只需本机采集的两个文件 `idea.json` 和 `events.tsv` 以及同一 JDK，不需要再次启动 IDE。
 
 ## 严格重放
 

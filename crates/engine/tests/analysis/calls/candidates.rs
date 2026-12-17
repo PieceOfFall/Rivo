@@ -1,8 +1,13 @@
 //! Target selection is distinct from resolving an invocation in a source file.
 mod archives;
 mod constructors;
+mod contributors;
+mod descendants;
 mod fragments;
+mod ordering;
 mod sdk;
+mod secondary;
+mod types;
 mod window;
 mod words;
 use super::{Arc, Config, Engine, IN, OUT, Result, calls, fs, json};

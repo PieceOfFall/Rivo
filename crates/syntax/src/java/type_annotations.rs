@@ -56,3 +56,39 @@ fn dimensions(x: &Extractor<'_>, node: Node<'_>, result: &mut TypeAnnotations) {
         }
     }
 }
+
+/// Keep annotation paths and declaration offsets in their own structures.
+/// A Java type used for resolution or presentation has no annotation
+/// argument expressions, even when a value contains commas or brackets.
+pub(super) fn spelling(x: &Extractor<'_>, node: Node<'_>) -> String {
+    let source = x.text(node);
+    if !source.contains(['@', '/']) {
+        return source.to_owned();
+    }
+    let mut text = String::with_capacity(source.len());
+    let mut cursor = node.walk();
+    loop {
+        let token = cursor.node();
+        if !matches!(
+            token.kind(),
+            "annotation" | "marker_annotation" | "block_comment" | "line_comment"
+        ) {
+            if cursor.goto_first_child() {
+                continue;
+            }
+            let part = x.text(token);
+            if matches!(part, "extends" | "super") {
+                text.push(' ');
+                text.push_str(part);
+                text.push(' ');
+            } else {
+                text.push_str(part);
+            }
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return text;
+            }
+        }
+    }
+}

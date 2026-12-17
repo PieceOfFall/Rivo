@@ -52,6 +52,25 @@ pub(super) fn record(
                 data.text("completed")?,
             ],
         ),
+        "namedDescendants" if offset == 59 => {
+            emit("visit", &[data.text("visited")?, data.text("element")?])
+        }
+        "namedDescendants" if offset == 93 => emit(
+            "descendant",
+            &[
+                data.text("name")?,
+                data.text("visited")?,
+                data.text("element")?,
+            ],
+        ),
+        "namedDescendants" => emit(
+            "scan",
+            &[
+                data.text("name")?,
+                data.text("visited")?,
+                data.size("result")?,
+            ],
+        ),
         "resolveTargetPsiElements$addCandidates" => emit(
             "source",
             &[

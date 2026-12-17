@@ -1,3 +1,4 @@
+mod navigation;
 use anyhow::Result;
 use rivo_engine::{Config, Engine};
 use serde_json::json;
@@ -58,6 +59,21 @@ async fn source_archives_are_searchable_but_stay_in_bounds() -> Result<()> {
         )
         .await?;
     let simple = e
+        .call(
+            "search_symbol",
+            json!({"q":"volume","include_external":true,"paths":["**/Widget.java"]}),
+            Default::default(),
+        )
+        .await?;
+    assert_eq!(simple, json!({"items":[]}));
+    let enhanced = Engine::new(
+        std::slice::from_ref(&project),
+        Config {
+            enhanced: true,
+            ..Default::default()
+        },
+    )?;
+    let simple = enhanced
         .call(
             "search_symbol",
             json!({"q":"volume","include_external":true,"paths":["**/Widget.java"]}),
@@ -287,7 +303,34 @@ async fn a_compiled_library_can_be_read_without_loading_its_code() -> Result<()>
             Default::default(),
         )
         .await?;
-    assert_eq!(simple["items"], hits["items"], "{simple}");
+    assert_eq!(simple, json!({"items":[]}));
+    let enhanced = Engine::new(
+        &[root.path().into()],
+        Config {
+            enhanced: true,
+            ..Default::default()
+        },
+    )?;
+    let simple = enhanced
+        .call(
+            "search_symbol",
+            json!({"q":"times","include_external":true,"paths":["**/Badge.class"]}),
+            Default::default(),
+        )
+        .await?;
+    let same = enhanced
+        .call(
+            "search_symbol",
+            json!({"q":"sample.Badge.times","include_external":true}),
+            Default::default(),
+        )
+        .await?;
+    assert_eq!(simple["items"], same["items"], "{simple}");
+    assert!(
+        simple["items"][0]["filePath"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("lib/badge.jar!/sample/Badge.class"))
+    );
     let path = hits["items"][0]["filePath"].as_str().expect("bytecode hit");
     assert!(
         path.ends_with("lib/badge.jar!/sample/Badge.class"),

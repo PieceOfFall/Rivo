@@ -3,6 +3,7 @@
 use crate::classfile;
 use anyhow::{Result, ensure};
 use rivo_core::Budget;
+use rivo_java::CallPattern;
 use rivo_syntax::{DeclarationRange, Kind, Parameter, Span, Symbol, Unit};
 
 fn symbol(name: &str, kind: Kind, flags: usize) -> Symbol {
@@ -60,9 +61,17 @@ fn type_parameters(symbol: &mut Symbol, vars: Vec<generics::Parameter>) -> Vec<(
 }
 
 pub(crate) fn member(item: &classfile::Member<'_>, owner: &str) -> Option<BinaryMember> {
+    member_with_descriptor(item, owner, item.descriptor)
+}
+
+fn member_with_descriptor(
+    item: &classfile::Member<'_>,
+    owner: &str,
+    descriptor: &str,
+) -> Option<BinaryMember> {
     let (name, kind) = if item.name == "<init>" {
         (owner, Kind::Constructor)
-    } else if item.descriptor.starts_with('(') {
+    } else if descriptor.starts_with('(') {
         (item.name, Kind::Method)
     } else {
         (item.name, Kind::Field)
@@ -75,7 +84,7 @@ pub(crate) fn member(item: &classfile::Member<'_>, owner: &str) -> Option<Binary
         .map(|s| s.replace(['/', '$'], "."))
         .collect();
     sym.owner = Some(0);
-    if let Some(mut parameters) = rivo_java_se::descriptor::parameters(item.descriptor) {
+    if let Some(mut parameters) = rivo_java_se::descriptor::parameters(descriptor) {
         while !parameters.is_empty() {
             if sym.params.len() >= 255 {
                 return None;
@@ -94,7 +103,7 @@ pub(crate) fn member(item: &classfile::Member<'_>, owner: &str) -> Option<Binary
             });
         }
         if kind != Kind::Constructor {
-            sym.ty = decode(item.descriptor.split_once(')')?.1)?;
+            sym.ty = decode(descriptor.split_once(')')?.1)?;
         }
         // Constructors can include hidden outer-instance parameters in the
         // descriptor. Only use a signature with matching parameter slots.
@@ -125,7 +134,7 @@ pub(crate) fn member(item: &classfile::Member<'_>, owner: &str) -> Option<Binary
             .signature
             .and_then(generics::parse_field)
             .map(|t| t.to_string())
-            .or_else(|| decode(item.descriptor))?;
+            .or_else(|| decode(descriptor))?;
     }
     Some(BinaryMember {
         symbol: sym,
@@ -135,21 +144,42 @@ pub(crate) fn member(item: &classfile::Member<'_>, owner: &str) -> Option<Binary
 }
 
 pub(super) fn unit(fqn: &str, bytes: &[u8], budget: &Budget) -> Result<Unit> {
-    parse_unit(fqn, bytes, budget, false)
+    parse_unit(fqn, bytes, budget, false, None)
 }
 
 /// Private methods and generated enum constructors can be navigation
 /// targets. They remain outside the binding and completion view.
 pub(crate) fn call_unit(fqn: &str, bytes: &[u8], budget: &Budget) -> Result<Unit> {
-    parse_unit(fqn, bytes, budget, true)
+    parse_unit(fqn, bytes, budget, true, None)
 }
 
-fn parse_unit(fqn: &str, bytes: &[u8], budget: &Budget, call_scope: bool) -> Result<Unit> {
+/// Only signatures competing for a slot enter the temporary name index.
+pub(crate) fn call_index(
+    fqn: &str,
+    bytes: &[u8],
+    budget: &Budget,
+    pattern: &CallPattern<'_>,
+) -> Result<Unit> {
+    parse_unit(fqn, bytes, budget, true, Some(pattern))
+}
+
+fn parse_unit(
+    fqn: &str,
+    bytes: &[u8],
+    budget: &Budget,
+    call_scope: bool,
+    pattern: Option<&CallPattern<'_>>,
+) -> Result<Unit> {
     let (header, fields, details) = classfile::view::parse(bytes)?;
     ensure!(
         header.name.replace(['/', '$'], ".") == fqn,
         "Class and archive entry disagree"
     );
+    let source = if call_scope {
+        header.source_class()
+    } else {
+        None
+    };
     let (package, name) = fqn.rsplit_once('.').unwrap_or(("", fqn));
     let kind = if header.flags & 0x0200 != 0 {
         Kind::Interface
@@ -176,18 +206,28 @@ fn parse_unit(fqn: &str, bytes: &[u8], budget: &Budget, call_scope: bool) -> Res
     let mut unit = Unit::from_classfile(package.into(), bytes, vec![ty]);
     unit.record_classfile_bounds(0, bounds);
     let mut expanded = header.signature.map_or(0, str::len);
+    if call_scope && pattern.is_none() && !details.inner.is_empty() {
+        let mut inner = Vec::with_capacity(details.inner.len());
+        for (name, _) in &details.inner {
+            expanded += name.len();
+            ensure!(expanded <= 1_048_576, "Class nesting table is too large");
+            inner.push(name.replace(['/', '$'], "."));
+        }
+        unit.binary_inners = inner.into_boxed_slice();
+    }
     details.apply_annotations(None, &mut unit, 0, &mut expanded)?;
     for (n, (item, info)) in fields.into_iter().zip(&details.members).enumerate() {
         if n % 64 == 0 {
             budget.check()?;
         }
-        let generated_enum = call_scope
-            && header.flags & 0x4000 != 0
-            && item.name == "<init>"
-            && item.descriptor == "(Ljava/lang/String;I)V";
+        if let Some(pattern) = pattern
+            && (item.name.starts_with('<') || pattern.rank_member(item.name).is_none())
+        {
+            continue;
+        }
         if item.flags & 2 != 0 {
             unit.hidden_instance_members |= item.flags & 8 == 0 && item.name != "<init>";
-            if !call_scope || !item.descriptor.starts_with('(') {
+            if !call_scope || (pattern.is_none() && !item.descriptor.starts_with('(')) {
                 continue;
             }
         }
@@ -197,17 +237,22 @@ fn parse_unit(fqn: &str, bytes: &[u8], budget: &Budget, call_scope: bool) -> Res
             unit.symbols.len() < 8192 && expanded <= 1_048_576,
             "Class signature table is too large"
         );
+        let (visible, hidden) = item.visible_descriptor(
+            call_scope && header.flags & 0x4000 != 0,
+            call_scope && details.enclosing_instance,
+        )?;
         if let Some(BinaryMember {
             symbol: mut s,
             bounds,
             throws,
-        }) = member(&item, name)
+        }) = member_with_descriptor(&item, name, &visible)
         {
-            classfile::names::assign(&mut s, info);
-            if generated_enum {
-                // Enum.name and Enum.ordinal are supplied by javac.
-                s.params.clear();
-            }
+            let mut inferred = Vec::new();
+            classfile::names::assign_visible(&mut s, info, hidden, |index| {
+                if call_scope {
+                    inferred.push(index);
+                }
+            });
             if kind == Kind::Interface
                 && s.kind == Kind::Method
                 && !s.has_flag("static")
@@ -216,6 +261,14 @@ fn parse_unit(fqn: &str, bytes: &[u8], budget: &Budget, call_scope: bool) -> Res
                 s.flags.push("default".to_owned());
             }
             let local = unit.symbols.len() as u32;
+            if call_scope && s.kind.callable() {
+                unit.binary_methods.push(rivo_syntax::BinaryMethod {
+                    local,
+                    descriptor: visible.into_owned().into_boxed_str(),
+                    inferred: inferred.into_boxed_slice(),
+                    source: None,
+                });
+            }
             if s.kind == Kind::Constructor {
                 let delegate = info
                     .code
@@ -235,5 +288,7 @@ fn parse_unit(fqn: &str, bytes: &[u8], budget: &Budget, call_scope: bool) -> Res
             unit.record_exceptions(local, throws);
         }
     }
+    unit.binary_source = source.map(String::into_boxed_str);
+    unit.binary_version = Some(header.version);
     Ok(unit)
 }

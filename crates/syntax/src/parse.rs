@@ -77,8 +77,10 @@ impl<'s> Extractor<'s> {
         }
     }
     pub fn symbol(&self, kind: Kind, node: Node<'_>, name: Node<'_>, owner: Option<u32>) -> Symbol {
-        let mut first = node;
-        if let Some(prev) = node.prev_named_sibling()
+        let (mut first, mut last) = (node, node);
+        if self.unit.lang == Lang::Java && kind != Kind::Local {
+            (first, last) = crate::java::ranges::bind(self.src, node, name);
+        } else if let Some(prev) = node.prev_named_sibling()
             && matches!(
                 prev.kind(),
                 "block_comment" | "multiline_comment" | "line_comment"
@@ -95,8 +97,8 @@ impl<'s> Extractor<'s> {
             }
         }
         let start = self.at(first);
-        let end = node.end_position();
-        let end_column = self.src[node.end_byte() - end.column..node.end_byte()]
+        let end = last.end_position();
+        let end_column = self.src[last.end_byte() - end.column..last.end_byte()]
             .encode_utf16()
             .count() as u32
             + 1;
@@ -137,6 +139,15 @@ pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
         package: String::new(),
         imports: vec![],
         hidden_instance_members: false,
+        binary_inners: Box::default(),
+        binary_source: None,
+        binary_version: None,
+        binary_methods: Vec::new(),
+        owner_positions: if lang == Lang::Java {
+            crate::java::visits::index(tree.root_node(), source, budget)?
+        } else {
+            Box::default()
+        },
         type_attrs: Default::default(),
         parameter_attrs: Default::default(),
         type_bounds: Default::default(),

@@ -1,29 +1,86 @@
-//! Read-only IDEA call hierarchy lookup. Prefer the requested signature,
-//! retaining presentation whitespace until the parameter-free fallback.
-mod anonymous;
-mod constructors;
+//! Read-only call hierarchy lookup. Ordered PSI occurrences and provider
+//! identities are separate sets. A short-name-only hit may win the plain
+//! comparison but can never become the fallback on its own.
+mod names;
+mod providers;
+mod variants;
+
 use super::{Resolver, Snapshot, SymbolId};
-use crate::{
-    CallPattern,
-    index::{MAX_HITS, owner_weight},
-};
+use crate::{CallPattern, index::MAX_HITS};
 use anyhow::{Result, ensure};
-use constructors::TypeLookup;
 use rivo_core::Budget;
 use rivo_syntax::Kind;
-use std::collections::HashSet;
-
-impl Resolver<'_> {
-    pub(crate) fn inherited_call_member(&self, id: SymbolId) -> bool {
-        self.db.symbol(id).annotated("Override").is_some()
-            || !self.overridden_contracts(id).is_empty()
-    }
-}
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 pub struct CallQuery<'a> {
     raw: &'a str,
-    path: String,
-    parameters: Option<&'a str>,
+    spelling: &'a str,
+    class_path: String,
+    compiled: Option<Vec<Element>>,
+}
+
+/// A parameter is a different PSI element from its containing method.
+/// Mapping it before this merge can move the method to an earlier slot.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Element {
+    Declaration(SymbolId),
+    Parameter(SymbolId, usize),
+}
+
+impl From<SymbolId> for Element {
+    fn from(id: SymbolId) -> Self {
+        Self::Declaration(id)
+    }
+}
+
+#[derive(Default)]
+struct Occurrences {
+    positions: HashMap<Element, usize>,
+    items: Vec<(Element, bool)>,
+}
+
+impl Occurrences {
+    fn include(&mut self, id: impl Into<Element>, matched_input: bool) {
+        let id = id.into();
+        match self.positions.entry(id) {
+            Entry::Vacant(slot) => {
+                slot.insert(self.items.len());
+                self.items.push((id, matched_input));
+            }
+            Entry::Occupied(slot) => self.items[*slot.get()].1 |= matched_input,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Alternatives {
+    seen: HashSet<String>,
+    ids: Vec<SymbolId>,
+}
+
+impl Alternatives {
+    fn push(&mut self, key: String, id: SymbolId) {
+        if self.seen.insert(key) {
+            self.ids.push(id);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Choices {
+    plain: Alternatives,
+    fallback: Alternatives,
+    plain_from_short: bool,
+}
+
+impl Choices {
+    fn best(&self) -> &[SymbolId] {
+        if self.plain.ids.is_empty() {
+            &self.fallback.ids
+        } else {
+            &self.plain.ids
+        }
+    }
 }
 
 impl<'a> CallQuery<'a> {
@@ -31,227 +88,214 @@ impl<'a> CallQuery<'a> {
         let raw = query.trim();
         ensure!(!raw.is_empty(), "symbolFqn must not be blank");
         ensure!(raw.len() <= 8192, "Callable name is too long");
-        let (path, parameters) = match raw.find('(') {
-            Some(at) => (&raw[..at], Some(&raw[at..])),
-            None => (raw, None),
-        };
+        let spelling = variants::head(raw);
         Ok(Self {
             raw,
-            path: path.replace('#', "."),
-            parameters,
+            spelling,
+            class_path: spelling.replace('#', "."),
+            compiled: None,
         })
     }
 
+    /// Archive loading uses source class names. Provider searches always
+    /// use spelling(), so '#' remains distinct from a package separator.
     pub fn name(&self) -> &str {
-        &self.path
+        &self.class_path
+    }
+
+    pub fn spelling(&self) -> &'a str {
+        self.spelling
     }
 
     pub fn owner(&self) -> Option<&str> {
-        self.path.rsplit_once('.').map(|(owner, _)| owner)
+        self.class_path.rsplit_once('.').map(|(owner, _)| owner)
     }
 
-    pub fn member(&self) -> &str {
-        self.path.rsplit('.').next().unwrap_or_default()
+    pub fn descendant_request(&self) -> Option<(&str, &str)> {
+        variants::callable(self.raw)
     }
 
-    pub fn short_owner(&self) -> Option<&str> {
-        self.owner()?.rsplit('.').next()
+    /// The classpath adapter walked compiled members before mapping them
+    /// to the source declarations in this query's append-only snapshot.
+    /// An empty scan is meaningful, even when a source file is present.
+    pub fn compiled_descendants(&mut self, items: Vec<(SymbolId, Option<usize>)>) {
+        self.compiled = Some(
+            items
+                .into_iter()
+                .map(|(id, parameter)| {
+                    parameter.map_or(Element::Declaration(id), |index| {
+                        Element::Parameter(id, index)
+                    })
+                })
+                .collect(),
+        );
     }
 
-    fn matches_parameters(&self, resolver: &Resolver<'_>, id: SymbolId) -> bool {
-        let Some(params) = self.parameters else {
-            return true;
-        };
-        let db = resolver.db;
-        if db.display_signature(id, true).strip_prefix(self.member()) == Some(params) {
-            return true;
-        }
-        if self.owner().is_none() || (!params.contains('.') && db.symbol(id).params.len() <= 7) {
-            return false;
-        }
-        Self::canonical_parameters(resolver, id, params)
+    pub fn member(&self) -> &'a str {
+        self.spelling.rsplit(['.', '#']).next().unwrap_or_default()
     }
 
-    fn canonical_parameters(resolver: &Resolver<'_>, id: SymbolId, params: &str) -> bool {
-        let sym = resolver.db.symbol(id);
-        let types = sym
-            .params
-            .iter()
-            .map(|p| {
-                let ty = resolver.ty(id.file, sym.owner, &p.ty, &Default::default());
-                let mut name = ty.display();
-                if !ty.name.contains('.')
-                    && rivo_java_se::is_platform_type(&format!("java.lang.{}", ty.name))
-                {
-                    name.insert_str(0, "java.lang.");
-                }
-                name
-            })
-            .collect::<Vec<_>>();
-        params == format!("({})", types.join(", "))
+    pub fn short_owner(&self) -> Option<&'a str> {
+        self.spelling.rsplit(['.', '#']).nth(1)
     }
 
-    /// Only a short-name collision needs the independent symbol window.
-    /// Avoid constructing patterns or indexing archives on a project hit.
-    pub fn direct(
-        &self,
-        db: &Snapshot,
-        budget: &Budget,
-        short_search: impl Fn() -> Result<bool>,
-    ) -> Result<Option<SymbolId>> {
-        self.direct_in(&Resolver::new(db), budget, short_search)
+    fn short_pattern(&self) -> Option<&str> {
+        self.spelling
+            .rsplit_once('.')
+            .map(|(_, s)| s)
+            .filter(|s| !s.trim().is_empty())
     }
 
-    pub fn direct_in(
+    fn collect(
         &self,
         resolver: &Resolver<'_>,
+        full: &CallPattern<'_>,
         budget: &Budget,
-        short_search: impl Fn() -> Result<bool>,
-    ) -> Result<Option<SymbolId>> {
+        member_slots: usize,
+        archive_types: &[String],
+    ) -> Result<Occurrences> {
         let db = resolver.db;
-        let member = self.member();
-        let mut pattern = None;
-        let mut choices = Vec::new();
-        let mut anonymous = None;
-        match self.type_lookup(db, budget)? {
-            TypeLookup::Exact(ids) => return self.resolve(db, ids.into_iter()).map(Some),
-            TypeLookup::Search(_) => return Ok(None),
-            TypeLookup::Ordinary => {}
+        let mut found = Occurrences::default();
+        for variant in variants::lookup(self.raw) {
+            budget.check()?;
+            if let Some(id) = resolver.qualified_element(&variant, budget)? {
+                found.include(id, true);
+            }
         }
-        for (idx, &id) in db.named(member).iter().enumerate() {
-            if idx % 256 == 0 {
-                budget.check()?;
+        // The full and short pattern each start their own 500-item set.
+        // The archive name window only belongs to the unqualified search.
+        let qualified = self.owner().is_some();
+        let (slots, types) = if qualified {
+            (MAX_HITS, &[][..])
+        } else {
+            (member_slots, archive_types)
+        };
+        for id in full.find(resolver, budget, slots, types)? {
+            found.include(id, true);
+        }
+        if let Some(short) = self.short_pattern() {
+            let scope = if short == self.member() {
+                (member_slots, archive_types)
+            } else {
+                (MAX_HITS, &[][..])
+            };
+            for id in CallPattern::new(short)?.find(resolver, budget, scope.0, scope.1)? {
+                found.include(id, false);
             }
-            let symbol = db.symbol(id);
-            if symbol.kind != Kind::Method {
-                continue;
-            }
-            if !db.has_callable_name(id) {
-                let Some(class) = db.anonymous_method(id) else {
-                    continue;
-                };
-                if let Some(owner) = self.owner() {
-                    if self.matches_anonymous(resolver, id, class, owner) {
-                        let exact = self.matches_parameters(resolver, id);
-                        if anonymous.is_none() || (exact && !matches!(anonymous, Some((true, _)))) {
-                            anonymous = Some((exact, id));
-                        }
+        }
+        if let Some((owner, member)) = self.descendant_request() {
+            for class in db.type_candidates(owner, budget)? {
+                if let Some(elements) = &self.compiled
+                    && db.path(class.file).contains("!/")
+                {
+                    for &element in elements {
+                        found.include(element, true);
                     }
-                    continue;
+                } else {
+                    db.descendants(class, member, budget, &mut |id| found.include(id, true))?;
                 }
             }
-            let fqn = db.fqn(id);
-            let owner = fqn.rsplit_once('.').map_or("", |(owner, _)| owner);
-            if self
-                .short_owner()
-                .is_some_and(|s| owner.rsplit('.').next() != Some(s))
-                || !self.matches_parameters(resolver, id)
-            {
+        } else {
+            for class in db.type_candidates(self.raw, budget)? {
+                found.include(class, true);
+            }
+        }
+        Ok(found)
+    }
+
+    fn choices(
+        &self,
+        resolver: &Resolver<'_>,
+        full: &CallPattern<'_>,
+        budget: &Budget,
+        member_slots: usize,
+        archive_types: &[String],
+    ) -> Result<Choices> {
+        let elements = self.collect(resolver, full, budget, member_slots, archive_types)?;
+        let requested = variants::Requested::new(self.raw);
+        let mut choices = Choices::default();
+        for (element, matched_input) in elements.items {
+            budget.check()?;
+            let Some(target) = resolver.db.hierarchy_target(element) else {
                 continue;
-            }
-            let preferred = self.owner().is_some_and(|q| {
-                owner == q || owner.strip_suffix(q).is_some_and(|p| p.ends_with('.'))
-            });
-            let qualified = if preferred || self.owner().is_none() {
-                preferred
-            } else {
-                let matcher = match &pattern {
-                    Some(p) => p,
-                    None => pattern.insert(CallPattern::new(self.name())?),
-                };
-                matcher.matches_owner(owner)
             };
-            if !qualified
-                && ((self.owner().is_some() && !short_search()?)
-                    || resolver.inherited_call_member(id))
-            {
-                continue;
-            }
-            let distance = if qualified {
-                // java.lang is implicit for an unqualified class name.
-                let visible = owner
-                    .strip_prefix("java.lang.")
-                    .filter(|&name| !name.contains('.') && self.owner() == Some(name))
-                    .unwrap_or(owner);
-                owner_weight(visible)
-            } else {
-                0
-            };
-            choices.push((!preferred, !qualified, distance, owner.to_owned(), id));
-            if choices.len() == MAX_HITS * 2 {
-                choices.select_nth_unstable(MAX_HITS);
-                choices.truncate(MAX_HITS);
+            let (key, plain) = resolver.names(target, &requested);
+            if plain {
+                choices.plain_from_short |= !matched_input;
+                choices.plain.push(key, target);
+            } else if matched_input {
+                choices.fallback.push(key, target);
             }
         }
-        if choices.is_empty() {
-            return Ok(anonymous.map(|(_, id)| id));
+        Ok(choices)
+    }
+
+    /// A matched short-name candidate is the only way an archive outside
+    /// the requested owner can change a qualified result. Load its independent
+    /// name window on demand, including the types repeated by model two.
+    fn qualified_choices<'w>(
+        &self,
+        resolver: &Resolver<'_>,
+        pattern: &CallPattern<'_>,
+        budget: &Budget,
+        short_window: impl FnOnce() -> Result<(usize, &'w [String])>,
+    ) -> Result<Choices> {
+        let mut choices = self.choices(resolver, pattern, budget, MAX_HITS, &[])?;
+        if self.short_pattern() == Some(self.member()) && choices.plain_from_short {
+            let (slots, types) = short_window()?;
+            if slots < MAX_HITS || !types.is_empty() {
+                choices = self.choices(resolver, pattern, budget, slots, types)?;
+            }
         }
-        if let [(_, _, _, _, id)] = choices.as_slice() {
-            return Ok(Some(*id));
+        Ok(choices)
+    }
+
+    /// A narrow scope can omit fuzzy library hits. Return a decision
+    /// only when the preferred set makes those hits irrelevant.
+    pub fn exact_in<'w>(
+        &self,
+        resolver: &Resolver<'_>,
+        pattern: &CallPattern<'_>,
+        budget: &Budget,
+        short_window: impl FnOnce() -> Result<(usize, &'w [String])>,
+    ) -> Result<Option<SymbolId>> {
+        let choices = self.qualified_choices(resolver, pattern, budget, short_window)?;
+        if choices.plain.ids.is_empty() {
+            return Ok(None);
         }
-        choices.sort_unstable();
-        self.resolve(db, choices.into_iter().map(|(_, _, _, _, id)| id))
+        resolver
+            .db
+            .select_call_target(self.raw, &choices.plain.ids, true)
             .map(Some)
     }
 
-    pub fn no_match<T>(&self) -> Result<T> {
-        super::no_callable(self.raw)
-    }
-
-    pub fn fallback(&self, db: &Snapshot, budget: &Budget) -> Result<SymbolId> {
-        self.fallback_in(&Resolver::new(db), budget)
-    }
-
-    pub fn fallback_in(&self, resolver: &Resolver<'_>, budget: &Budget) -> Result<SymbolId> {
-        self.fallback_with_limit(resolver, budget, MAX_HITS)
-    }
-
-    /// Unqualified type hits share the chooser with member matches.
-    /// Keep the type hits even when they leave no room for methods.
-    pub fn fallback_with_limit(
+    pub fn select_qualified<'w>(
         &self,
         resolver: &Resolver<'_>,
+        pattern: &CallPattern<'_>,
         budget: &Budget,
-        member_slots: usize,
+        short_window: impl FnOnce() -> Result<(usize, &'w [String])>,
     ) -> Result<SymbolId> {
-        let db = resolver.db;
-        let name = self.path.replace('$', ".");
-        let mut matches = CallPattern::new(&name)?.find(resolver, budget, member_slots)?;
-        // Class hits in the project precede fuzzy member hits for a type
-        // query. Other name searches keep the normal method ranking.
-        if db
-            .types_named(self.name())
-            .iter()
-            .any(|ty| !db.path(ty.file).contains("!/"))
-        {
-            matches.sort_by_key(|id| {
-                !db.symbol(*id).kind.is_type() || db.path(id.file).contains("!/")
-            });
-        }
-        if let TypeLookup::Search(mut ctors) = self.type_lookup(db, budget)? {
-            // Only the first declaration is available from the class
-            // provider. Remaining overloads follow the member candidates.
-            let rest = ctors.split_off(1);
-            return self.resolve(db, ctors.into_iter().chain(matches).chain(rest));
-        }
-        self.resolve(db, matches.into_iter())
+        let choices = self.qualified_choices(resolver, pattern, budget, short_window)?;
+        resolver
+            .db
+            .select_call_target(self.raw, choices.best(), true)
     }
 
-    fn resolve(&self, db: &Snapshot, ids: impl Iterator<Item = SymbolId>) -> Result<SymbolId> {
-        let resolver = Resolver::new(db);
-        let mut unique = HashSet::new();
-        // Non-public classes can occur as both a separate class file and
-        // a sibling in a source file. Distinguish java.sql.Date from
-        // java.util.Date even when both parameters render as Date.
-        let ids = ids
-            .filter(|id| {
-                unique.insert((
-                    db.fqn(db.call_identity(*id, true)),
-                    resolver.call_parameters(*id),
-                ))
+    pub fn select_unqualified(
+        &self,
+        resolver: &Resolver<'_>,
+        pattern: &CallPattern<'_>,
+        budget: &Budget,
+        slots: usize,
+        types: &[String],
+        mut label: impl FnMut(SymbolId) -> Result<Option<String>>,
+    ) -> Result<SymbolId> {
+        let choices = self.choices(resolver, pattern, budget, slots, types)?;
+        resolver
+            .db
+            .select_with_labels(self.raw, choices.best(), |id| {
+                Ok(label(id)?.unwrap_or_else(|| resolver.db.call_label(id)))
             })
-            .take(MAX_HITS)
-            .collect::<Vec<_>>();
-        db.select_call_target(self.raw, &ids, true)
     }
 }

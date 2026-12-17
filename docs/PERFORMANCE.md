@@ -155,6 +155,19 @@ Spring Framework 暖扫描耗时减少约 7.7%，CPU 时间减少约 7.8%。冷�
 
 [歧义候选基准](../benchmarks/call_candidates.py)用 `python3 benchmarks/call_candidates.py --bin target/release/rivo --rounds 20` 在同一 JDK 8 上执行六轮。每轮验证七个查询的工程候选集合和完整响应摘要，预热后采集 140 次 MCP 往返。首次裸名称 `planqe` 查询包含归档成员索引，耗时中位数 257 ms。预热后各轮 P50 和 P95 的中位数分别为 0.33 和 1.37 ms，热查询后 RSS 中位数 47.2 MiB。这组请求只查入口，不展开调用树。
 
+### 导航重构的复测
+
+2026-12-17 在同一台 Linux x86_64 云端机器上，使用 Temurin 8u514 和独立缓存，交替运行 `6d11d1b` 与本次 release 构建各六轮。命令是 `python3 benchmarks/call_candidates.py --bin target/release/rivo --rounds 20`。每轮测 140 次预热后的调用。七个查询在两版和全部轮次的完整返回文本摘要均相同。
+
+| 构建 | 首次裸名称 | 热查询 P50 | 热查询 P95 | 热查询后 RSS |
+|---|---:|---:|---:|---:|
+| `6d11d1b` | 255 ms | 0.324 ms | 1.346 ms | 47.7 MiB |
+| 重构后 | 259 ms | 0.404 ms | 1.372 ms | 48.9 MiB |
+
+表中均为各轮中位数。此次热查询 P50 增加 0.080 ms，RSS 增加约 1.2 MiB。按名称分别统计时，完整限定模式 `words.Dispatch.planQE` 的 P50 从 0.281 ms 变为 0.354 ms。每个输入的变化并不相同。
+
+同一版另做一次 `python3 benchmarks/roundtrip.py --files 1000 --samples 160 --idle-seconds 5`。10 万行合成工程的首次索引用时 196 ms，缓存加载用时 30.6 ms，索引完成后 RSS 48.2 MiB，符号搜索 P95 为 0.142 ms，工作阶段峰值 RSS 52.8 MiB。单次测量不能替代多轮统计，也不能据此推断相对桌面 IDE 的倍数。
+
 ## 其他基准
 
 * [二进制依赖检查](../benchmarks/binary_checks.py)、[快速文档](../benchmarks/quick_documentation.py)、[受检异常](../crates/java/examples/checked_calls.rs)分别验证字节码、JDK 文档和调用筛选。

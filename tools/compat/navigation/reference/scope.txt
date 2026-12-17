@@ -94,6 +94,7 @@ lib/intellij.platform.util.text.matching.jar
 
 lib/util-8.jar
     com/intellij/openapi/util GlobUtilKt
+    com/intellij/openapi/util/text StringUtilKmp
     com/intellij/serialization ClassUtil
     com/intellij/util/containers CollectionFactory FastUtilHashingStrategies HashingStrategy
     com/intellij/util/indexing/impl IndexStorage IndexStorageLockingBase MapIndexStorage MapReduceIndex ValueContainerMap
@@ -142,15 +143,17 @@ plugins/java/lib/intellij.java.frontback.psi.jar
 
 plugins/java/lib/intellij.java.psi.impl.jar
     com/intellij/psi ClassFileViewProvider
-    com/intellij/psi/impl ElementPresentationUtil InheritanceImplUtil JavaClassSupersImpl JavaPsiFacadeImpl JavaPsiImplementationHelper PsiClassImplUtil PsiSubstitutorImpl PsiSuperMethodImplUtil
-    com/intellij/psi/impl/compiled ClassFileDecompiler ClassFileStubBuilder ClsAnonymousClass ClsClassImpl ClsCustomNavigationPolicy ClsElementImpl ClsFieldImpl ClsFileImpl ClsJavaCodeReferenceElementImpl ClsMemberImpl ClsMethodImpl ClsParsingUtil ClsRecordComponentImpl ClsRepositoryPsiElement FirstPassData InnerClassSourceStrategy ModuleStubBuildingVisitor SignatureParsing StubBuildingVisitor
+    com/intellij/psi/impl ElementPresentationUtil InheritanceImplUtil JavaClassSupersImpl JavaPsiFacadeImpl JavaPsiImplementationHelper PsiClassImplUtil PsiImplUtil PsiSubstitutorImpl PsiSuperMethodImplUtil ScopedClassHierarchy
+    com/intellij/psi/impl/cache ExplicitTypeAnnotationContainer ExternalTypeAnnotationContainer TypeAnnotationContainer TypeInfo
+    com/intellij/psi/impl/compiled AnnotationTextCollector ClassFileDecompiler ClassFileStubBuilder ClsAnnotationImpl ClsAnnotationParameterListImpl ClsAnnotationValueImpl ClsAnonymousClass ClsArrayInitializerMemberValueImpl ClsBinaryExpressionImpl ClsClassImpl ClsClassObjectAccessExpressionImpl ClsCustomNavigationPolicy ClsDecompilerImpl ClsDocCommentImpl ClsDocTagImpl ClsElementImpl ClsEnumConstantImpl ClsFieldImpl ClsFileImpl ClsIdentifierImpl ClsJavaCodeReferenceElementImpl ClsJavaModuleImpl ClsJavaModuleReferenceElementImpl ClsJavaTokenImpl ClsLiteralExpressionImpl ClsMemberImpl ClsMethodImpl ClsModifierListImpl ClsModifierListOwner ClsNameValuePairImpl ClsPackageAccessibilityStatementImpl ClsPackageReferenceElementImpl ClsPackageStatementImpl ClsParameterImpl ClsParameterListImpl ClsParsingUtil ClsPrefixExpressionImpl ClsProvidesStatementImpl ClsRecordComponentImpl ClsRecordHeaderImpl ClsReferenceExpressionImpl ClsReferenceListImpl ClsReferenceParameterListImpl ClsRepositoryPsiElement ClsRequiresStatementImpl ClsTypeAnnotationCollector ClsTypeElementImpl ClsTypeParameterImpl ClsTypeParametersListImpl ClsUsesStatementImpl FirstPassData InnerClassSourceStrategy ModuleStubBuildingVisitor SignatureParsing StubBuildingVisitor
     com/intellij/psi/impl/java/stubs JavaClassElementType JavaFieldStubElementType JavaMethodElementType JavaRecordComponentElementType JavaStubElementTypes
     com/intellij/psi/impl/java/stubs/impl PsiClassStubImpl PsiJavaFileStubImpl PsiMethodStubImpl
     com/intellij/psi/impl/light LightDefaultConstructor LightMemberReference LightRecordCanonicalConstructor LightRecordMember
-    com/intellij/psi/impl/source ClassInnerStuffCache JavaLightStubBuilder JavaStubPsiElement PsiAnonymousClassImpl PsiClassImpl PsiClassReferenceType PsiEnumConstantImpl PsiFieldImpl PsiImmediateClassType PsiImplicitClassImpl PsiJavaFileImpl PsiJavaModuleImpl PsiMethodImpl PsiRecordComponentImpl
-    com/intellij/psi/impl/source/resolve JavaResolveCache JavaResolveUtil
+    com/intellij/psi/impl/source ClassInnerStuffCache JavaLightStubBuilder JavaStubPsiElement PsiAnonymousClassImpl PsiClassImpl PsiClassReferenceType PsiEnumConstantImpl PsiFieldImpl PsiImmediateClassType PsiImplicitClassImpl PsiImportListImpl PsiImportStatementBaseImpl PsiImportStatementImpl PsiImportStaticReferenceElementImpl PsiImportStaticStatementImpl PsiJavaCodeReferenceElementImpl PsiJavaFileBaseImpl PsiJavaFileImpl PsiJavaModuleImpl PsiMethodImpl PsiRecordComponentImpl
+    com/intellij/psi/impl/source/resolve ClassResolverProcessor JavaResolveCache JavaResolveUtil PsiResolveHelperImpl ResolveClassUtil SymbolCollectingProcessor
     com/intellij/psi/impl/source/tree/java PsiTypeParameterImpl PsiTypeParameterListImpl
     com/intellij/psi/presentation/java ClassPresentationProvider ClassPresentationUtil FieldPresentationProvider JavaModulePresentationProvider JavaPresentationUtil MethodPresentationProvider
+    com/intellij/psi/scope/util PsiScopesUtil
     com/intellij/psi/util JavaMultiReleaseUtil JavaPsiRecordUtil
 
 plugins/java/lib/intellij.java.psi.jar
@@ -164,7 +167,13 @@ plugins/java/lib/intellij.java.psi.jar
     com/intellij/util JavaPsiConstructorUtil
 
 plugins/java/lib/intellij.java.syntax.jar
-    com/intellij/pom/java LanguageLevel
+    com/intellij/java/syntax JavaSyntaxDefinition
+    com/intellij/java/syntax/element JavaDocSyntaxElementType JavaDocSyntaxTokenType JavaDocSyntaxTokenTypes JavaSyntaxElementType JavaSyntaxTokenType JavaWhitespaceOrCommentBindingPolicy PrecedingWhitespacesAndCommentsBinder SyntaxElementTypes TrailingWhitespacesAndCommentsBinder WhiteSpaceAndCommentSetHolder
+    com/intellij/java/syntax/element/lazyParser JavaDocCommentParser JavaDocReferenceHolderParser JavaDocTypeParser
+    com/intellij/java/syntax/lexer JavaDocLexer JavaLexer _JavaDocLexer
+    com/intellij/java/syntax/parser DeclarationParser DeclarationParserKt ExpressionParser FileParser FileParserKt JavaDocParser JavaDocParserKt JavaParser JavaParserUtil PrattExpressionParser ReferenceParser StatementParser
+    com/intellij/openapi/projectRoots JavaSdkVersion
+    com/intellij/pom/java JavaFeature LanguageLevel
 
 plugins/java/lib/modules/intellij.java.analysis.impl.jar
     com/intellij/openapi/roots JavaProjectRootsUtil

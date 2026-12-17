@@ -92,7 +92,7 @@ impl Set {
         self.signature_in(name, loc, limit, View::Binding, budget)
     }
 
-    fn signature_in(
+    pub(super) fn signature_in(
         &self,
         name: &str,
         loc: &Location,

@@ -225,3 +225,19 @@ fn declaration_name_filter_covers_every_target_release_and_does_not_expand_paren
     }
     assert!(rivo_java_se::Platform::declared_method_names(&["x.Unknown"]).is_none());
 }
+
+#[test]
+fn nested_class_signatures_preserve_each_qualifiers_own_arguments() {
+    let ty =
+        generics::parse_field("Ldemo/Outer<TA;TB;>.Middle<TC;>.Leaf<Ljava/lang/String;>;").unwrap();
+    assert_eq!(ty.name, "demo.Outer.Middle.Leaf");
+    assert_eq!(ty.arguments.len(), 1);
+    assert_eq!(ty.arguments[0].name, "java.lang.String");
+    assert_eq!(
+        ty.to_string(),
+        "demo.Outer<A, B>.Middle<C>.Leaf<java.lang.String>"
+    );
+    let ty = generics::parse_field("Ljava/util/TreeMap<TK;TV;>.EntrySet;").unwrap();
+    assert!(ty.arguments.is_empty());
+    assert_eq!(ty.to_string(), "java.util.TreeMap<K, V>.EntrySet");
+}

@@ -2,6 +2,14 @@
 use crate::{Annotation, Unit};
 
 impl Unit {
+    pub fn binary_method(&self, local: u32) -> Option<&crate::BinaryMethod> {
+        let i = self
+            .binary_methods
+            .binary_search_by_key(&local, |m| m.local)
+            .ok()?;
+        self.binary_methods.get(i)
+    }
+
     /// Classfile declarations have zero-width locations. The high bit reserves
     /// a disjoint namespace for formal parameters (up to 255 per descriptor).
     /// A type-use depth counts array components, starting at the outer array.

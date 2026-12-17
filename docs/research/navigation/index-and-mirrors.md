@@ -37,6 +37,8 @@
 
 `ClsFileImpl.getNavigationElement` 先询问自定义策略，普通 Java 分支交给 `JavaPsiImplementationHelperImpl.getClsFileNavigationElement`。源码根依次来自所含库、SDK 和合成库，按包路径和 `SourceFile` 记录查找。多版本归档另有 `META-INF/versions` 逻辑。文件存在还要验证它能提供 Java 类。
 
+缺少 `SourceFile` 时，`ClsClassImpl.getSourceFileName` 在 BCI 22 取类文件名。`obtainSourceFileNameFromClassFileName` 依次查找第一个 `$` 和扩展名前的点，截取前缀并追加 `.java`。Java 8 用 `-g:none` 编译的 `Atlas.class` 仍能对应 `Atlas.java`，同一文件的次顶级类 `Pin.class` 却只能尝试 `Pin.java`。保留 `SourceFile` 时两者都能对应 `Atlas.java`。见[五组编译元数据测试](../../../crates/engine/tests/analysis/libraries/navigation/parameter_names.rs)。
+
 `ClsClassImpl.getSourceMirrorClass` 对顶级类在源码文件的类列表中按简单名找对应项。一个 `.java` 文件可以同时声明多个顶级类。对嵌套类先找到父类的源码对应项，再在直接内部类中按名称查找。该步骤不会遍历所有方法体去找局部类。`ClsMethodImpl.calcSourceMirrorMethod` 在对应的源码类中找当前类声明的同名方法，以 `MethodSignatureUtil.areParametersErasureEqual` 筛选。改了参数类型的同名方法可以无法映射，即使该源码文件仍用于其他声明。
 
 以下结果来自[同一份 Java 8 文件](../../../tests/fixtures/navigation/reference/nesting/WidgetManager.java)。`search_symbol` 打开 `include_external`。表中数字为源码行号，两个纯二进制位置分别是 `WidgetManager.class` 和 `ModeFlag.class`。
@@ -52,6 +54,37 @@
 | `enumOnlyMarker` | 43 | 枚举文件 | 枚举文件 | 枚举文件 |
 
 错位附件保留相同的包、类与文件名，只把 `startWidget(int)` 改成 `startWidget(long)` 并改名全部 `linkWorker`。每种布局下，`analyze_calls` 查询 `linkWorker` 仍有四个候选身份。局部类的两个声明在调用展示中使用相同的简写。`outerAnchor` 的出向调用只在项目源码中出现。带匹配附件时能导航到方法，也能在 `startWidget` 的入向分析中找到源码引用，但不会自动给编译 PSI 补上可遍历的方法体。
+
+### 从源码参数到擦除后的签名
+
+* `ClsMethodImpl.calcSourceMirrorMethod` 在 BCI 7 先找源码类，21 调用 `findMethodsByName(name, false)`，48 逐个比较擦除后的参数。命中后在 56 立即返回。参数名、方法体和返回类型不参与这一步。
+* `TypeConversionUtil$3.visitClassType` 在 BCI 9、24、38、43 区分类的原始类型与类型变量。`typeParameterErasure` 和 `typeParameterErasureInner` 继续处理左边界、递归引用和无界变量。例如 `<T extends A.Link, U extends T>` 中的 `U[]` 会保留一层数组，元素按 `A.Link` 的解析结果比较。
+* `PsiClassReferenceType.resolveGenerics` 经 `PsiJavaCodeReferenceElementImpl.resolve`、`PsiScopesUtil.resolveAndWalk` 和 `treeWalkUp` 查找作用域。`PsiJavaFileBaseImpl.processDeclarations` 还会走 `findExplicitDeclarations`、同包与 `processOnDemandPackages` 等分支。`ClassResolverProcessor.execute` 和 `dominates` 处理同名候选优先级。仅对比类型短名会漏掉词法遮蔽和两份不同包里的同名类型。
+* 在 Java 8 实机样例中，附件声明的 `String` 指向所属类的同名成员类型，而编译签名是 `java.lang.String`。该方法仍指向类文件。相邻的方法通过导入的外围类、父类成员、按需导入或类型变量左边界解析到相同类型，仍能跳到源码。[搜索与调用测试](../../../crates/engine/tests/analysis/libraries/navigation/signatures.rs)覆盖这两种方向。
+
+### 哪些 java.lang 类型会进入隐式导入
+
+`PsiJavaFileBaseImpl.processImplicitImports` 在 BCI 107 取当前位置的语言级别，119 为 `java.lang` 安装 `JavaLangClassesFilter`，128 继续处理包。过滤器在 35 查表，53 比较语言级别，60 跳过尚未引入的隐式类，64 把其他候选交给原处理器。显式导入与普通按需导入走各自的分支。这个过滤器的列表与 SDK 中所有 API 的引入时间表不同。
+
+| 隐式名称 | 本构建的最低语言级别 |
+|---|---|
+| `Module`、`ModuleLayer`、`ProcessHandle` | 9 |
+| `Record` | 16 |
+| `WrongThreadException` | 19 |
+| `MatchException` | 21 |
+| `ScopedValue` | 21 预览版 |
+
+`PsiJavaFileBaseImpl.getLanguageLevelInner` 在常规库文件上进入 `JavaPsiImplementationHelperImpl.getEffectiveLanguageLevel`。排除已指定级别和模块源码后，在 BCI 125 查库类文件。`getClassesLanguageLevel` 按源码根下的相对目录找编译根。`getPsiFileInRoot` 优先查和文件同名的类，再查同目录可解析的类。找不到时可回退到项目设置。
+
+`ClsFileImpl.buildFileStub` 的 BCI 82、85 和 97 读主版本号，`ClsParsingUtil.getJdkVersionByBytecode` 减 44，按 `JavaSdkVersion` 的上限取语言级别。BCI 124、127、135 处理次版本号 65535 对应的预览标记。`LanguageLevel.isLessThan` 用枚举序比较，同一版本的普通级别排在预览级别之前。
+
+JDK 25 工程加载以 8、9、15、16、18、19、20、21、24、25 为目标编译的十份库。给每份库使用同一套按需导入名称，记录七种受过滤类型及两个对照类型。目标版本为 8 的库可通过按需导入绑定自定义 `Record`。从 16 开始，隐式导入也提供了同名类，无法唯一解析，导航保留编译方法位置。同一个现代 JDK 还会为 `WCand` 提供 `wrongMethodSymbolCandidate`，这项真实的符号结果会占用页内位置。
+
+### 对候选顺序与参数名的影响
+
+`PathProximityComparator.isCompiledWithoutSource` 在 BCI 11 取导航目标，17 比较对象身份。`ClsMethodImpl.getNavigationElement` 在 62 取源码方法，71 转到对应声明，未命中时在 90 取自身。相同类文件中的两个方法因此可以获得不同的排序权重。见[邻近度比较](choose-by-name.md)。
+
+`ClsParameterImpl.calcName` 先检查参数名是否为自动生成（BCI 9）。编译存根中存在的名字直接在 16 取出。其余参数在 37 查找源码方法，在 66 至 81 按参数位置读取名字。没有匹配的源码方法时才在 96 取自动生成的名字。
 
 ## 展示名不是 JVM 签名
 

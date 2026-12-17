@@ -78,3 +78,70 @@ async fn an_unqualified_prefix_competes_with_a_mixed_case_method_before_truncati
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn the_symbol_window_also_contains_types_in_short_name_order() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut source = String::from("package capacity;\n");
+    let mut methods = String::from("class Handlers {\n");
+    let layouts = [
+        ("evalqs", 248, 0, 2),
+        ("evalqz", 242, 3, 5),
+        ("evalqj", 230, 7, 8),
+        ("evalqw", 250, 0, 0),
+        ("evalqp", 0, 2, 8),
+    ];
+    for (key, early, fields, _) in layouts {
+        for (word, count) in [("Ahead", early), ("Tail", 250 - early)] {
+            for i in 0..count {
+                writeln!(source, "interface {key}{word}{i:03} {{}}")?;
+            }
+        }
+        for i in 0..fields {
+            writeln!(methods, "    int {key}Balance{i};")?;
+        }
+        for i in 0..8 {
+            writeln!(methods, "    void {key}Call{i}() {{}}")?;
+        }
+    }
+    fs::write(dir.path().join("Handlers.java"), source + &methods + "}\n")?;
+    let e = Engine::new(&[dir.path().into()], Config::default())?;
+    for (key, _, _, expected) in layouts {
+        let choices: Vec<_> = (0..8)
+            .map(|i| format!("capacity.Handlers.{key}Call{i}()"))
+            .collect();
+        if expected == 0 {
+            let err = calls(&e, key, OUT, json!({"depth":0})).await.unwrap_err();
+            assert!(err.to_string().contains("No callable symbol"), "{err}");
+        } else {
+            assert_eq!(alternatives(&e, key).await?, choices[..expected], "{key}");
+        }
+        assert_eq!(
+            alternatives(&e, &format!("capacity.Handlers.{key}")).await?,
+            choices
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_implicit_constructor_from_a_qualified_type_precedes_method_matches() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("Collect.java"),
+        r#"package words;
+class Collect {void subString() {}}
+class StringMap { void substring() {} }
+"#,
+    )?;
+    let e = Engine::new(&[dir.path().into()], Config::default())?;
+    assert_eq!(
+        alternatives(&e, "words.String").await?,
+        [
+            "words.StringMap()",
+            "words.Collect.subString()",
+            "words.StringMap.substring()"
+        ]
+    );
+    Ok(())
+}

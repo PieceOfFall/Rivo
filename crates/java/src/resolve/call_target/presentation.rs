@@ -49,7 +49,7 @@ impl Snapshot {
                 && let Some(parent) = class.parents.first()
             {
                 let base = parent.split('<').next().unwrap_or(parent).trim();
-                return format!("anonymous {}.{short}", super::display_type(base));
+                return format!("anonymous {}.{short}", self.call_type(id, base, strict));
             }
         }
         let owner = self.fqn(self.call_identity(id, strict));

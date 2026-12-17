@@ -60,9 +60,6 @@ impl Names {
             folded: OnceLock::new(),
         }
     }
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Location)> {
         self.entries.iter().map(|(name, loc)| (name, loc))
     }

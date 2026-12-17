@@ -1,8 +1,12 @@
 """Java call hierarchy project builders and MCP probes."""
 from typing import NamedTuple, Callable
-from . import (acronyms, anonymous, archive_members, candidates, chains, collisions, constructor_members,
-               constructor_origins, constructors, field_readers, fragments, identity, long_signatures, methods, pairs, qualifiers, raw_types, receivers, reflection,
-               reflection_details, resources, siblings, sdk_initializers, sdk_pages, sdk_reflection, sdk_sources, suffix, targets, unnamed, unqualified, window)
+from . import (acronyms, anonymous, archive_members, candidates, capacity, chains,
+               collisions, constructor_members,
+               constructor_origins, constructors, field_readers, fragments, identity, layouts, long_signatures, methods,
+               multilingual, numbered, ordering, pairs, qualifiers, raw_types, receivers,
+               reflection, reflection_details, resources, scripts, siblings, sdk_initializers,
+               sdk_pages, sdk_reflection, sdk_sources, secondary, suffix, targets, unnamed,
+               unqualified, window)
 
 
 class Suite(NamedTuple):
@@ -13,6 +17,12 @@ class Suite(NamedTuple):
 
 SUITES = {
     'call-candidates': Suite(candidates.extend, candidates.cases, 'Exact and fuzzy Java symbols'),
+    'call-multilingual': Suite(multilingual.extend, multilingual.cases,
+                               'Java identifiers across scripts and pinyin initials'),
+    'call-numbered': Suite(numbered.extend, numbered.cases,
+                           'Numbered Java names and repeated initials'),
+    'call-ordering': Suite(ordering.extend, ordering.cases,
+                           'Ordering of qualified method alternatives'),
     'call-qualifiers': Suite(candidates.extend, qualifiers.cases, 'Java member qualification'),
     'call-collisions': Suite(collisions.extend, collisions.cases, 'Common and rare Java members'),
     'call-targets': Suite(targets.extend, targets.cases, 'Call target identity and qualification'),
@@ -42,10 +52,18 @@ SUITES = {
                                'Unqualified method abbreviations and word boundaries'),
     'call-pairs': Suite(pairs.extend, pairs.cases, 'Two-letter fragments and initials'),
     'call-fields': Suite(window.extend_fields, window.fields, 'Non-callable members in short search'),
+    'call-capacity': Suite(capacity.extend, capacity.cases,
+                           'Types interleaved with methods in the symbol provider'),
     'call-window': Suite(window.extend, window.cases, 'Short-name candidate limits'),
     'call-unnamed': Suite(unnamed.extend, unnamed.cases, 'Unnamed package constructors and paths'),
     'call-long-signatures': Suite(long_signatures.extend, long_signatures.cases,
                                   'Signatures and paths with eight or more parameters'),
+    'call-layouts': Suite(layouts.extend, layouts.cases,
+                          'Cyrillic declarations and keyboard layout fallback'),
+    'call-scripts': Suite(scripts.extend, scripts.cases,
+                          'Simple case and UTF-16 boundaries in Java identifiers'),
+    'call-secondary': Suite(secondary.extend, secondary.cases,
+                            'Java 8 SDK classes sharing a source attachment'),
     'call-sdk-sources': Suite(sdk_sources.extend, sdk_sources.cases,
                               'Incoming paths in SDK source-only attachments'),
     'call-raw-types': Suite(raw_types.extend, raw_types.cases, 'Java 8 raw types and bounded methods'),

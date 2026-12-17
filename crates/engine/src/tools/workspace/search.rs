@@ -97,13 +97,12 @@ fn search(i: Invocation) -> Result<Value> {
         // The 10 second search limit begins once the snapshot is ready.
         let project = i.workspace.index.snapshot(&i.budget)?;
         let budget = i.budget.capped(std::time::Duration::from_secs(10));
-        let local = project.search(&request, &budget)?;
         if request.include_external {
             i.workspace
                 .libraries
-                .search(&i.workspace.project, &request, local, &budget)
+                .search(&i.workspace.project, &request, &project, &budget)
         } else {
-            Ok(local)
+            project.search(&request, &budget)
         }
     } else {
         match i.workspace.project.search(mode, &request, &i.budget) {

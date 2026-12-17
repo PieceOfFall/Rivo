@@ -1,11 +1,14 @@
 //! Select one call hierarchy root before collecting the caller/callee
 //! neighborhood. Only its declaration remains in the traversal scope.
 mod ancestors;
+mod compact;
+mod compiled;
+mod labels;
 use super::{Catalog, Libraries, Location, MAX_BYTES, MAX_SYMBOLS};
 use anyhow::{Result, ensure};
 use rivo_core::{Budget, Project};
 use rivo_java::{CallPattern, CallQuery, Snapshot, Source, SymbolId};
-use std::{cell::Cell, collections::HashSet, sync::Arc};
+use std::{cell::OnceCell, collections::HashSet, sync::Arc};
 
 // Scope expansion keeps just one selected declaration. The temporary
 // candidate window can span more small files than the hierarchy itself,
@@ -17,8 +20,46 @@ struct Candidates {
     seen: HashSet<Location>,
     files: Vec<Source>,
     bytes: u64,
+    attachments: u64,
     symbols: usize,
     limited: bool,
+}
+
+impl Catalog {
+    fn bind_mirror(
+        &self,
+        project: &Project,
+        name: &str,
+        file: &mut Source,
+        read: &mut u64,
+        budget: &Budget,
+    ) -> Result<()> {
+        let Some(primary) = file.unit.binary_source.as_deref() else {
+            return Ok(());
+        };
+        if !self
+            .get(primary)
+            .is_some_and(|loc| !self.archives.roots[loc.root].sdk())
+        {
+            return Ok(());
+        }
+        if let Some(mirror) = crate::source_signature::Mirror::lookup(
+            project,
+            self,
+            Some(primary),
+            file.unit.binary_version,
+            name,
+            budget,
+        )? {
+            *read += mirror.file.bytes;
+            ensure!(
+                *read <= MAX_READ,
+                "Call hierarchy attachment read limit exceeded"
+            );
+            mirror.bind(self, file, budget)?;
+        }
+        Ok(())
+    }
 }
 
 impl Candidates {
@@ -44,6 +85,13 @@ impl Candidates {
         {
             return Ok(());
         }
+        let loc = if query.is_some() && !catalog.archives.roots[loc.root].sdk() {
+            catalog.indexed_binary(name, &loc).unwrap_or(loc)
+        } else if query.is_some() {
+            catalog.attached_location(name, loc, budget)?
+        } else {
+            loc
+        };
         if self.seen.len() >= MAX_CANDIDATE_FILES
             || self.symbols >= MAX_SYMBOLS
             || self.bytes >= MAX_BYTES
@@ -58,7 +106,10 @@ impl Candidates {
             Some(q) => catalog.call_declaration(project, name, loc, Some(q), budget)?,
             None => catalog.archives.declaration(project, name, loc, budget)?,
         };
-        if let Some(source) = source {
+        if let Some(mut source) = source {
+            if query.is_some() {
+                catalog.bind_mirror(project, name, &mut source, &mut self.attachments, budget)?;
+            }
             self.bytes += source.bytes;
             self.symbols += source.unit.symbols.len();
             if self.bytes <= MAX_BYTES && self.symbols <= MAX_SYMBOLS {
@@ -70,18 +121,25 @@ impl Candidates {
         Ok(())
     }
 
-    fn append(&mut self, db: &Arc<Snapshot>, budget: &Budget) -> Result<Arc<Snapshot>> {
+    fn append(
+        &mut self,
+        db: &Arc<Snapshot>,
+        catalog: &Catalog,
+        budget: &Budget,
+    ) -> Result<Arc<Snapshot>> {
         if self.files.is_empty() {
             return Ok(db.clone());
         }
-        Ok(Arc::new(db.with_declarations(
+        Ok(Arc::new(db.with_declarations_at(
             std::mem::take(&mut self.files),
+            catalog.sdk_release,
             budget,
         )?))
     }
 }
 
 fn selected(
+    catalog: &Catalog,
     project: Arc<Snapshot>,
     scope: &Snapshot,
     id: SymbolId,
@@ -92,7 +150,7 @@ fn selected(
         return Ok((project, id));
     }
     let source = scope.files[id.file as usize].clone();
-    let db = project.with_declarations(vec![source], budget)?;
+    let db = project.with_declarations_at(vec![source], catalog.sdk_release, budget)?;
     Ok((
         Arc::new(db),
         SymbolId {
@@ -100,6 +158,44 @@ fn selected(
             ..id
         },
     ))
+}
+
+const MAX_READ: u64 = 48 << 20;
+
+struct Lookup<'a> {
+    catalog: &'a Catalog,
+    project: &'a Project,
+    query: &'a CallQuery<'a>,
+    budget: &'a Budget,
+}
+
+impl Lookup<'_> {
+    fn finish(
+        &self,
+        project: Arc<Snapshot>,
+        scope: &Snapshot,
+        id: SymbolId,
+        labels: &mut labels::Labels,
+    ) -> Result<(Arc<Snapshot>, SymbolId)> {
+        let project_file_count = project.files.len() as u32;
+        if id.file >= project_file_count
+            && let Some((file, method)) = labels.declaration(self, scope, id)?
+        {
+            let populated = project.with_declarations_at(
+                vec![file.files[0].clone()],
+                self.catalog.sdk_release,
+                self.budget,
+            )?;
+            return Ok((
+                Arc::new(populated),
+                SymbolId {
+                    file: project_file_count,
+                    local: method.local,
+                },
+            ));
+        }
+        selected(self.catalog, project, scope, id, self.budget)
+    }
 }
 
 impl Libraries {
@@ -111,41 +207,36 @@ impl Libraries {
         strict: bool,
         budget: &Budget,
     ) -> Result<(Arc<Snapshot>, SymbolId)> {
-        let query = CallQuery::new(raw)?;
-        let short_window = Cell::new(None);
-        let remaining = || -> Result<usize> {
+        let mut query = CallQuery::new(raw)?;
+        let member = query.member();
+        let short = query.short_owner();
+        let short_window = OnceCell::new();
+        let remaining = || -> Result<&crate::members::MemberWindow> {
             if let Some(value) = short_window.get() {
                 return Ok(value);
             }
-            let result = self.index(p, budget)?.member_slots(
-                &project,
-                query.member(),
-                query.owner().is_some(),
-                budget,
-            )?;
-            short_window.set(Some(result));
-            Ok(result)
+            let result =
+                self.index(p, budget)?
+                    .member_slots(&project, member, short.is_some(), budget)?;
+            Ok(short_window.get_or_init(|| result))
         };
-        let short_search = || Ok(remaining()? > 0);
-        if !strict {
-            if let Ok(root) = project.call_target(raw, false) {
-                return Ok((project, root));
-            }
-        } else if (!project.types_named(query.name()).is_empty()
-            || query
-                .owner()
-                .is_some_and(|owner| !project.types_named(owner).is_empty()))
-            // An implicit java.lang owner can compete with a qualified
-            // project owner. Let both enter the normal candidate window.
-            && !query.short_owner().is_some_and(|name| {
-                rivo_java_se::is_platform_type(&format!("java.lang.{name}"))
-            })
-            && let Some(root) = query.direct(&project, budget, short_search)?
-        {
+        let short_window = || {
+            let window = remaining()?;
+            Ok((window.remaining, window.types.as_ref()))
+        };
+        if !strict && let Ok(root) = project.enhanced_call_target(raw, budget) {
             return Ok((project, root));
         }
         let catalog = self.index(p, budget)?;
         let mut names = Candidates::default();
+        let walk = if strict {
+            compiled::lookup(&catalog, &project, &query, budget)?
+        } else {
+            None
+        };
+        if let Some(walk) = &walk {
+            walk.load_candidates(&mut names, &catalog, p, &query, budget)?;
+        }
         for name in [Some(query.name()), query.owner()].into_iter().flatten() {
             if project.types_named(name).is_empty()
                 && (catalog.get(name).is_some() || query.owner() == Some(name))
@@ -154,14 +245,13 @@ impl Libraries {
             }
         }
         if !strict {
-            let db = names.append(&project, budget)?;
-            let root = db.call_target(raw, false)?;
-            return selected(project, &db, root, budget);
+            let db = names.append(&project, &catalog, budget)?;
+            let root = db.enhanced_call_target(raw, budget)?;
+            return selected(&catalog, project, &db, root, budget);
         }
 
         // Use the folded class-name index first. Exact hits typically
         // need no member table or additional method bodies.
-        let short = query.short_owner();
         let mut owners = Vec::new();
         if let Some(simple) = short.filter(|s| !s.is_empty()) {
             catalog
@@ -185,27 +275,56 @@ impl Libraries {
                 names.add(&catalog, p, name, strict.then_some(&query), budget)?;
             }
         }
-        let narrow = names.append(&project, budget)?;
-        if !wide && let Some(id) = query.direct(&narrow, budget, short_search)? {
-            return selected(project, &narrow, id, budget);
+        let pattern = CallPattern::new(query.spelling())?;
+        let narrow = names.append(&project, &catalog, budget)?;
+        if let Some(walk) = &walk {
+            walk.bind(&catalog, &narrow, &mut query, budget)?;
         }
-        let pattern_text = query.name().replace('$', ".");
-        let pattern = CallPattern::new(&pattern_text)?;
+        if !wide && !names.limited {
+            let known = |name: &str| catalog.get(name).is_some();
+            let resolver = rivo_java::Resolver::new(&narrow).with_type_catalog(&known);
+            if let Some(id) = query.exact_in(&resolver, &pattern, budget, short_window)? {
+                return Lookup {
+                    catalog: &catalog,
+                    project: p,
+                    query: &query,
+                    budget,
+                }
+                .finish(project, &narrow, id, &mut labels::Labels::default());
+            }
+        }
         let needle = pattern.member().trim_matches('*');
-        let member_slots = if short.is_none() && !needle.is_empty() {
-            remaining()?
+        let (member_slots, types) = if short.is_none() && !needle.is_empty() {
+            let w = remaining()?;
+            (w.remaining, w.types.as_ref())
         } else {
-            CallPattern::LIMIT
+            (CallPattern::LIMIT, &[][..])
         };
         if member_slots == 0 {
-            return query
-                .fallback_with_limit(&rivo_java::Resolver::new(&project), budget, 0)
-                .map(|id| (project, id));
+            let id = query.select_unqualified(
+                &rivo_java::Resolver::new(&project),
+                &pattern,
+                budget,
+                0,
+                &[],
+                |_| Ok(None),
+            )?;
+            return Ok((project, id));
         }
         if !needle.is_empty() {
             let matches = catalog.call_members(&pattern, short.filter(|_| wide), budget)?;
+            if short.is_none() && names.seen.is_empty() && matches.owners.len() > member_slots {
+                return Lookup {
+                    catalog: &catalog,
+                    project: p,
+                    query: &query,
+                    budget,
+                }
+                .select(project.clone(), &pattern, &matches, remaining()?);
+            }
             names.limited |= matches.incomplete;
-            for name in &matches.names {
+            for owner in &matches.owners {
+                let name = &owner.name;
                 if project.types_named(name).is_empty() {
                     names.add(&catalog, p, name, Some(&query), budget)?;
                 }
@@ -214,18 +333,31 @@ impl Libraries {
         if short.is_none() {
             names.connect_parents(&catalog, p, &narrow, &pattern, budget)?;
         }
-        let db = names.append(&narrow, budget)?;
+        let db = names.append(&narrow, &catalog, budget)?;
         let known = |name: &str| catalog.get(name).is_some();
         let resolver = rivo_java::Resolver::new(&db).with_type_catalog(&known);
-        let id = if let Some(id) = query.direct_in(&resolver, budget, short_search)? {
-            id
+        if !Arc::ptr_eq(&db, &narrow)
+            && let Some(walk) = &walk
+        {
+            walk.bind(&catalog, &db, &mut query, budget)?;
+        }
+        let id = if short.is_some() {
+            query.select_qualified(&resolver, &pattern, budget, short_window)?
         } else {
-            query.fallback_with_limit(&resolver, budget, member_slots)?
+            query.select_unqualified(&resolver, &pattern, budget, member_slots, types, |_| {
+                Ok(None)
+            })?
         };
         ensure!(
             !names.limited,
             "Call target search was incomplete. Pass one exact signature as symbolFqn or increase the timeout."
         );
-        selected(project, &db, id, budget)
+        Lookup {
+            catalog: &catalog,
+            project: p,
+            query: &query,
+            budget,
+        }
+        .finish(project, &db, id, &mut labels::Labels::default())
     }
 }

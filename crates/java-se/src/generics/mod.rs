@@ -16,8 +16,18 @@ pub enum Variance {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Qualifier {
+    /// Byte offset of the separator after this component in Type.name.
+    pub end: usize,
+    pub arguments: Vec<Type>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Type {
     pub name: String,
+    /// Type arguments on non-static enclosing classes in source order.
+    /// The final class has its own arguments, independent of this list.
+    pub qualifiers: Box<[Qualifier]>,
     pub arguments: Vec<Type>,
     pub variable: bool,
     pub dimensions: usize,
@@ -53,20 +63,31 @@ impl std::fmt::Display for Type {
             Variance::Super => f.write_str("? super ")?,
             Variance::Exact => (),
         }
-        f.write_str(&self.name)?;
-        if !self.arguments.is_empty() {
-            f.write_str("<")?;
-            for (i, arg) in self.arguments.iter().enumerate() {
-                if i > 0 {
-                    f.write_str(", ")?;
-                }
-                write!(f, "{arg}")?;
-            }
-            f.write_str(">")?;
+        let mut start = 0;
+        for q in &self.qualifiers {
+            f.write_str(self.name.get(start..q.end).ok_or(std::fmt::Error)?)?;
+            write_args(f, &q.arguments)?;
+            start = q.end;
         }
+        f.write_str(self.name.get(start..).ok_or(std::fmt::Error)?)?;
+        write_args(f, &self.arguments)?;
         for _ in 0..self.dimensions {
             f.write_str("[]")?;
         }
         Ok(())
     }
+}
+
+fn write_args(f: &mut std::fmt::Formatter<'_>, arguments: &[Type]) -> std::fmt::Result {
+    if !arguments.is_empty() {
+        f.write_str("<")?;
+        for (i, arg) in arguments.iter().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{arg}")?;
+        }
+        f.write_str(">")?;
+    }
+    Ok(())
 }

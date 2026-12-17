@@ -359,3 +359,36 @@ async fn source_only_sdk_candidates_do_not_exhaust_the_project_search() -> Resul
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn nested_type_fallback_follows_matching_methods_after_a_signature_miss() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("Shipment.java"),
+        r#"package cross;
+class ParcelFactory {
+    void buildParcel() {}
+    void buildParcel(String text) {}
+    static class Parcel { Parcel() {} }
+}"#,
+    )?;
+    let engine = Engine::new(&[dir.path().into()], Config::default())?;
+    let choices = alternatives(&engine, "cross.ParcelFactory.Parcel(String)").await?;
+    assert_eq!(choices.len(), 3);
+    assert!(
+        choices[..2]
+            .iter()
+            .all(|c| c.starts_with("cross.ParcelFactory.buildParcel(")),
+        "{choices:?}"
+    );
+    assert_eq!(choices[2], "cross.ParcelFactory.Parcel()");
+    let exact = calls(
+        &engine,
+        "cross.ParcelFactory.Parcel()",
+        OUT,
+        json!({"depth":0}),
+    )
+    .await?;
+    assert!(exact.contains("Parcel()"), "{exact}");
+    Ok(())
+}

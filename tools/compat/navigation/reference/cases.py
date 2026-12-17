@@ -117,3 +117,48 @@ def cases():
     for direction, query, _ in lineage.PROBES:
         call(lineage.label(direction, query), "lineage." + query, incoming=direction == "in")
     return probes
+
+
+def owner_cases():
+    """One bounded scan of each top-level compiled class in the Java 8 SDK."""
+    requests = {}
+    for target in (
+        "java.util.Formatter.DateTime()",
+        "java.lang.String.String(String)",
+        "java.util.HashMap.TreeNode()",
+        "java.util.ArrayList.Itr()",
+        "java.lang.Thread.State()",
+        "java.util.regex.Pattern.Node()",
+        "java.util.Collections.EmptyIterator()",
+        "java.nio.charset.StandardCharsets.UTF_8()",
+        "java.util.Map.Entry()",
+        "java.lang.Runnable.run()",
+        "java.io.Closeable.close()",
+        "java.lang.Enum.valueOf()",
+        "java.util.concurrent.ConcurrentHashMap.Node()",
+        "java.util.concurrent.CompletableFuture.Result()",
+        "java.awt.Component.requestFocus()",
+        "java.awt.Container.validate()",
+        "java.lang.Class.getMethods()",
+        "java.time.LocalDate.of()",
+        "java.util.Arrays.asList()",
+        "java.util.regex.Matcher.group()",
+        "java.io.ObjectStreamClass.lookup()",
+        "java.util.TreeMap.Entry()",
+        "java.math.BigDecimal.add()",
+        "java.util.Locale.Category()",
+        "java.lang.annotation.Retention.value()",
+        "java.util.function.Function.apply()",
+        "java.util.Optional.of()",
+        "java.util.zip.ZipFile.entries()",
+        "java.net.URI.toString()",
+        "java.lang.reflect.Method.invoke()",
+        "java.util.concurrent.TimeUnit.toMillis()",
+        "java.util.stream.Stream.map()",
+    ):
+        owner = target.split("(", 1)[0].rsplit(".", 1)[0]
+        requests[owner] = (
+            "analyze_calls",
+            dict(symbolFqn=target, analysisKind="OUTGOING_CALLS", depth=0, timeout=95000),
+        )
+    return requests

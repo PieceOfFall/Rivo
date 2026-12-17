@@ -48,6 +48,15 @@
 5. 如果锚点元素属于同一个文件，且元素范围结束位置没有越过文档末尾，则取完整的元素范围。否则空文档取 `[0, 0)`，非空文档把偏移限制到第一个和最后一个 UTF-16 单元之间，取长度为一的范围。`buildSearchSnippet` 分别计算起点和终点的行与列。四个数值从 1 开始，终点不包含在范围内。
 6. `SearchItem.equals` 比较路径和四个可空坐标。不同索引、重载和提供器最后落到同一位置时只保留一次。只有文件路径的多项也会折叠。相同文本位于不同范围时仍有多条结果。
 
+## Java 声明范围
+
+`mapNavigationItem` 使用的范围来自 Java 语法树。以下记录针对项目语言级别 8，源码与可导航到的源码附件都要经过这一步。可复核的[接口测试](../../../crates/engine/tests/workspace/search/ranges.rs)包含 26 个声明。Rust 索引分别保存展示范围、名称位置和编辑范围。新增展示范围规则后，旧语法缓存需要重建。
+
+* `DeclarationParser.parseFieldOrLocalVariable` 在 BCI 223 结束逗号前的字段，227 消费逗号，270 从下一个标识符重新开启标记。最后一个字段在 304 消费分号，450 关闭。只有第一个字段含修饰符和共享的类型。初始化表达式内的逗号不在这一层处理。
+* `JavaParserUtil.done` 在 63 设置两侧的绑定器。`WhiteSpaceAndCommentSetHolder` 对类、字段、枚举项、方法、注解方法和类初始化器设置两侧绑定。普通注释是行注释与 C 风格块注释，空的 `/**/` 也算普通注释。
+* `PrecedingWhitespacesAndCommentsBinder.getEdgePosition` 先查文档注释。语言级别 8 下，126 优先返回传统 Javadoc，未找到才在 175 返回 Markdown 文档。连续的 `///` 行由词法器组合。普通注释从右向左检查，245 对空白计行，超过一个换行就中断。316 结合行首、流起点和空导入列表处理注释起点。`StringUtilKmp.getLineBreakCount` 把 CRLF 计作一个换行。
+* `TrailingWhitespacesAndCommentsBinder.getEdgePosition` 从左向右取紧随声明的普通注释。空白中出现换行或遇到其他类型就结束。跨行块注释作为一个词法单元处理。字段、方法后面的行尾注释可以改变终点，不能仅用分号或最后一个右花括号定位。
+
 ## 可复核的例子
 
 * `link.Single` 到达位置映射四次，但集合中只有一项。只按名字去重将丢失重载，只按 PSI 去重又会保留重复位置。

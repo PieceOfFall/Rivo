@@ -115,9 +115,13 @@ Java 语法缓存 v36 保存接口常量的初始化归属、命名构造器引�
 3. [字节码读取器](../crates/classpath/src/classfile/code.rs)按指令长度定位常量池操作数。构造器解析会跟踪参数求值中的新对象，使用当前实例的 `invokespecial` 目标。遇到不支持的字节码时保留未知状态。描述符决定重载，方法参数先取 MethodParameters，再尝试方法入口的局部变量槽位，最后用类型建议名称。
 4. [Java 解析器](../crates/java/src/resolve/constructors.rs)处理源码重载、构造链和显式父类调用。[遍历](../crates/java/src/resolve/hierarchy/traversal.rs)区分递归、动态分派和分页。兼容模式呈现 IDEA 的类名、虚拟文件和调用次数，增强模式保留二进制路径和各条源调用的次数。重构和引用查询继续使用其独立的符号绑定。
 
-严格模式的[调用目标查找](../crates/java/src/resolve/call_target/query.rs)先匹配声明和参数。歧义提示采用缩短的显示签名，参数多于七个时仍保留完整类型供重载判定。按名字查找时，[类路径层](../crates/classpath/src/members/window.rs)计算类型占用的候选名额，[Java 层](../crates/java/src/index/search/calls.rs)按剩余名额排列成员。字段占用名额，但不会成为调用入口。裸名称可以跨单词首字母缩写。带限定名的查询另外匹配类名和成员名。调用层次的缩写规则只用于选择只读查询入口。
+严格模式的[调用目标查找](../crates/java/src/resolve/call_target/query.rs)分别收集限定名、完整模式、短模式和所有者扫描的声明，按首次出现位置合并。名称比较后，优先项和备用项各自按提供器身份去重。具体次序和复核入口见[选根规则](research/navigation/call-target.md)。[增强模式](../crates/java/src/resolve/call_target/enhanced.rs)单独匹配确切声明与参数类型。歧义提示采用缩短的显示签名，参数多于七个时仍保留完整类型供重载判定。按名字查找时，[类路径层](../crates/classpath/src/members/window.rs)计算类型占用的候选名额，[Java 层](../crates/java/src/index/search/calls.rs)按剩余名额排列成员。字段占用名额，但不会成为调用入口。裸名称可以跨单词首字母缩写。带限定名的查询另外匹配类名和成员名。调用层次的缩写规则只用于选择只读查询入口。
 
 [Java 泛型解析](../crates/java/src/resolve/types/generics.rs)区分声明中的类型变量、调用处的显式实参和省略参数的原始类型。原始类型上的类变量取最左边的上界，未声明界限时取 `Object`。原始类型的父类和接口也按擦除规则处理。类内部的 `this`、`super`、覆写判定和框架的泛型父接口查询保留声明中的类型变量。
+
+Java 语法缓存 v38 保存声明的精确范围和[按需记录的子节点位置](../crates/syntax/src/java/visits.rs)。严格模式的[符号搜索](../crates/java/src/index/search/symbols.rs)与[调用候选](../crates/java/src/index/search/calls.rs)共享名称匹配和邻近度比较。两者分开处理页容量，符号搜索按位置去重，调用分析保留不同重载的声明身份。库的[成员索引](../crates/classpath/src/members)保留原始归档入口和嵌套类型的二进制名。
+
+[源码附件映射](../crates/classpath/src/source_signature/mirror.rs)先定位编译单元和声明类，再比较方法的擦除签名。每个编译方法单独判断源码可用性。解析隐式导入时读取类文件版本，保留正式版与预览版的区别。签名、参数名来源和映射位置仅用于本次库声明查询，不写入工程语法缓存。有关 SDK、同名候选和顺序差异的复核见[导航研究](research/IDEA_NAVIGATION.md)。
 
 ### SDK 调用索引
 

@@ -24,6 +24,7 @@ mod references;
 mod reflection;
 mod specificity;
 mod standalone;
+mod super_methods;
 
 mod types;
 mod usages;
@@ -98,8 +99,8 @@ impl<'a> Resolver<'a> {
             catalog: None,
         }
     }
-    /// Qualify parameter names against a read-only archive catalog without
-    /// loading their class bodies or adding items to project lookup.
+    /// Check signature names and super methods against the archive scope
+    /// without loading class bodies or adding items to project lookup.
     pub fn with_type_catalog(mut self, known: &'a (dyn Fn(&str) -> bool + Sync)) -> Self {
         self.catalog = Some(known);
         self

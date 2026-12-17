@@ -12,7 +12,7 @@ from mcp.client.sse import sse_client
 
 import fixture
 import verify
-from cases import cases
+from cases import cases, owner_cases
 from expectations import validate
 from launch import launch
 from trace_checks import verify_events
@@ -50,7 +50,9 @@ def main():
     parser.add_argument("--output", required=True, type=Path, help="A new private directory")
     parser.add_argument("--jdk8", required=True, type=Path)
     parser.add_argument("--origin", default="project", choices=fixture.ORIGINS)
-    parser.add_argument("--trace", action="store_true", help="Observe selected JDI breakpoints")
+    trace = parser.add_mutually_exclusive_group()
+    trace.add_argument("--trace", action="store_true", help="Observe navigation breakpoints")
+    trace.add_argument("--owners", action="store_true", help="Observe every compiled owner visit")
     parser.add_argument("--javap", default="javap", help="JDK 25 javap for --trace")
     args = parser.parse_args()
     idea = args.idea.resolve(strict=True)
@@ -60,7 +62,8 @@ def main():
         parser.error("Use a separate location for output")
     if any(char in str(output) for char in "\r\n"):
         parser.error("Newlines are not allowed in the output path")
-    if args.trace:
+    observing = args.trace or args.owners
+    if observing:
         verify.check(idea, args.javap)
     else:
         verify.check_build(idea)
@@ -69,7 +72,7 @@ def main():
     report = {
         "build": verify.BUILD,
         "origin": args.origin,
-        "trace": args.trace,
+        "trace": observing,
         "labels": [],
         "requests": [],
         "results": [],
@@ -80,11 +83,20 @@ def main():
         work = Path(path)
         report["jdk"] = fixture.sdk(work / "config", jdk)
         fixture.build(work, project, jdk, args.origin)
-        with launch(idea, project, work, output, args.trace) as (url, events):
+        probes = owner_cases() if args.owners else cases()
+        mode = "owner" if args.owners else "navigation"
+        with launch(idea, project, work, output, observing, mode=mode) as (url, events):
             try:
-                asyncio.run(collect(url, project, events, report, result, cases()))
+                asyncio.run(collect(url, project, events, report, result, probes))
             finally:
                 result.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    if args.owners:
+        counts = [int(line.split("\t")[2]) for line in (output / "events.tsv").read_text().splitlines()
+                  if line.startswith("scan\t")]
+        if len(counts) != len(probes):
+            raise RuntimeError(f"Expected {len(probes)} owner scans, observed {len(counts)}")
+        print(f"{len(counts)} scans, {sum(counts)} visits")
+        return
     validate(report)
     if args.trace:
         verify_events(report, output / "events.tsv")

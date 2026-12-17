@@ -1,0 +1,39 @@
+package writing;
+class 用户服务 {
+    void 新建用户() {}
+    void 注销用户() {}
+    void 更新账户() {}
+}
+class 用户目录 {}
+class 账户管理 {}
+class 软件开发 {}
+class Office {
+    void 用户() {}
+    void 用户服务() {}
+    void set用户() {}
+    void get用户() {}
+    void is用户() {}
+    void load用户() {}
+    void 用户信息() {}
+    void 特殊用户() {}
+    void 读取账户() {}
+    void 读取用户() {}
+    void 接口API名称() {}
+    void 接口AB名称() {}
+    void 接口ABN名称() {}
+    void 应用HTTP请求() {}
+    void 处理业务() {}
+    void 新建用户() {}
+    void 重新加载() {}
+    void 文件路径() {}
+    void 開発部() {}
+    void 開発室() {}
+    void カナひらがな() {}
+    void ひらがなカナ() {}
+    void カナData() {}
+    void ABC漢字() {}
+    void AB漢字() {}
+    void ABC汉字() {}
+    void Δοκιμή() {}
+    void Έλεγχος() {}
+}

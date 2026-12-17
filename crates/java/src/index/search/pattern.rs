@@ -1,280 +1,270 @@
-//! Match contiguous text, word starts and explicit wildcards in one pass.
-//! A bit at position i means the first i pattern characters have matched.
-//! Carrying every viable prefix avoids backtracking on repeated initials.
-use std::collections::HashMap;
+//! Compile the plan once per provider. Ranking uses the first round to
+//! accept a name. Eligibility for item lookup depends on the last round.
+mod model;
+use super::{
+    matcher::{Found, Matcher},
+    prefilter,
+    ranking::compare,
+};
+use anyhow::{Result, ensure};
+pub(super) use model::Model;
+use model::{decorate, exact_suffix};
+use std::cmp::Reverse;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MatchMode {
-    Symbol,
-    Call,
-    WordCall,
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct LocalRank {
+    round: usize,
+    different_input: bool,
+    different_pattern: bool,
+    score: Reverse<i32>,
 }
 
-pub(super) struct Pattern<'a> {
-    pub(super) raw: &'a str,
-    folded: String,
-    ascii: Box<[u128; 128]>,
-    other: HashMap<char, u128>,
-    accept: u128,
-    skip: u128,
-    boundary: u128,
-    upper: u128,
-    attached: u128,
-    capitals: bool,
-    plain: bool,
+impl LocalRank {
+    pub(super) fn literal(quality: u8) -> Self {
+        Self {
+            round: 0,
+            different_input: quality > 0,
+            different_pattern: quality > 1,
+            score: Reverse(-i32::from(quality)),
+        }
+    }
+
+    pub const LAST: Self = Self {
+        round: usize::MAX,
+        different_input: true,
+        different_pattern: true,
+        score: Reverse(i32::MIN),
+    };
 }
 
-fn fold(c: char) -> char {
-    if c.is_ascii() {
-        c.to_ascii_lowercase()
-    } else {
-        c.to_lowercase().next().unwrap_or(c)
+pub(super) type PathRank = (bool, Reverse<i32>);
+
+struct Round {
+    comparison: String,
+    first: Option<Matcher>,
+    local: Matcher,
+}
+
+impl Round {
+    fn new(comparison: String, local: String) -> Self {
+        Self {
+            first: (comparison != local).then(|| Matcher::new(&comparison)),
+            comparison,
+            local: Matcher::new(&local),
+        }
+    }
+
+    fn evaluate(&self, name: &str, enhanced: bool) -> Option<Found> {
+        self.first
+            .as_ref()
+            .and_then(|m| m.find(name, enhanced))
+            .or_else(|| self.local.find(name, enhanced))
     }
 }
-pub(super) fn word_start(last: char, c: char, next: Option<char>) -> bool {
-    !last.is_alphanumeric()
-        || !c.is_alphanumeric()
-        || matches!(c,'\u{3400}'..='\u{9fff}' | '\u{20000}'..='\u{2fa1f}')
-        || c.is_numeric() != last.is_numeric()
-        || (c.is_uppercase() && (!last.is_uppercase() || next.is_some_and(char::is_lowercase)))
+
+pub(super) struct Query<'a> {
+    model: Model,
+    raw: &'a str,
+    pub(super) member: &'a str,
+    pub(super) required: u64,
+    rounds: Vec<Round>,
+    full: Matcher,
+    fallback: Option<Matcher>,
+    exact: Option<String>,
+    java: Option<Matcher>,
+    inner: Option<Matcher>,
+    enhanced: bool,
 }
 
-impl<'a> Pattern<'a> {
-    pub(super) fn new(raw: &'a str) -> Self {
-        let mut p = Self {
-            raw,
-            folded: raw.to_lowercase(),
-            ascii: Box::new([0; 128]),
-            other: HashMap::new(),
-            accept: 1,
-            skip: 0,
-            boundary: 0,
-            upper: 0,
-            attached: 0,
-            capitals: false,
-            plain: true,
-        };
-        for c in raw.chars() {
-            if c == '*' {
-                p.skip |= p.accept;
-                p.plain = false;
-            } else if c.is_whitespace() {
-                p.boundary |= p.accept;
-                p.plain = false;
-            } else {
-                if c.is_uppercase() {
-                    p.upper |= p.accept;
-                    p.capitals |= p.accept != 1;
-                }
-                // An internal capital introduces a word. Its following
-                // lowercase letter belongs to that word, e.g. the Us in tUs.
-                if c.is_lowercase()
-                    && p.accept > 2
-                    && (p.upper << 1) & p.accept != 0
-                    && (p.skip | p.boundary) & p.accept == 0
-                {
-                    p.attached |= p.accept;
-                }
-                let c = fold(c);
-                if c.is_ascii() {
-                    p.ascii[c as usize] |= p.accept;
-                } else {
-                    *p.other.entry(c).or_default() |= p.accept;
-                }
-                p.accept <<= 1;
-                if p.accept == 0 {
-                    break;
+impl<'a> Query<'a> {
+    pub(super) fn new(raw: &'a str) -> Result<Self> {
+        Self::compile(raw, Model::Symbol, false)
+    }
+
+    pub(super) fn compile(input: &'a str, model: Model, enhanced: bool) -> Result<Self> {
+        ensure!(input.len() <= 8192, "Symbol name is too long");
+        ensure!(
+            input.matches(model.separators()).count() <= 64,
+            "Too many symbol qualifiers"
+        );
+        let raw = model.strip(input);
+        let member = model.short(raw);
+        let transformed = model.strip(raw);
+        let qualified = model.strip(transformed);
+        let comparison = decorate(model.strip(qualified));
+        let local = model.strip(model.short(transformed));
+        let mut rounds = Vec::new();
+        if !raw.trim().is_empty() && !comparison.is_empty() {
+            rounds.push(Round::new(comparison, decorate(local)));
+            for (i, _) in qualified.match_indices('*') {
+                if i != 0 && i + 1 < qualified.len() {
+                    ensure!(rounds.len() <= 100, "Too many symbol wildcards");
+                    let pattern = decorate(model.strip(&qualified[i + 1..]));
+                    rounds.push(Round::new(pattern.clone(), pattern));
                 }
             }
         }
-        p
-    }
-    pub(super) fn ascii_mask(&self, ch: u8) -> u128 {
-        self.ascii[ch.to_ascii_lowercase() as usize]
-    }
-
-    pub(super) fn owner(&self, name: &str, loose: bool) -> bool {
-        if self.accept == 2 && self.plain {
-            let mut prior = '\0';
-            let mut chars = name.chars().peekable();
-            while let Some(c) = chars.next() {
-                if (loose || chars.peek().is_none() || word_start(prior, c, chars.peek().copied()))
-                    && self.folded.starts_with(fold(c))
-                {
-                    return true;
-                }
-                prior = c;
-            }
-            return false;
-        }
-        self.rank(name)
-            .is_some_and(|score| score < 6 || self.raw.contains('*'))
-    }
-    /// Exact case, folded equality, prefix, initialism, word and substring.
-    /// A two-letter uppercase query such as US favors UserService over User.
-    pub(super) fn rank(&self, name: &str) -> Option<u8> {
-        self.rank_in(name, false)
-    }
-    pub(super) fn rank_in(&self, name: &str, qualified: bool) -> Option<u8> {
-        self.rank_text(name, qualified, MatchMode::Symbol)
-    }
-
-    pub(super) fn rank_call(&self, name: &str, qualified: bool, words: bool) -> Option<u8> {
-        let mode = if !self.plain {
-            MatchMode::Symbol
-        } else if words {
-            MatchMode::WordCall
+        // A wildcard can cross a separator. The first round can also
+        // admit names missing from the last round's spelling list.
+        let required = if rounds.len() > 1 {
+            0
         } else {
-            MatchMode::Call
+            prefilter::mask(local) & prefilter::mask(model.strip(qualified))
         };
-        self.rank_text(name, qualified, mode)
+        let java = raw.contains(['#', '.', '$']).then(|| {
+            // In the provider these are successive replacements. A '#'
+            // produces a dot which participates in the second replacement.
+            let normalized = raw.replace('#', ".*").replace(['.', '$'], ".*");
+            Matcher::new(&format!("*{normalized}"))
+        });
+        let inner = inner_class_pattern(raw);
+        Ok(Self {
+            model,
+            raw,
+            member,
+            required,
+            rounds,
+            enhanced,
+            full: Matcher::new(&model.full(transformed)),
+            fallback: (transformed != qualified).then(|| Matcher::new(&model.full(qualified))),
+            exact: model.exact(raw, qualified),
+            java,
+            inner,
+        })
     }
 
-    fn rank_text(&self, name: &str, qualified: bool, mode: MatchMode) -> Option<u8> {
-        if name == self.raw {
-            return Some(0);
-        }
-        if self.raw.is_empty() {
+    pub(super) fn qualified(&self) -> bool {
+        self.java.is_some()
+    }
+
+    pub(super) fn multiple_rounds(&self) -> bool {
+        self.rounds.len() > 1
+    }
+
+    pub(super) fn last_accepts(&self, name: &str) -> bool {
+        self.rounds
+            .last()
+            .is_some_and(|round| round.evaluate(name, self.enhanced).is_some())
+    }
+
+    pub(super) fn first_rank(&self, name: &str) -> Option<LocalRank> {
+        self.rounds.iter().enumerate().find_map(|(round, matches)| {
+            let found = matches.evaluate(name, self.enhanced)?;
+            let bonus = if found.leading && !self.raw.starts_with('*') {
+                10_000
+            } else {
+                0
+            };
+            Some(LocalRank {
+                round,
+                different_input: !compare(self.raw, name).is_eq(),
+                different_pattern: !compare(&matches.comparison, name).is_eq(),
+                score: Reverse(found.degree.saturating_add(bonus)),
+            })
+        })
+    }
+
+    // A single name outside an index cannot contribute a hash collision.
+    pub(super) fn local(&self, name: &str) -> Option<LocalRank> {
+        if self.multiple_rounds() && !self.last_accepts(name) {
             return None;
         }
-        if self.accept == 1 {
-            return Some(6);
-        }
-        if self.accept == 0 {
-            return name.to_lowercase().contains(&self.folded).then_some(6);
-        }
-        if self.raw.ends_with(' ')
-            && self.raw.trim_end().ends_with(char::is_lowercase)
-            && !name
-                .to_lowercase()
-                .ends_with(self.folded.trim().trim_start_matches('*'))
+        self.first_rank(name)
+    }
+
+    pub(super) fn member_matches(&self, fqn: &str) -> bool {
+        self.java
+            .as_ref()
+            .is_none_or(|m| m.find(fqn, self.enhanced).is_some())
+    }
+
+    pub(super) fn accepts_type(
+        &self,
+        annotation: bool,
+        nested_name: impl FnOnce() -> Option<String>,
+    ) -> bool {
+        (!self.member.starts_with('@') || annotation)
+            && self.inner.as_ref().is_none_or(|m| {
+                nested_name().is_some_and(|jvm| m.find(&jvm, self.enhanced).is_some())
+            })
+    }
+
+    /// Java's qualified-name filter uses the actual declaring class. The
+    /// symbol model ranks a different string supplied by its presentation.
+    /// A local class has only a simple name. An anonymous class has neither.
+    pub(super) fn navigation_item(
+        &self,
+        db: &super::Snapshot,
+        id: crate::SymbolId,
+    ) -> Option<(String, PathRank)> {
+        let symbol = db.symbol(id);
+        if !self.enhanced
+            && !symbol.kind.is_type()
+            && db.unit(id.file).lang == rivo_syntax::Lang::Java
+            && !db.has_callable_name(id)
         {
+            if self.qualified() {
+                return None;
+            }
+            let owner = db.owner_type(id).map(|owner| db.symbol(owner));
+            let full = match owner.filter(|class| !class.is_anonymous()) {
+                Some(class) => format!("of {}.{}", class.name, symbol.name),
+                None => format!("null.{}", symbol.name),
+            };
+            let rank = self.display_path(&full)?;
+            return Some((full, rank));
+        }
+        let mut fqn = db.fqn(id);
+        if !symbol.kind.is_type() {
+            if !self.member_matches(&fqn) {
+                return None;
+            }
+            fqn.insert_str(0, "of ");
+        }
+        let rank = self.display_path(&fqn)?;
+        Some((fqn, rank))
+    }
+
+    pub(super) fn path(&self, fqn: &str, is_type: bool) -> Option<PathRank> {
+        if !is_type && !self.member_matches(fqn) {
             return None;
         }
-        if self.plain && name.eq_ignore_ascii_case(self.raw) {
-            return Some(1);
+        if is_type {
+            self.display_path(fqn)
+        } else {
+            self.display_path(&format!("of {fqn}"))
         }
-        let prefix_match = self.plain
-            && name
-                .get(..self.raw.len())
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(self.raw));
-        if prefix_match && (!self.capitals || name.starts_with(self.raw)) {
-            return Some(2);
-        }
-        if self.accept == 2 && self.plain {
-            return None;
-        }
-        let mut plain = 0u128;
-        let mut across = 0u128;
-        let mut acronym = 0u128;
-        let mut words = Progress::default();
-        let mut anchored = Progress::default();
-        let mut exact = Progress::default();
-        let mut last = '\0';
-        let mut input = name.chars().peekable();
-        let mut best = prefix_match.then_some(3);
-        if qualified
-            && self.plain
-            && self.upper == self.accept - 1
-            && name
-                .get(name.len().saturating_sub(self.raw.len())..)
-                .is_some_and(|end| end.eq_ignore_ascii_case(self.raw))
-        {
-            best = Some(best.unwrap_or(6).min(6));
-        }
-        // Symbol search starts abbreviations on boundaries or explicit
-        // wildcards. The call chooser also accepts a contiguous fragment
-        // of three or more letters inside a word before another initial.
-        let substring = self.boundary == 0
-            && !(self.upper & 1 != 0
-                && (qualified || (self.capitals && self.raw.chars().any(char::is_lowercase))));
-        while let Some(c) = input.next() {
-            let key = fold(c);
-            let mask = if key.is_ascii() {
-                self.ascii[key as usize]
-            } else {
-                self.other.get(&key).copied().unwrap_or(0)
-            };
-            let initial = u128::from(last == '\0');
-            let boundary = word_start(last, c, input.peek().copied());
-            // A word jump may only land on a new initial. A digit
-            // does not capitalize a suffix.
-            let initial_letter = !last.is_alphanumeric() || c.is_uppercase();
-            // A numeric suffix does not turn a following lowercase
-            // run into an initial for unqualified name abbreviations.
-            let boundary =
-                boundary && !(mode == MatchMode::WordCall && last.is_numeric() && c.is_lowercase());
-            let at_word = u128::from(boundary || self.skip & !1 & !self.accept != 0);
-            let gap = if mode == MatchMode::Call {
-                if initial_letter && boundary {
-                    self.upper
-                } else {
-                    0
-                }
-            } else if boundary {
-                !self.attached
-            } else {
-                self.skip
-            };
-            let allowed = if boundary {
-                mask
-            } else {
-                mask & !self.boundary
-            };
-            let case_mask = if c.is_uppercase() {
-                allowed
-            } else {
-                allowed & !self.upper
-            };
-            if mode != MatchMode::Symbol {
-                // A short interior fragment must be contiguous, even in
-                // an acronym (Id in GUID, but no oC in DOMClass). Only
-                // previous characters may authorize a jump at this one.
-                if substring {
-                    words.seen |= plain & !7;
-                }
-                words.seen |= acronym & !7;
-                acronym = ((acronym | u128::from(c.is_uppercase())) & mask) << 1;
-                if acronym & self.accept != 0 {
-                    best = Some(best.unwrap_or(5).min(5));
-                }
-            } else if substring {
-                // General symbol search requires an intervening boundary.
-                across = ((across | if boundary { plain } else { 0 }) & mask) << 1;
-                words.seen |= across & !7;
-            }
-            plain = ((plain | 1) & mask) << 1;
-            if substring && plain & self.accept != 0 {
-                best = Some(best.unwrap_or(6).min(6));
-            }
-            words.advance(at_word, gap, allowed);
-            anchored.advance(initial, gap, allowed);
-            exact.advance(initial, gap, case_mask);
-            if self.capitals && exact.current & self.accept != 0 {
-                return Some(2);
-            }
-            if anchored.current & self.accept != 0 {
-                best = Some(best.unwrap_or(4).min(4));
-                if !self.capitals {
-                    return best;
-                }
-            } else if words.current & self.accept != 0 {
-                best = Some(best.unwrap_or(5).min(5));
-            }
-            last = c;
-        }
-        best
+    }
+
+    fn display_path(&self, full: &str) -> Option<PathRank> {
+        let path = full.replace(self.model.separators(), "\0");
+        let result = self
+            .full
+            .find(&path, self.enhanced)
+            .or_else(|| self.fallback.as_ref()?.find(&path, self.enhanced))?;
+        let exact = self
+            .exact
+            .as_ref()
+            .is_some_and(|suffix| exact_suffix(suffix, &path));
+        Some((!exact, Reverse(result.degree)))
     }
 }
 
-#[derive(Default)]
-struct Progress {
-    current: u128,
-    seen: u128,
-}
-impl Progress {
-    fn advance(&mut self, start: u128, gap: u128, allowed: u128) {
-        self.current = ((self.current | (self.seen & gap) | start) & allowed) << 1;
-        self.seen |= self.current;
+fn inner_class_pattern(raw: &str) -> Option<Matcher> {
+    let short = raw.rsplit('.').next()?;
+    let (head, tail) = short.split_once('$')?;
+    // ChooseByNamePopup strips chains of numeric anonymous-class suffixes
+    // after a nonempty ASCII word. Named nested classes retain '$'.
+    if !head.is_empty()
+        && head.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        && (tail.is_empty()
+            || tail
+                .strip_suffix('$')
+                .unwrap_or(tail)
+                .split('$')
+                .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())))
+    {
+        return None;
     }
+    Some(Matcher::new(&format!("*{short}")))
 }

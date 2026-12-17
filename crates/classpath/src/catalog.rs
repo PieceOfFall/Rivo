@@ -16,20 +16,30 @@ pub(super) struct Catalog {
     pub classes: crate::names::Names,
     pub skipped: usize,
     pub sdk_sources: bool,
+    pub sdk_release: Option<u16>,
     pub resources: crate::resources::Resources,
     pub members: crate::members::Tables,
     pub call_names: crate::members::CallNames,
-    pub windows: Mutex<std::collections::HashMap<String, (usize, usize)>>,
+    pub windows: Mutex<std::collections::HashMap<String, crate::members::ArchiveWindow>>,
     pub standalone: BTreeSet<String>,
+    /// Ordinary dependencies with both a top-level source and a binary.
+    /// The source wins the path lookup. Strict navigation still needs the
+    /// compiled declarations when the attached revision differs.
+    pub library_binaries: BTreeMap<String, Location>,
     /// Java 8 src.zip also includes tools for other runtime images.
     pub sdk_unpaired: BTreeSet<String>,
+    /// Most paired Java 8 sources come from rt.jar. Keep the actual root
+    /// for the rest (e.g. JSSE, JCE and extension archives).
+    pub sdk_origins: BTreeMap<String, usize>,
 }
 
 impl Catalog {
     fn build(roots: Vec<Root>, budget: &Budget) -> Result<Self> {
         let mut classes: BTreeMap<String, Location> = BTreeMap::new();
         let mut standalone = BTreeSet::new();
+        let mut library_binaries = BTreeMap::new();
         let mut sdk_unpaired = BTreeSet::new();
+        let mut sdk_origins = BTreeMap::new();
         let legacy = roots.iter().any(|root| root.kind == Kind::SdkJar);
         let mut resources = crate::resources::Resources::default();
         let mut skipped = 0;
@@ -92,8 +102,11 @@ impl Catalog {
                 let name = stem.replace(['/', '$'], ".");
                 let is_binary = entry.ends_with(".class");
                 if is_binary {
-                    if root.kind == Kind::SdkJar {
-                        sdk_unpaired.remove(&name);
+                    if root.kind == Kind::SdkJar
+                        && sdk_unpaired.remove(&name)
+                        && !root.path.ends_with("jre/lib/rt.jar")
+                    {
+                        sdk_origins.insert(name.clone(), id);
                     }
                     if !standalone.is_empty() {
                         standalone.remove(&name);
@@ -102,6 +115,25 @@ impl Catalog {
                     && !classes.contains_key(&name)
                 {
                     standalone.insert(name.clone());
+                }
+                if !root.sdk()
+                    && let Some(old) = classes.get(&name)
+                    && !roots[old.root].sdk()
+                    && old.binary() != is_binary
+                    && !library_binaries.contains_key(&name)
+                    && (entry.ends_with(".java") || old.entry.ends_with(".java"))
+                {
+                    let binary = if is_binary {
+                        Location {
+                            root: id,
+                            entry: entry.to_owned(),
+                        }
+                    } else {
+                        old.clone()
+                    };
+                    names += name.len() + binary.entry.len();
+                    ensure!(names <= 64 * 1024 * 1024, "Dependency index exceeds limits");
+                    library_binaries.insert(name.clone(), binary);
                 }
                 if classes
                     .get(&name)
@@ -137,10 +169,14 @@ impl Catalog {
             windows: Default::default(),
             call_names: Default::default(),
             standalone,
+            library_binaries,
             sdk_unpaired,
+            sdk_origins,
             classes: crate::names::Names::new(classes),
             skipped,
             sdk_sources,
+            sdk_release: rivo_toolchain::jdk::java_home()
+                .and_then(|home| rivo_toolchain::jdk::major(&home)),
         })
     }
 

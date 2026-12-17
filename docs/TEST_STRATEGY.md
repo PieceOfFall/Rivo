@@ -37,6 +37,19 @@ python3 benchmarks/quick_documentation.py --rounds 5 --sdk
 
 [SDK 文档测试](../crates/engine/tests/analysis/documentation/sdk.rs)在本机安装了源码的前提下，检查跳转位置能否交给 read_file、重载、字段调用、泛型参数继承、方法链接和外部注解。分别用 JDK 8、21、25 运行，工程语言级别仍为 8。用 isEmpty 作正例，检查新版类、字段、无参和多参数重载以及构造器不会通过备用路径返回。--sdk 基准需要带源码的 JDK 8，对声明文件和实际源码行做独立校验。完整 Markdown 和返回值见[标准库对照](MCP_COMPATIBILITY.md#java-8-标准库文档)。
 
+### 符号搜索与调用目标
+
+```sh
+cargo test --locked -p rivo-engine --test workspace -- search::
+cargo test --locked -p rivo-engine --test analysis -- libraries::navigation:: calls::candidates::
+cargo test --locked -p rivo-classpath -- classfile::owner
+cargo test --locked -p rivo-syntax --test owner_visits
+```
+
+先确认 `JAVA_HOME` 和 `PATH` 中有可执行的 `javac` 和 `jar`。分别用 JDK 8、21、25 跑公开接口测试，尤其要保留 Java 8 依赖配现代工程的组合。附件样例在工作区外临时编译，覆盖带调试信息、仅有参数表、缺少文件名、独立顶级类、成员类、泛型擦除和源码版本不匹配。按完整返回值检查路径、行列、分页、候选顺序与歧义提示。SDK 自带的方法也会命中模糊查询，不能把 JDK 8 的结果条数套用到新发行版。
+
+参考端及重放过程见 [IDEA 导航复核](research/navigation/verification.md)。遇到差异先固定构建、SDK、依赖、工程和索引状态，再追溯首个不同的分支。仅顺序不同也保留原比较结果。只有在独立的 IDEA 对照中观察到顺序变化，才把相应的平局列为不稳定。
+
 ### JDK 8 调用层次
 
 ```sh

@@ -48,7 +48,7 @@ pub(super) fn resolve(
         if extra.is_empty() {
             break;
         }
-        db = db.with_declarations(extra, budget)?;
+        db = db.with_declarations_at(extra, session.catalog.sdk_release, budget)?;
         if pass == 3 || scope.entries.len() == MAX_CLASSES {
             break;
         }

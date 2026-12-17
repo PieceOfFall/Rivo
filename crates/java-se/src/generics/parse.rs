@@ -137,6 +137,7 @@ impl<'a> Parser<'a> {
                 self.remaining = self.remaining.checked_sub(1)?;
                 result.push(Type {
                     name: "java.lang.Object".into(),
+                    qualifiers: Box::default(),
                     arguments: Vec::new(),
                     dimensions: 0,
                     variable: false,
@@ -171,6 +172,7 @@ impl<'a> Parser<'a> {
             }
         }
         let mut arguments = Vec::new();
+        let mut qualifiers = Vec::new();
         let variable = self.eat('T');
         let name = if variable {
             let name = self.word()?.to_owned();
@@ -184,6 +186,12 @@ impl<'a> Parser<'a> {
             }
             arguments = self.arguments(depth)?;
             while self.eat('.') {
+                if !arguments.is_empty() {
+                    qualifiers.push(super::Qualifier {
+                        end: name.len(),
+                        arguments,
+                    });
+                }
                 name.push('.');
                 name.push_str(self.word()?);
                 // Only the final class's parameters are declared directly
@@ -210,6 +218,7 @@ impl<'a> Parser<'a> {
         };
         Some(Type {
             name,
+            qualifiers: qualifiers.into_boxed_slice(),
             arguments,
             variable,
             dimensions,

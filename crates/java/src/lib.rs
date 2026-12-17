@@ -3,7 +3,10 @@ pub mod annotations;
 pub mod documentation;
 mod index;
 pub mod lombok;
-pub use index::{CallPattern, Index, IndexStats, RefId, Snapshot, Source, SymbolId};
+pub use index::{
+    CallPattern, Index, IndexStats, LocalRank, RefId, Snapshot, Source, SymbolId, SymbolPage,
+    SymbolRank, SymbolSearch,
+};
 
 mod navigation;
 mod resolve;

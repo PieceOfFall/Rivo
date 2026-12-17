@@ -77,17 +77,27 @@ async fn incoming_constructor_calls_are_visible_across_delegation() -> Result<()
 #[tokio::test]
 async fn explicit_java_constructors_are_addressed_as_members_in_strict_mode() -> Result<()> {
     let (_root, e) = project()?;
-    for name in [
-        "link.Parent",
-        "link.Parent()",
-        "link.Parent(String)",
-        "link.Single(String)",
-    ] {
+    for name in ["link.Parent", "link.Parent()", "link.Parent(String)"] {
         let err = calls(&e, name, OUT, json!({}))
             .await
             .unwrap_err()
             .to_string();
         assert!(err.contains("No callable symbol found"), "{name}: {err}");
+    }
+    // With a complete Java 8 SDK, the full-pattern pass also finds a
+    // method in Nashorn's embedded Dynalink. It is the sole fallback.
+    let suffix = calls(&e, "link.Single(String)", OUT, json!({"depth":0})).await;
+    if rivo_toolchain::jdk::java_home().is_some_and(|h| h.join("jre/lib/ext/nashorn.jar").is_file())
+    {
+        let out = suffix?;
+        assert!(
+            out.starts_with("└─ + getMaximallySpecificSingleDynamicMethods(")
+                && out.contains("nashorn.jar!/jdk/internal/dynalink/beans/MaximallySpecific.class"),
+            "{out}"
+        );
+    } else {
+        let err = suffix.unwrap_err().to_string();
+        assert!(err.contains("No callable symbol found"), "{err}");
     }
     for name in ["link.Sub.Sub", "link.Sub.Sub()"] {
         let out = calls(&e, name, OUT, json!({"depth":1})).await?;

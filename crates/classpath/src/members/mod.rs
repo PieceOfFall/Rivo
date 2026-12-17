@@ -10,104 +10,43 @@ use crate::{
     roots::{Kind, Root},
 };
 use anyhow::Result;
-pub(crate) use calls::CallNames;
+pub(crate) use calls::{CallMatches, CallNames};
 use disk::names;
-use rivo_core::{Budget, Scope};
+use rivo_core::Budget;
 use std::{collections::BTreeSet, time::Duration};
 pub(crate) use table::Tables;
-
-pub(super) struct Matches<'a> {
-    pub hits: Vec<(&'a String, &'a Location)>,
-    pub incomplete: bool,
-}
+pub(crate) use window::{ArchiveWindow, MemberWindow};
 
 impl Catalog {
-    pub fn find_members<'a>(
-        &'a self,
-        query: &str,
-        scope: &Scope,
+    /// The class and symbol providers share the archive scan. A class
+    /// without fields or methods still has a key in the class index.
+    pub(super) fn scan_symbols(
+        &self,
+        anchor: Option<u8>,
         budget: &Budget,
-    ) -> Result<Matches<'a>> {
-        let in_scope = |loc: &Location| {
-            scope.unrestricted() || scope.matches_archive(&self.archives.path(loc), &loc.entry)
-        };
-        // For a narrow scope it costs less to read the declarations directly.
-        if !scope.unrestricted() || self.classes.len() <= 80 {
-            let mut selected = Vec::new();
-            for (i, (name, loc)) in self.classes.iter().enumerate() {
+        mut hit: impl FnMut(usize, &str, &str, Option<&str>),
+    ) -> Result<bool> {
+        self.visit_tables(budget, |root, table, scan| {
+            let kind = &self.archives.roots[root].kind;
+            for (i, entry) in table.entries().enumerate() {
                 if i % 512 == 0 {
-                    budget.check()?;
+                    scan.check()?;
                 }
-                if in_scope(loc) {
-                    selected.push((name, loc));
-                }
-                if selected.len() > 80 {
-                    break;
+                if let Some(class) = disk::class_path(entry, kind) {
+                    hit(root, entry, class, None);
                 }
             }
-            if selected.len() <= 80 {
-                return Ok(Matches {
-                    hits: selected,
-                    incomplete: false,
-                });
-            }
-        }
-        let lower = query.to_lowercase();
-        let mut hits = BTreeSet::new();
-        let cutoff = Duration::from_millis(1600);
-        let mut incomplete = self.visit_tables(budget, |root, table, scan| {
-            table.search(&lower, scan, |entry, members| {
-                let Some(class) = self.class_name(root, entry) else {
-                    return;
-                };
-                let score = u8::from(!members.split('\t').any(|m| m == query));
-                if let Some((name, loc)) = self.classes.get_key_value(&class)
-                    && in_scope(loc)
-                {
-                    hits.insert((score, name));
+            table.navigation(anchor, scan, |entry, members| {
+                if let Some(class) = disk::class_path(entry, kind) {
+                    hit(root, entry, class, Some(members));
                 }
             })
-        })?;
-        // There may be sources without a corresponding binary archive.
-        for name in &self.standalone {
-            budget.check()?;
-            let Some(loc) = self.classes.get(name) else {
-                continue;
-            };
-            if !in_scope(loc) {
-                continue;
-            }
-            if hits.len() > 4096 || budget.remaining() <= cutoff {
-                incomplete = true;
-                break;
-            }
-            match self.archives.content(loc, budget) {
-                Ok(data)
-                    if String::from_utf8_lossy(&data)
-                        .to_lowercase()
-                        .contains(&lower) =>
-                {
-                    hits.insert((2, name));
-                }
-                Err(_) => {
-                    budget.check()?;
-                    incomplete = true;
-                }
-                _ => {}
-            }
-        }
-        Ok(Matches {
-            hits: hits
-                .into_iter()
-                .filter_map(|(_, name)| self.classes.get(name).map(|loc| (name, loc)))
-                .collect(),
-            incomplete,
         })
     }
 
     fn class_name(&self, root: usize, entry: &str) -> Option<String> {
         let stem = disk::class_path(entry, &self.archives.roots[root].kind)?;
-        Some(stem.replace(['/', '$'], "."))
+        (!disk::numbered(stem)).then(|| stem.replace(['/', '$'], "."))
     }
 
     fn visit_tables(

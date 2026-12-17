@@ -21,6 +21,13 @@ pub(super) fn class_path<'a>(name: &'a str, kind: &Kind) -> Option<&'a str> {
     })
 }
 
+pub(super) fn numbered(path: &str) -> bool {
+    path.strip_suffix(".class")
+        .unwrap_or(path)
+        .rsplit_once('$')
+        .is_some_and(|(_, n)| n.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 fn build(root: &Root, budget: &Budget) -> Result<String> {
     let mut zip = archive::load(root, budget)?;
     let mut table = String::new();
@@ -37,9 +44,6 @@ fn build(root: &Root, budget: &Budget) -> Result<String> {
             || path.ends_with("module-info")
             || path.ends_with("package-info")
             || name.contains(['\t', '\n', '\r'])
-            || path
-                .rsplit_once('$')
-                .is_some_and(|(_, n)| n.starts_with(|c: char| c.is_ascii_digit()))
         {
             continue;
         }
@@ -72,7 +76,7 @@ pub(super) fn names(root: &Root, budget: &Budget) -> Result<String> {
     };
     let id = blake3::hash(root.path.as_os_str().as_encoded_bytes()).to_hex();
     let key = format!("{stamp}\n");
-    let base = Project::cache_base()?.join("library-members-v2");
+    let base = Project::cache_base()?.join("library-members-v3");
     let file = base.join(id.as_str());
     if let Ok(meta) = file.symlink_metadata()
         && meta.is_file()

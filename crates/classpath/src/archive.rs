@@ -11,7 +11,7 @@ use std::{
 };
 use zip::ZipArchive;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Ord, PartialOrd)]
 pub(super) struct Location {
     pub root: usize,
     pub entry: String,

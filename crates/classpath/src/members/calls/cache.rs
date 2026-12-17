@@ -1,7 +1,7 @@
-//! Memoize only the class names returned by a complete archive scan.
+//! Memoize the names and archive locations returned by a complete archive scan.
 //! Project symbols, overloads and access rules are reconsidered by the
 //! caller. A changed archive or an idle project drops the entire catalog.
-use super::CallMatches;
+use super::{CallMatches, CallOwner};
 use parking_lot::Mutex;
 use std::{collections::VecDeque, sync::Arc};
 
@@ -38,8 +38,12 @@ impl CallNames {
     pub(super) fn insert(&self, pattern: &str, short: Option<&str>, hits: &Arc<CallMatches>) {
         let bytes = pattern.len()
             + short.map_or(0, str::len)
-            + hits.names.capacity() * size_of::<String>()
-            + hits.names.iter().map(String::capacity).sum::<usize>();
+            + hits.owners.capacity() * size_of::<CallOwner>()
+            + hits
+                .owners
+                .iter()
+                .map(|o| o.name.capacity() + o.binary.as_ref().map_or(0, |b| b.entry.capacity()))
+                .sum::<usize>();
         if hits.incomplete || bytes > ENTRY_BYTES {
             return;
         }

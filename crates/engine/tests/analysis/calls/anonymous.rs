@@ -35,9 +35,49 @@ async fn anonymous_methods_are_not_owner_members_or_short_name_candidates() -> R
 }
 
 #[tokio::test]
+async fn swing_accept_enters_the_short_pattern_on_modern_desktop_sdks() -> Result<()> {
+    let (_root, e) = callbacks()?;
+    let swing = rivo_toolchain::jdk::java_home().is_some_and(|home| {
+        home.join("jmods/java.desktop.jmod").is_file()
+            || (home.join("lib/modules").is_file()
+                && fs::read_to_string(home.join("release"))
+                    .is_ok_and(|s| s.split([' ', '"']).any(|item| item == "java.desktop")))
+    });
+    for direction in [IN, OUT] {
+        let name = "callbacks.Action.accept";
+        let result = calls(&e, name, direction, json!({"depth":1})).await;
+        if swing {
+            let error = result.unwrap_err().to_string();
+            let options = error
+                .lines()
+                .filter_map(|line| line.strip_prefix("  symbolFqn: "))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                options,
+                [
+                    "callbacks.Action.accept(int)",
+                    "javax.swing.Action.accept(Object)"
+                ],
+                "{error}"
+            );
+        } else {
+            let exact = calls(
+                &e,
+                "callbacks.Action.accept(int)",
+                direction,
+                json!({"depth":1}),
+            )
+            .await?;
+            assert_eq!(result?, exact);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn anonymous_siblings_have_distinct_bindings_and_shared_idea_tree_paths() -> Result<()> {
     let (_root, e) = callbacks()?;
-    let outgoing = calls(&e, "callbacks.Action.accept", OUT, json!({"depth":1})).await?;
+    let outgoing = calls(&e, "callbacks.Action.accept(int)", OUT, json!({"depth":1})).await?;
     for (count, ty) in [(4, "Action"), (2, "Phase")] {
         assert!(
             outgoing.contains(&format!(
@@ -157,7 +197,7 @@ async fn anonymous_identifiers_do_not_appear_as_searchable_source_tokens() -> Re
 #[tokio::test]
 async fn static_initializer_callers_are_types_and_not_implicit_constructors() -> Result<()> {
     let (_root, e) = callbacks()?;
-    let tree = calls(&e, "callbacks.Action.accept", IN, json!({"depth":2})).await?;
+    let tree = calls(&e, "callbacks.Action.accept(int)", IN, json!({"depth":2})).await?;
     assert!(
         tree.contains("Queue [filePath=\"Queue.java\", treePath=[\"callbacks.Queue\"]]"),
         "{tree}"

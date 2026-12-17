@@ -23,6 +23,8 @@ fn offsets(mode: &str, method: &str) -> &'static [u64] {
         ("navigation", "processContributorNames") => &[66],
         ("navigation", "invokeSuspend$lambda$2$0$0") => &[81, 83],
         ("navigation", "invokeSuspend$lambda$0") => &[31],
+        ("owner", "namedDescendants") => &[59, 93, 154],
+        ("navigation", "namedDescendants") => &[93, 154],
         ("navigation", "resolveTargetPsiElements$addCandidates") => &[0],
         ("navigation", "resolveTargetSymbol") => &[366, 385, 625],
         ("navigation", "addUsage") => &[73],
@@ -38,7 +40,7 @@ impl Sites {
     pub fn register(vm: &mut Connection, mode: &str) -> Result<Self> {
         let count = match mode {
             "navigation" => 10,
-            "keys" => 1,
+            "keys" | "owner" => 1,
             _ => bail!("Unknown observation mode"),
         };
         let mut owners: BTreeMap<&str, Vec<Hook>> = BTreeMap::new();

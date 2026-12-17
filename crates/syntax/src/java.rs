@@ -1,8 +1,10 @@
 pub(crate) mod anonymous;
 mod effects;
 mod functional;
+pub(crate) mod ranges;
 pub(crate) mod reflection;
 mod type_annotations;
+pub(crate) mod visits;
 use crate::{
     Annotation, Import, Kind, Parameter, Symbol,
     parse::{Extractor, child, field},
@@ -103,9 +105,9 @@ pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Optio
             };
             let mut symbol = x.symbol(kind, node, name, owner);
             if let Some(ty) = field(node, "type") {
-                symbol.ty = x.text(ty).to_string();
+                symbol.ty = type_annotations::spelling(x, ty);
                 if let Some(d) = field(node, "dimensions") {
-                    symbol.ty.push_str(x.text(d));
+                    symbol.ty.push_str(&type_annotations::spelling(x, d));
                 }
             }
             if let Some(params) = field(node, "parameters") {
@@ -236,18 +238,22 @@ fn bound_type(node: Node<'_>) -> Option<Node<'_>> {
 
 fn parameter(x: &Extractor<'_>, p: Node<'_>) -> Option<Parameter> {
     let (name, mut ty) = match p.kind() {
-        "formal_parameter" => (field(p, "name")?, x.text(field(p, "type")?).to_owned()),
+        "formal_parameter" => (
+            field(p, "name")?,
+            type_annotations::spelling(x, field(p, "type")?),
+        ),
         "spread_parameter" => {
             let name = child(p, "variable_declarator").and_then(|d| field(d, "name"))?;
-            let ty = p
-                .named_children(&mut p.walk())
-                .find(|n| !matches!(n.kind(), "modifiers" | "annotation" | "marker_annotation"))?;
-            (name, format!("{}...", x.text(ty)))
+            let ty = p.named_children(&mut p.walk()).find(|n| {
+                !n.is_extra()
+                    && !matches!(n.kind(), "modifiers" | "annotation" | "marker_annotation")
+            })?;
+            (name, format!("{}...", type_annotations::spelling(x, ty)))
         }
         _ => return None,
     };
     if let Some(d) = field(p, "dimensions") {
-        ty.push_str(x.text(d));
+        ty.push_str(&type_annotations::spelling(x, d));
     }
     Some(Parameter {
         name: x.text(name).into(),

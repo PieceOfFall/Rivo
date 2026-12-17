@@ -201,6 +201,30 @@ fn broad_member_search_keeps_exact_case_first_and_honors_path_exclusions() -> Re
             .status()?
             .success()
     );
+    // The pinned IDEA provider compares the folded local name before
+    // its match degree. Enhanced archive lookup has its own literal order.
+    let mut strict = Command::new(env!("CARGO_BIN_EXE_rivo"));
+    strict.env("RIVO_JAVA_HOME", tmp.path().join("no-jdk"));
+    let mut idea = Client::start(&root, &[], strict)?;
+    for (id, term, expected) in [
+        (2, "lookupValue", vec![80, 5, 108]),
+        (3, "LOOKUPVALUE", vec![5, 80, 108]),
+        (4, "MBer123", vec![]),
+        (5, "memo.Member80.lookupValue", vec![80]),
+    ] {
+        let value = query(
+            &mut idea,
+            id,
+            "search_symbol",
+            json!({"q":term,"include_external":true}),
+        )?;
+        let expected = expected
+            .into_iter()
+            .map(|n| json!({"filePath":format!("lib/many.jar!/memo/Member{n}.class")}))
+            .collect::<Vec<_>>();
+        assert_eq!(value, json!({"items": expected}), "{term}");
+    }
+    drop(idea);
     let mut command = Command::new(env!("CARGO_BIN_EXE_rivo"));
     command.env("RIVO_JAVA_HOME", tmp.path().join("no-jdk"));
     let mut mcp = Client::start(&root, &["--enhanced"], command)?;

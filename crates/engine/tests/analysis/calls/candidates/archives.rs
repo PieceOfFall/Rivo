@@ -5,7 +5,6 @@ use rivo_toolchain::jdk::java_home;
 use std::{path::Path, process::Command};
 
 fn build_library(home: &Path, root: &Path, count: usize) -> Result<()> {
-    let tmp = tempfile::tempdir()?;
     let mut code = String::from("package ledger;\n");
     for i in 0..count {
         let access = ["public", "private", "protected", ""][i % 4];
@@ -31,6 +30,11 @@ class Sale extends Cash { @Override public void adjustLedgerValue(int n) {} }
 class Payment { public void adjustLedgerValue(int n) {} }
 "#,
     );
+    compile_library(home, root, &code, "Batch000")
+}
+
+fn compile_library(home: &Path, root: &Path, code: &str, check: &str) -> Result<()> {
+    let tmp = tempfile::tempdir()?;
     fs::write(tmp.path().join("Batch.java"), code)?;
     let mut compiler = Command::new(home.join("bin/javac"));
     if !home.join("jre/lib/rt.jar").is_file() {
@@ -38,14 +42,22 @@ class Payment { public void adjustLedgerValue(int n) {} }
     }
     let run = compiler
         .current_dir(tmp.path())
-        .args(["-proc:none", "-parameters", "-d", ".", "Batch.java"])
+        .args([
+            "-proc:none",
+            "-parameters",
+            "-encoding",
+            "UTF-8",
+            "-d",
+            ".",
+            "Batch.java",
+        ])
         .output()?;
     assert!(
         run.status.success(),
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    let bytes = fs::read(tmp.path().join("ledger/Batch000.class"))?;
+    let bytes = fs::read(tmp.path().join(format!("ledger/{check}.class")))?;
     assert_eq!(&bytes[6..8], &[0, 52]);
     fs::create_dir(root.join("lib"))?;
     let jar = Command::new(home.join("bin/jar"))
@@ -283,6 +295,134 @@ async fn warm_archive_candidates_are_verified_against_the_current_sources_and_ja
     assert!(
         tree.contains("lib/report.jar!/ledger/Batch006.class"),
         "{tree}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn compiled_type_names_reserve_positions_without_loading_their_methods() -> Result<()> {
+    let Some(home) = java_home() else {
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    let mut library = String::from("package ledger;\n");
+    for (label, count) in [("Ahead", 248), ("Tail", 2)] {
+        for i in 0..count {
+            library.push_str(&format!("interface checkqs{label}{i:03} {{}}\n"));
+        }
+    }
+    compile_library(&home, dir.path(), &library, "checkqsAhead000")?;
+    let mut source = String::from("package capacity;\nclass Handlers {\n");
+    for i in 0..8 {
+        source.push_str(&format!("    void checkqsCall{i}() {{}}\n"));
+    }
+    fs::write(dir.path().join("Handlers.java"), source + "}\n")?;
+    let engine = Engine::new(&[dir.path().to_owned()], Config::default())?;
+    let all = (0..8)
+        .map(|i| format!("capacity.Handlers.checkqsCall{i}()"))
+        .collect::<Vec<_>>();
+    for _ in 0..2 {
+        assert_eq!(alternatives(&engine, "checkqs").await?, all[..2]);
+        assert_eq!(
+            alternatives(&engine, "capacity.Handlers.checkqs").await?,
+            all
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn compiled_member_prefilter_keeps_pinyin_and_keyboard_alternatives() -> Result<()> {
+    let Some(home) = java_home() else {
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    let declarations = r#"package ledger;
+class Toolset {
+    public void 用户详情记录() {}
+    public void 处理订单请求() {}
+    public void 检查当前账户() {}
+    public void registerInvoice() {}
+    public void findAvailableRoutes() {}
+    public void Σύστημα() {}
+    public void Straße() {}
+    public void नमस्ते() {}
+}
+"#;
+    compile_library(&home, dir.path(), declarations, "Toolset")?;
+    let engine = Engine::new(&[dir.path().to_owned()], Config::default())?;
+    for (q, name) in [
+        ("yhxqjl", "用户详情记录"),
+        ("clddqq", "处理订单请求"),
+        ("jcdqzh", "检查当前账户"),
+        ("купшыеукШтмщшсу", "registerInvoice"),
+        ("аштвФмфшдфидуКщгеуы", "findAvailableRoutes"),
+        ("Toolset#Σύ", "Σύστημα"),
+    ] {
+        let tree = calls(&engine, q, OUT, json!({"depth":0})).await?;
+        assert!(
+            tree.contains(&format!("{name}()"))
+                && tree.contains("lib/report.jar!/ledger/Toolset.class"),
+            "{q} {tree}"
+        );
+    }
+    for q in ["ledger.Toolset.yhxqjl", "ledger.Toolset.аштв"] {
+        let message = calls(&engine, q, OUT, json!({"depth":0}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("No callable symbol"), "{q} {message}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn compiled_member_classes_belong_to_their_binary_owner_scan() -> Result<()> {
+    let Some(home) = java_home() else {
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    compile_library(
+        &home,
+        dir.path(),
+        r#"package ledger;
+class Cabinet {
+    static class Drawer { }
+    static class Shelf { Shelf(int level) {} }
+    static Drawer drawer() { return new Drawer(); }
+}
+"#,
+        "Cabinet",
+    )?;
+    let engine = Engine::new(&[dir.path().into()], Config::default())?;
+    for (name, signature) in [
+        ("ledger.Cabinet.Drawer()", "Drawer()"),
+        ("ledger.Cabinet.Drawer.Drawer()", "Drawer()"),
+        ("ledger.Cabinet.Shelf(int)", "Shelf(int)"),
+        ("ledger.Cabinet.Shelf.Shelf(int)", "Shelf(int)"),
+    ] {
+        let tree = calls(&engine, name, OUT, json!({"depth":0})).await?;
+        assert_eq!(
+            tree,
+            format!(
+                "└─ + {signature} [filePath=\"lib/report.jar!/ledger/Cabinet.class\", treePath=[]]"
+            ),
+            "{name}"
+        );
+    }
+    for q in ["ledger.Cabinet.Shelf", "ledger.Cabinet$Shelf(int)"] {
+        let err = calls(&engine, q, OUT, json!({"depth":0}))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().starts_with("No callable symbol found"),
+            "{q} {err}"
+        );
+    }
+    let text = calls(&engine, "ledger.Cabinet.Drawer", OUT, json!({"depth":0})).await?;
+    assert!(
+        text.contains("drawer()") && text.contains("Cabinet.class"),
+        "{text}"
     );
     Ok(())
 }

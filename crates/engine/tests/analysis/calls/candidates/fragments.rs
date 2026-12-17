@@ -208,3 +208,94 @@ async fn annotation_elements_belong_to_their_annotation_interface() -> Result<()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn compiled_owner_lookup_precedes_source_navigation() -> Result<()> {
+    let Some(home) = rivo_toolchain::jdk::java_home() else {
+        return Ok(());
+    };
+    if !home.join("jre/lib/rt.jar").is_file() || !home.join("src.zip").is_file() {
+        return Ok(());
+    }
+    let (_root, e) = fixture()?;
+    // JDK 8, IU-263.8311.190. The source bodies alone can be well over
+    // 5,000 visits. Constructors can navigate to different files.
+    for (name, signature, path) in [
+        (
+            "java.util.Formatter.FormatSpecifier()",
+            "FormatSpecifier(Matcher)",
+            "src.zip!/java/util/Formatter.java",
+        ),
+        (
+            "java.lang.String.CaseInsensitiveComparator()",
+            "CaseInsensitiveComparator()",
+            "rt.jar!/java/lang/String.class",
+        ),
+        (
+            "java.util.HashMap.EntrySet()",
+            "EntrySet()",
+            "rt.jar!/java/util/HashMap.class",
+        ),
+        (
+            "java.util.HashMap.KeySet()",
+            "KeySet()",
+            "rt.jar!/java/util/HashMap.class",
+        ),
+        (
+            "java.util.ArrayList.Itr()",
+            "Itr()",
+            "src.zip!/java/util/ArrayList.java",
+        ),
+        (
+            "java.lang.Thread.State()",
+            "State()",
+            "rt.jar!/java/lang/Thread.class",
+        ),
+        (
+            "java.util.regex.Pattern.Node()",
+            "Node()",
+            "src.zip!/java/util/regex/Pattern.java",
+        ),
+        (
+            "java.util.regex.Pattern.CharProperty()",
+            "CharProperty()",
+            "rt.jar!/java/util/regex/Pattern.class",
+        ),
+    ] {
+        let tree = calls(&e, name, OUT, json!({"depth":0})).await?;
+        assert!(
+            tree.starts_with(&format!("└─ + {signature} [")),
+            "{name}: {tree}"
+        );
+        assert!(tree.contains(path), "{name}: {tree}");
+    }
+    for (query, signature) in [
+        (
+            "java.util.Formatter.DateTime(String)",
+            "java.util.Formatter.DateTime()",
+        ),
+        (
+            "java.util.HashMap.TreeNode()",
+            "java.util.HashMap.TreeNode(int, K, V, Node<K, V>)",
+        ),
+        (
+            "java.lang.String.String(String)",
+            "java.lang.String(char[], boolean)",
+        ),
+    ] {
+        let choices = alternatives(&e, query).await?;
+        assert!(
+            choices.iter().any(|s| s == signature),
+            "{query}: {choices:?}"
+        );
+    }
+    let q = "java.util.Formatter.FormatString()";
+    assert!(
+        calls(&e, q, OUT, json!({"depth":0}))
+            .await
+            .unwrap_err()
+            .to_string()
+            .starts_with("No callable symbol found")
+    );
+    Ok(())
+}

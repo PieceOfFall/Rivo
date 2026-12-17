@@ -2,6 +2,7 @@
 mod contracts;
 pub(crate) mod presentation;
 mod targets;
+pub(super) mod visits;
 use super::Reader;
 use anyhow::{Result, bail, ensure};
 

@@ -117,3 +117,15 @@ Temurin 8u514 编译的 `hash.Host` 测试包中，每组都有一个类、一�
 | 8 | `sun.companion` | `org.omega` |
 
 类先按第 0 项分层，普通类中再按第 9 项和能否跳到源码分层。成员没有上述类包名降权。只查项目时两种查询都只返回工程内的 `app.local` 和 `org.omega`。`analyze_calls` 查短名时八个同名方法都能进入歧义列表。
+
+## 有无 SDK 时的父方法
+
+`DefaultMethodNavigationContributor.hasSuperMethodCandidates` 偏移 3、14 和 25 检查私有、静态和所属类。`hasSuperMethod` 的 44、49 读取层次签名及其父签名，91 和 100 分别判断范围和限定名。仅在本轮模式含字面点且启用对应注册项时，从 19 提前返回。完整模式和短模式分别判断。
+
+1. `PsiSuperMethodImplUtil.buildMethodHierarchy` 在 282 调用 `PsiClassImplUtil.getScopeCorrectedSuperTypes`。366 和 416 处理泛型替换及递归。继承签名经 `putInMap`、`solveMergeSuperType` 和 `mergeSupers` 合并。后者在 170、186 加入父签名。子签名检查位于 `solveMergeSuperType` 的 77。
+2. `ScopedClassHierarchy.calcImmediateSupersWithCapturing` 在 19 取直接父类型。经类型修正、通配符捕获和泛型解析后，在 111 检查范围。列表为空且有显式继承时，在 170 尝试解析 `java.lang.Object`。解析不到该类时不能凭空加入它的方法。
+3. `PsiClassImplUtil.getSuperTypes` 在 101、108 读取继承和实现列表。没有显式继承时，163 至 207 排除根类自身并插入 `Object`。实现接口的普通类和不继承其他接口的接口也受这个分支影响。`ClsClassImpl.getSuperTypes` 在 26 调用同一实现。
+
+[进程测试](../../../tests/stdio/sdk_calls/parents.rs)在六个包里各声明一个同名类型，覆盖普通类、项目内父类、仅实现接口、接口、继承接口和显式继承根类。项目内检索 `toString` 看到全部六个声明。包含 SDK 时，父方法也在范围内，短模式排除六个重写。限定模式 `ProbeNode.toString` 保留六个。`ProbeNode#toString` 的父方法不匹配限定名，也保留六个。取出 SDK 后，外部范围搜索 `java.lang.Object` 返回零项，六个声明重新出现。
+
+在同一个 JDK 8 工程中，`slot0.ProbeNode.equals(Object)` 只有一个调用目标，`slot0.ProbeNode.equals(ProbeNode)` 则有六个，省略参数时有七个。实机的 `java.net.URI.toString()` 与 `java.net.URI.getHost()` 也走不同分支，前者唯一，后者仍有歧义。根类同名方法的其他重载不可一并删除。

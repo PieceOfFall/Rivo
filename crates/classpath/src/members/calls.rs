@@ -1,15 +1,20 @@
 //! Keep the full binary owner while checking a query. Only then follow
 //! its source attachment, which may be shared by many nested declarations.
 mod cache;
-use super::{BTreeSet, Budget, Catalog, Result};
+use super::{BTreeSet, Budget, Catalog, Location, Result};
 pub(crate) use cache::CallNames;
 use rivo_java::CallPattern;
 use std::sync::Arc;
 
 const MAX_OWNERS: usize = 2048;
 
+pub(crate) struct CallOwner {
+    pub name: String,
+    pub binary: Option<Location>,
+}
+
 pub(crate) struct CallMatches {
-    pub names: Vec<String>,
+    pub owners: Vec<CallOwner>,
     pub incomplete: bool,
 }
 
@@ -27,36 +32,49 @@ impl Catalog {
         let query = pattern.member().trim_matches('*');
         let mut hits = BTreeSet::new();
         let mut limited = false;
-        let accepts = |class: &str| {
-            pattern.matches_owner(class)
-                || short.is_some_and(|s| class.rsplit('.').next() == Some(s))
-        };
-        // openCL can match openCartLater. Only its leading literal is
-        // a safe substring filter for the member table.
-        let end = query
-            .char_indices()
-            .skip(1)
-            .find(|(_, c)| c.is_uppercase() || c.is_whitespace() || *c == '*')
-            .map_or(query.len(), |(at, _)| at);
-        let lower = if pattern.may_skip_letters() {
-            query.chars().take(1).flat_map(char::to_lowercase).collect()
-        } else {
-            query[..end].to_lowercase()
-        };
+        let short_owner = |class: &str| short.is_some_and(|s| class.rsplit('.').next() == Some(s));
+        let accepts = |class: &str| short_owner(class) || pattern.matches_owner(class);
+        // Any letter can be followed by a new word or number. Only a
+        // literal in the final wildcard pass is mandatory in the member.
+        let anchor = query
+            .rsplit('*')
+            .next()
+            .unwrap_or(query)
+            .trim()
+            .bytes()
+            .next()
+            .filter(u8::is_ascii_alphanumeric);
         let incomplete = self.visit_tables(budget, |root, table, scan| {
-            table.search(&lower, scan, |entry, members| {
+            table.navigation(anchor, scan, |entry, members| {
                 let Some(class) = self.class_name(root, entry) else {
                     return;
                 };
                 if !accepts(&class) {
                     return;
                 }
+                // The independent short-name pass may supply a declaration
+                // from a different package. The call resolver checks owner,
+                // parameters and inheritance after loading the class.
+                let by_short_name = short_owner(&class);
                 let rank = members
                     .split('\t')
-                    .filter_map(|name| pattern.rank_in_owner(name, &class))
+                    .filter_map(|name| {
+                        if by_short_name {
+                            pattern.rank_member(name)
+                        } else {
+                            pattern.rank_in_owner(name, &class)
+                        }
+                    })
                     .min();
                 if let Some(rank) = rank {
-                    hits.insert((rank, class));
+                    hits.insert((
+                        rank,
+                        class,
+                        Some(Location {
+                            root,
+                            entry: entry.into(),
+                        }),
+                    ));
                     if hits.len() > MAX_OWNERS {
                         limited = true;
                         hits.pop_last();
@@ -73,10 +91,13 @@ impl Catalog {
                 limited = true;
                 break;
             }
-            hits.insert(((u8::MAX, 0), name.clone()));
+            hits.insert((rivo_java::LocalRank::LAST, name.clone(), None));
         }
         let result = Arc::new(CallMatches {
-            names: hits.into_iter().map(|(_, name)| name).collect(),
+            owners: hits
+                .into_iter()
+                .map(|(_, name, binary)| CallOwner { name, binary })
+                .collect(),
             incomplete: incomplete || limited,
         });
         budget.check()?;

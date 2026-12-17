@@ -38,7 +38,7 @@ impl Search {
         Ok(self.limit.min(5000))
     }
     /// Resolve path filters once so file, text, source and classpath searches
-    /// agree. A directory without a trailing slash selects immediate children.
+    /// agree. In strict mode a basename glob precedes directory expansion.
     pub fn resolve_paths(&mut self, project: &Project) -> Result<()> {
         let Some(paths) = self.paths.as_mut() else {
             return Ok(());
@@ -47,7 +47,16 @@ impl Search {
         for path in paths.iter_mut() {
             let raw = path.trim();
             let (prefix, query) = raw.strip_prefix('!').map_or(("", raw), |q| ("!", q));
+            let query = if self.idea_compat {
+                query.trim()
+            } else {
+                query
+            };
             if query.is_empty() {
+                ensure!(
+                    prefix.is_empty() || !self.idea_compat,
+                    "Exclude pattern is empty"
+                );
                 continue;
             }
             let rel = project.relative(query).map_err(|_|{
@@ -56,7 +65,8 @@ impl Search {
             let mut pattern = slash(&rel);
             if query.ends_with('/') {
                 pattern.push('/');
-            } else if !pattern.contains(['*', '?', '[', '{'])
+            } else if (!self.idea_compat || query.trim_start_matches("./").contains('/'))
+                && !pattern.contains(['*', '?', '[', '{'])
                 && project
                     .dir
                     .symlink_metadata(&rel)
@@ -66,7 +76,7 @@ impl Search {
                     // Root literals only select files directly in the project.
                     pattern = String::from("./*");
                 } else {
-                    pattern.push_str("/*");
+                    pattern.push_str(if self.idea_compat { "/**" } else { "/*" });
                 }
             }
             *path = format!("{prefix}{pattern}");

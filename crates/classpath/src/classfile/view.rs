@@ -16,9 +16,20 @@ struct Constant {
     second: u16,
 }
 
+/// The graph skips fields. Navigation needs the fields as well as
+/// bridge bytecode, but never exposes a synthetic method as a target.
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub(super) enum Pass {
+    #[default]
+    Declarations,
+    Graph,
+    Navigation,
+    Owner,
+}
+
 #[derive(Default)]
 pub(crate) struct Details<'a> {
-    pub(super) indexing: bool,
+    pub(super) pass: Pass,
     pub(super) is_enum: bool,
     pub(super) modified: BTreeMap<usize, &'a [u8]>,
     pub(super) names: Vec<Option<&'a str>>,
@@ -26,6 +37,7 @@ pub(crate) struct Details<'a> {
     lambda_handles: Vec<Option<u16>>,
     pub(super) annotations: BTreeMap<Option<usize>, Vec<Record<'a>>>,
     pub local: Option<(&'a str, &'a str)>,
+    pub enclosing: Option<&'a str>,
     pub enclosing_instance: bool,
     pub constant_predicate: bool,
     pub shared_predicate: bool,
@@ -52,19 +64,26 @@ impl<'a> Method<'a> {
 }
 
 pub(crate) fn parse(bytes: &[u8]) -> Result<(Header<'_>, Vec<Member<'_>>, Details<'_>)> {
-    parse_with(bytes, false)
+    parse_with(bytes, Pass::Declarations)
 }
 
 /// The SDK graph needs compiler bridges, but no debug names or source annotations.
 pub(crate) fn for_graph(bytes: &[u8]) -> Result<(Header<'_>, Vec<Member<'_>>, Details<'_>)> {
-    parse_with(bytes, true)
+    parse_with(bytes, Pass::Graph)
 }
 
-fn parse_with(bytes: &[u8], indexing: bool) -> Result<(Header<'_>, Vec<Member<'_>>, Details<'_>)> {
+pub(crate) fn for_navigation(bytes: &[u8]) -> Result<(Header<'_>, Vec<Member<'_>>, Details<'_>)> {
+    parse_with(bytes, Pass::Navigation)
+}
+
+pub(super) fn parse_with(
+    bytes: &[u8],
+    pass: Pass,
+) -> Result<(Header<'_>, Vec<Member<'_>>, Details<'_>)> {
     let mut header = Header::default();
     let mut members = Vec::new();
     let mut details = Details {
-        indexing,
+        pass,
         ..Default::default()
     };
     super::read(
@@ -89,20 +108,23 @@ impl<'a> Details<'a> {
                 .get(start..start + 2)
                 .map_or(0, |s| u16::from_be_bytes([s[0], s[1]]))
         };
-        if !self.indexing && matches!(tag, 5 | 6) && i + 1 < self.pool.len() {
+        if matches!(self.pass, Pass::Declarations | Pass::Owner)
+            && matches!(tag, 5 | 6)
+            && i + 1 < self.pool.len()
+        {
             self.pool[i + 1] = Constant {
                 tag: 0,
                 first: short(4),
                 second: short(6),
             };
         }
-        if self.indexing && tag == 15 && bytes.len() >= 3 {
+        if self.pass == Pass::Graph && tag == 15 && bytes.len() >= 3 {
             self.pool[i] = Constant {
                 tag,
                 first: u16::from(bytes[0]),
                 second: short(1),
             };
-        } else if matches!(tag, 3..=12) || self.indexing && matches!(tag, 16 | 18) {
+        } else if matches!(tag, 3..=12) || self.pass == Pass::Graph && matches!(tag, 16 | 18) {
             self.pool[i] = Constant {
                 tag,
                 first: short(0),
@@ -218,6 +240,9 @@ impl<'a> Details<'a> {
             let outer = class(r.short()?);
             let simple = r.short()?;
             let flags = r.short()?;
+            if inner == Some(owner) {
+                self.enclosing = outer.or_else(|| enclosing.and_then(|i| class(i as usize)));
+            }
             // JVMS 4.7.6–7. A local class has no outer_class_info,
             // but unlike an anonymous one it has a declared simple name.
             if inner == Some(owner)
@@ -257,7 +282,7 @@ impl<'a> Details<'a> {
             constant: attributes.constant,
             ..Default::default()
         };
-        if !self.indexing
+        if self.pass == Pass::Declarations
             && let Some(mut r) = attributes.parameters.map(Reader)
         {
             let count = r.take(1)?[0] as usize;
@@ -277,8 +302,8 @@ impl<'a> Details<'a> {
             method.code = Some(bytes);
             let table = r.take(handlers * 8)?;
             method.handlers = table;
-            if self.indexing {
-                if handlers != 0 {
+            if self.pass != Pass::Declarations {
+                if self.pass == Pass::Graph && handlers != 0 {
                     method.copies = super::finally::Copies::parse(Reader(table), &mut r, names)?;
                 }
                 ensure!(self.members.len() < 8192, "Class member limit reached");

@@ -10,6 +10,17 @@ impl Snapshot {
     /// A transient read-only scope reuses project postings and numbering.
     /// Library method bodies never contribute callers to source references.
     pub fn with_declarations(&self, extra: Vec<Source>, budget: &Budget) -> Result<Self> {
+        self.with_declarations_at(extra, None, budget)
+    }
+
+    /// A library lookup uses the API level of the SDK supplying the
+    /// declarations. Project files keep their own module release settings.
+    pub fn with_declarations_at(
+        &self,
+        extra: Vec<Source>,
+        release: Option<u16>,
+        budget: &Budget,
+    ) -> Result<Self> {
         let mut next = Self {
             files: self.files.clone(),
             stats: self.stats.clone(),
@@ -34,6 +45,12 @@ impl Snapshot {
             paths.insert(source.path.clone(), file);
             next.files.push(source);
             next.patch_file(file, None, budget)?;
+        }
+        if release.is_some() && next.files.len() > self.files.len() {
+            let mut levels = self.releases.to_vec();
+            levels.resize(self.files.len(), None);
+            levels.resize(next.files.len(), release);
+            next.releases = levels.into();
         }
         next.stats.files = next.files.len();
         Ok(next)

@@ -9,7 +9,7 @@ const UNITS: TableDefinition<&str, &[u8]> = TableDefinition::new("units_v1");
 pub struct Cache(Database);
 impl Cache {
     pub fn open(p: &Project) -> Result<Self> {
-        let path = p.cache_dir()?.join("syntax-v36.redb");
+        let path = p.cache_dir()?.join("syntax-v38.redb");
         let db = Database::builder().set_cache_size(8 << 20).create(path)?;
         Ok(Self(db))
     }

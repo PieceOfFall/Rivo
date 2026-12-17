@@ -5,6 +5,7 @@ pub(super) mod cleanup;
 pub(super) mod code;
 pub(super) mod finally;
 mod lines;
+pub(crate) mod owner;
 pub use lines::executable_lines;
 pub(super) mod names;
 pub(super) mod reflection;
@@ -63,11 +64,29 @@ pub fn visit<'a>(bytes: &'a [u8], accept: impl FnMut(Member<'a>)) -> Result<()> 
 
 #[derive(Default)]
 pub(super) struct Header<'a> {
+    pub version: rivo_syntax::ClassVersion,
     pub name: &'a str,
     pub flags: usize,
     pub parents: Vec<&'a str>,
     pub source: Option<&'a str>,
     pub signature: Option<&'a str>,
+}
+
+impl<'a> Header<'a> {
+    /// ClsClassImpl derives a primary filename from the outermost class
+    /// only when SourceFile is absent. A present non-Java hint is distinct.
+    pub fn source_class(&self) -> Option<String> {
+        let stem = match self.source {
+            Some(name) => name.strip_suffix(".java")?,
+            None => self.name.rsplit('/').next()?.split(['$', '.']).next()?,
+        };
+        (!stem.is_empty() && stem.len() <= 2048 && !stem.contains(['/', '\\', '.', '\0'])).then(
+            || match self.name.rsplit_once('/') {
+                Some((package, _)) => format!("{}.{}", package.replace('/', "."), stem),
+                None => stem.to_owned(),
+            },
+        )
+    }
 }
 
 /// Read stable API facts for the offline release table. Skip annotations
@@ -116,7 +135,13 @@ fn read<'a>(
 ) -> Result<bool> {
     let mut reader = Reader(bytes);
     ensure!(reader.int()? == 0xcafebabe, "Invalid classfile header");
-    reader.take(4)?;
+    let version = reader.take(4)?;
+    if let Some(class) = header.as_deref_mut() {
+        class.version = rivo_syntax::ClassVersion {
+            minor: u16::from_be_bytes([version[0], version[1]]),
+            major: u16::from_be_bytes([version[2], version[3]]),
+        };
+    }
     let count = reader.short()?;
     let mut names = vec![None; count];
     let mut classes = header.as_ref().map(|_| vec![0; count]);
@@ -136,7 +161,7 @@ fn read<'a>(
                 names[cursor] = std::str::from_utf8(raw).ok();
                 if names[cursor].is_none()
                     && let Some(info) = details.as_deref_mut()
-                    && !info.indexing
+                    && info.pass == view::Pass::Declarations
                 {
                     info.modified.insert(cursor, raw);
                 }
@@ -188,7 +213,9 @@ fn read<'a>(
         let interfaces = reader.short()?;
         reader.take(interfaces * 2)?;
     }
-    let capture = details.as_ref().is_some_and(|d| !d.indexing);
+    let capture = details
+        .as_ref()
+        .is_some_and(|d| matches!(d.pass, view::Pass::Declarations | view::Pass::Owner));
     for table in 0..2 {
         let len = reader.short()?;
         for _ in 0..len {
@@ -202,7 +229,14 @@ fn read<'a>(
             {
                 lines::collect(Reader(code), &names, lines)?;
             }
-            let graph = details.as_ref().is_some_and(|d| d.indexing);
+            let graph = details
+                .as_ref()
+                .is_some_and(|d| d.pass == view::Pass::Graph);
+            let bridge = table == 1
+                && flags & 0x0040 != 0
+                && details
+                    .as_ref()
+                    .is_some_and(|d| d.pass == view::Pass::Navigation);
             if graph && table == 0 {
                 // javac may omit whole branches guarded by a constant variable.
                 if flags & 0x0010 != 0
@@ -217,7 +251,7 @@ fn read<'a>(
                 continue;
             }
             if !attributes.preview
-                && (graph || flags & 0x1000 == 0)
+                && (graph || bridge || flags & 0x1000 == 0)
                 && let Some(Some(value)) = names.get(name)
                 && (graph || *value != "<clinit>")
             {
@@ -281,7 +315,7 @@ fn read<'a>(
             }
             info.is_enum = out.flags & 0x4000 != 0;
             info.names = names;
-            if info.indexing
+            if info.pass == view::Pass::Graph
                 && let Some(table) = attrs.bootstrap
             {
                 info.read_lambdas(Reader(table))?;

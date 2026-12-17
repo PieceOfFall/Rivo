@@ -244,13 +244,75 @@ async fn every_scope_and_limit_returns_a_prefix_of_the_full_order() -> Result<()
                 ["demo/AppStore:4", "demo/BookStore:4", "demo/MidBookStore:4"]
             );
         }
-        for limit in [1, 2, 3, 5, all.len()] {
+        for limit in [1, 2, 3, 5, all.len(), all.len() + 1] {
             let (hits, more) = app
                 .query(json!({"q":q,"limit":limit,"paths":["src/demo/"]}))
                 .await?;
-            assert_eq!(hits, &all[..limit], "{q} {limit}");
-            assert_eq!(more, limit < all.len());
+            assert_eq!(hits, &all[..limit.min(all.len())], "{q} {limit}");
+            assert_eq!(more, limit <= all.len(), "{q} {limit}");
         }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn numbered_symbols_do_not_reuse_a_digit_or_a_capital_at_a_word_boundary() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/navigation/ordering/Routes.java"
+    ));
+    fs::write(dir.path().join("Routes.java"), source)?;
+    let engine = Engine::new(&[dir.path().into()], Config::default())?;
+    let app = Catalog { _dir: dir, engine };
+    for (query, names) in [
+        ("Target11", &["Target11", "Target112"][..]),
+        (
+            "Target2",
+            &[
+                "Target2",
+                "Target20",
+                "Target23",
+                "Target02",
+                "Target12",
+                "TargetX2",
+                "Target121",
+                "Target112",
+            ],
+        ),
+        ("Target12", &["Target12", "Target121"]),
+        ("Target111", &[]),
+        ("TargetCac", &["TargetCache"]),
+        ("fetchBEE", &["fetchBeeEntry"]),
+        ("fetchCC", &["fetchCallCountEntry"]),
+        (
+            "fetch1E",
+            &[
+                "fetch1Entry",
+                "fetch10Entry",
+                "fetch11Entry",
+                "fetch12Entry",
+                "fetch101Entry",
+                "fetch112Entry",
+                "fetch121Entry",
+            ],
+        ),
+    ] {
+        let (hits, more) = app.query(json!({"q":query})).await?;
+        let expected = names
+            .iter()
+            .map(|n| {
+                let line = source
+                    .lines()
+                    .position(|s| {
+                        s.contains(&format!("class {n} ")) || s.contains(&format!("void {n}("))
+                    })
+                    .unwrap();
+                format!("Routes:{}", line + 1)
+            })
+            .collect::<Vec<_>>();
+        assert!(!more, "{query}");
+        assert_eq!(hits, expected, "{query}");
     }
     Ok(())
 }

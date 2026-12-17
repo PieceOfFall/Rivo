@@ -127,7 +127,7 @@ impl Libraries {
             if additions.is_empty() {
                 break;
             }
-            db = Arc::new(db.with_declarations(additions, budget)?);
+            db = Arc::new(db.with_declarations_at(additions, catalog.sdk_release, budget)?);
         }
         Ok(db)
     }

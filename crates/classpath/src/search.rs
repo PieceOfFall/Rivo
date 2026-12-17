@@ -1,114 +1,180 @@
-use crate::{Libraries, archive::Location, catalog::Catalog, classfile};
-use anyhow::Result;
-use rivo_core::{Budget, Project, Search, search_result};
+//! Merge indexed binary declarations, source mirrors and project symbols.
+//! Never rank using an archive path. An entry becomes a file location
+//! only after its owner, member signature and navigation target are known.
+mod candidates;
+mod overrides;
+use crate::source_signature::Mirror;
+use crate::{Libraries, archive::Location, catalog::Catalog, classfile, declarations::relative};
+use anyhow::{Result, ensure};
+use candidates::{Candidate, Window};
+use overrides::Hierarchy;
+use rivo_core::{Budget, Project, Scope, Search};
+use rivo_java::{Resolver, Snapshot, SymbolPage, SymbolRank, SymbolSearch};
 use rivo_syntax::Kind;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-struct Term<'a> {
-    raw: &'a str,
-    folded: String,
-    simple_ascii: bool,
+struct Lookup<'a> {
+    catalog: &'a Catalog,
+    project: &'a Project,
+    query: &'a SymbolSearch<'a>,
+    budget: &'a Budget,
+    scope: Scope,
+    strict: bool,
 }
 
-impl<'a> Term<'a> {
-    fn new(raw: &'a str) -> Self {
-        Self {
-            raw,
-            folded: raw.to_lowercase(),
-            simple_ascii: raw.is_ascii() && !raw.contains('.'),
-        }
+impl Lookup<'_> {
+    fn visible(&self, loc: &Location) -> bool {
+        self.scope.unrestricted()
+            || self
+                .scope
+                .matches_archive(&self.catalog.archives.path(loc), &loc.entry)
     }
 
-    fn rank(&self, name: &str) -> u8 {
-        let tail = name.rsplit('.').next().unwrap_or(name);
-        if name == self.raw || tail == self.raw {
-            return 0;
-        }
-        let q = self.folded.as_str();
-        if self.simple_ascii && name.is_ascii() {
-            if tail.eq_ignore_ascii_case(q) {
-                return 1;
-            }
-            if [name, tail].into_iter().any(|s| {
-                s.get(..q.len())
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(q))
-            }) {
-                return 2;
-            }
-            if tail.len() < q.len() {
-                return 4;
-            }
-            return if tail.to_ascii_lowercase().contains(q) {
-                3
-            } else {
-                4
-            };
-        }
-        let lower = name.to_lowercase();
-        let tail = lower.rsplit('.').next().unwrap_or(&lower);
-        if lower == q || tail == q {
-            1
-        } else if lower.starts_with(q) || tail.starts_with(q) {
-            2
-        } else if (q.contains('.') && lower.contains(q)) || tail.contains(q) {
-            3
+    fn path(&self, loc: &Location) -> String {
+        let origin = &self.catalog.archives.roots[loc.root];
+        if self.strict {
+            format!(
+                "{}!/{}",
+                relative(self.project.root(), &origin.path),
+                loc.entry
+            )
         } else {
-            4
+            self.catalog.archives.path(loc)
         }
     }
-}
 
-impl Catalog {
-    fn locations(
+    fn emit(
         &self,
-        name: &str,
-        loc: &Location,
-        member: Option<&str>,
-        budget: &Budget,
-    ) -> Result<Vec<Value>> {
-        let path = self.archives.path(loc);
-        let member = member.map(Term::new);
-        if loc.binary() {
-            if let Some(m) = &member {
-                let bytes = self.archives.content(loc, budget)?;
-                if !classfile::members(&bytes)?
-                    .into_iter()
-                    .any(|n| m.rank(n) < 4)
-                {
-                    return Ok(vec![]);
-                }
+        page: &mut SymbolPage,
+        rank: SymbolRank,
+        class: &Location,
+        mirror: Option<&Mirror>,
+        member: Option<&classfile::Member<'_>>,
+    ) {
+        if let Some(src) = mirror
+            && let Some(span) = src.span(self.catalog, member)
+        {
+            if self.visible(&src.location) {
+                page.insert(rank, self.path(&src.location), Some(span));
             }
-            return Ok(vec![json!({"filePath":path})]);
+        } else if self.visible(class) {
+            page.insert(rank.binary(), self.path(class), None);
         }
-        let Some(decl) = self
-            .archives
-            .signature(name, loc, rivo_core::MAX_FILE_BYTES, budget)?
-        else {
-            return Ok(vec![]);
-        };
-        let unit = decl.unit;
-        let mut hits = vec![];
-        for (id, symbol) in unit.symbols.iter().enumerate() {
-            if symbol.kind == Kind::Local {
-                continue;
-            }
-            let score = if let Some(m) = &member {
-                if m.rank(&symbol.name) == 4 || !unit.fqn(id).starts_with(&format!("{name}.")) {
-                    continue;
-                }
-                m.rank(&symbol.name)
+    }
+
+    fn map(&self, hit: Candidate, page: &mut SymbolPage) -> Result<()> {
+        let db = self.catalog;
+        let bytes = db.archives.content(&hit.location, self.budget)?;
+        let (header, members, info) = classfile::view::for_navigation(&bytes)?;
+        ensure!(header.name == hit.stem, "Class and archive entry disagree");
+        let jvm = header.name.rsplit('/').next().unwrap_or(header.name);
+        let nested = info.enclosing.is_some();
+        let local = nested
+            && jvm
+                .rsplit_once('$')
+                .is_some_and(|(_, s)| s.starts_with(|c: char| c.is_ascii_digit()));
+        let mut target = hit.location.clone();
+        if nested && let Some((outer, _)) = target.entry.split_once('$') {
+            target.entry = format!("{outer}.class");
+        }
+        // The provider removes overrides before navigation. Most matches
+        // of a common virtual method never need to open a source file.
+        let mirror = || {
+            if local {
+                Ok(None)
             } else {
-                if !symbol.kind.is_type() || unit.fqn(id) != name {
+                Mirror::lookup(
+                    self.project,
+                    db,
+                    header.source_class().as_deref(),
+                    Some(header.version),
+                    &header.name.replace(['/', '$'], "."),
+                    self.budget,
+                )
+            }
+        };
+        if let Some(name) = hit.member {
+            let hierarchy = Hierarchy {
+                header: &header,
+                members: &members,
+                info: &info,
+                location: &hit.location,
+            };
+            let mut visible = Vec::new();
+            for item in members
+                .iter()
+                .filter(|s| s.name == name && s.flags & 0x1000 == 0)
+            {
+                if hierarchy.inherited(db, item, self.query, self.budget)? {
                     continue;
                 }
-                0
+                visible.push(item);
+            }
+            if !visible.is_empty() {
+                let source = mirror()?;
+                for item in visible {
+                    self.emit(page, hit.rank.clone(), &target, source.as_ref(), Some(item));
+                }
+            }
+        } else {
+            let fqn = header.name.replace(['/', '$'], ".");
+            let (name, qualified) = if local {
+                let Some((_, name)) = info.local else {
+                    return Ok(());
+                };
+                (name, name)
+            } else {
+                (fqn.rsplit('.').next().unwrap_or(&fqn), fqn.as_str())
             };
-            let mut pos = json!(symbol.declaration);
-            pos["filePath"] = path.clone().into();
-            hits.push((score, pos));
+            if let Some(rank) = self.query.type_match(
+                name,
+                qualified,
+                nested.then_some(jvm),
+                header.flags & 0x2000 != 0,
+            ) {
+                self.emit(page, rank, &target, mirror()?.as_ref(), None);
+            }
         }
-        hits.sort_by_key(|x| x.0);
-        Ok(hits.into_iter().map(|(_, p)| p).collect())
+        Ok(())
+    }
+
+    // A source-only dependency has no binary declaration to verify.
+    // Entries paired with a class file are handled exclusively by map().
+    fn standalone(&self, page: &mut SymbolPage, name: &str) -> Result<()> {
+        let Some(loc) = self
+            .catalog
+            .get(name)
+            .filter(|l| !l.binary() && self.visible(l))
+        else {
+            return Ok(());
+        };
+        let Some(source) =
+            self.catalog
+                .archives
+                .declaration(self.project, name, loc.clone(), self.budget)?
+        else {
+            return Ok(());
+        };
+        let unit = source.unit;
+        for (id, s) in unit.symbols.iter().enumerate() {
+            if id % 256 == 0 {
+                self.budget.check()?;
+            }
+            let rank = if s.kind.is_type() {
+                self.query
+                    .type_match(&s.name, &unit.fqn(id), None, s.kind == Kind::Annotation)
+            } else if !matches!(s.kind, Kind::Local | Kind::Constructor) {
+                self.query
+                    .member_name(&s.name)
+                    .and_then(|local| self.query.member_match(&s.name, local, unit.fqn(id)))
+            } else {
+                None
+            };
+            if let Some(rank) = rank {
+                page.insert(rank, self.path(loc), Some(s.declaration));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -117,97 +183,57 @@ impl Libraries {
         &self,
         project: &Project,
         request: &Search,
-        mut project_hits: Value,
+        db: &Snapshot,
         budget: &Budget,
     ) -> Result<Value> {
-        let cap = request.cap()?;
+        let query = SymbolSearch::new(request)?;
         let scope = request.scope()?;
-        let query = request.q.trim();
-        let mut items = project_hits["items"]
-            .take()
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        if items.len() >= cap && project_hits["more"] == true {
-            let mut result = search_result(items, cap, None);
-            result["more"] = true.into();
-            return Ok(result);
+        // Jar virtual files cannot be mapped to project NIO paths by
+        // the second scope check. Enhanced search also supports entries.
+        if request.idea_compat && !scope.unrestricted() {
+            return Ok(query.project(&Resolver::new(db), budget)?.finish(None));
         }
         let catalog = self.index(project, budget)?;
-        let term = Term::new(query);
-        let split = query
-            .rsplit_once('.')
-            .map(|(owner, member)| (Term::new(owner), member));
-        let mut candidates = Vec::new();
-        let needle = split
-            .as_ref()
-            .map(|(owner, _)| owner.folded.as_str())
-            .filter(|owner| term.folded.starts_with(owner))
-            .unwrap_or(&term.folded);
-        catalog.classes.candidates(needle, budget, |name, loc| {
-            let score = term.rank(name);
-            if score < 4 {
-                candidates.push((score, name, loc, None));
-            }
-            if let Some((owner, method)) = &split
-                && !method.is_empty()
-                && owner.rank(name) <= 1
-            {
-                candidates.push((1, name, loc, Some(*method)));
-            }
-        })?;
-        candidates.sort_by_key(|(score, name, ..)| (*score, !name.starts_with("java."), *name));
+        let known = |name: &str| catalog.get(name).is_some();
+        let resolver = Resolver::new(db).with_type_catalog(&known);
+        let mut page = query.project(&resolver, budget)?;
         let mut failed = catalog.skipped;
-        let mut inspected = 0;
-        for (_, name, loc, member) in candidates {
-            if items.len() > cap {
+        let lookup = Lookup {
+            project,
+            catalog: &catalog,
+            query: &query,
+            budget,
+            scope,
+            strict: request.idea_compat,
+        };
+        let window = Window::collect(&catalog, &query, page.capacity(), budget)?;
+        let mut partial = window.incomplete;
+        for name in &catalog.standalone {
+            budget.check()?;
+            if budget.remaining().as_millis() < 150 {
+                partial = true;
                 break;
             }
-            let path = catalog.archives.path(loc);
-            if !scope.matches_archive(&path, &loc.entry) {
-                continue;
-            }
-            if inspected >= 32 && member.is_none() {
-                items.push(json!({"filePath":path}));
-                continue;
-            }
-            inspected += 1;
-            match catalog.locations(name, loc, member, budget) {
-                Ok(found) => items.extend(found),
-                Err(_) => {
-                    budget.check()?;
-                    failed += 1;
-                }
+            if lookup.standalone(&mut page, name).is_err() {
+                budget.check()?;
+                failed += 1;
             }
         }
-        let mut partial = false;
-        if split.is_none() && items.len() <= cap {
-            let matches = catalog.find_members(query, &scope, budget)?;
-            partial = matches.incomplete;
-            for (name, loc) in matches.hits {
-                if items.len() > cap {
-                    break;
-                }
-                if budget.remaining().as_millis() < 300 {
-                    partial = true;
-                    break;
-                }
-                if loc.binary()
-                    && items
-                        .iter()
-                        .any(|i| i["filePath"].as_str() == Some(&catalog.archives.path(loc)))
-                {
-                    continue;
-                }
-                match catalog.locations(name, loc, Some(query), budget) {
-                    Ok(found) => items.extend(found),
-                    Err(_) => {
-                        budget.check()?;
-                        failed += 1;
-                    }
-                }
+        for (i, hit) in window.hits.into_iter().enumerate() {
+            budget.check()?;
+            if i % 16 == 0 && !page.may_enter(&hit.rank) {
+                break;
+            }
+            if budget.remaining().as_millis() < 150 {
+                partial = true;
+                break;
+            }
+            if lookup.map(hit, &mut page).is_err() {
+                budget.check()?;
+                failed += 1;
             }
         }
+        partial |= window.omitted.is_some_and(|rank| page.may_enter(&rank));
         let reason = if partial {
             Some("Library member search was incomplete. Qualify the name or retry as indexes warm up.".to_string())
         } else if failed > 0 {
@@ -217,6 +243,6 @@ impl Libraries {
         } else {
             None
         };
-        Ok(search_result(items, cap, reason.as_deref()))
+        Ok(page.finish(reason.as_deref()))
     }
 }

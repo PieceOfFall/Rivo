@@ -78,6 +78,12 @@
 
 在另一个工程中，`dispatch.Catalog.Entry.getCode` 同时命中了 `dispatch.Catalog.Entry.getCode()` 和 `dispatch.RemoteCatalog.Entry.getCode()`。两个名称都产生 `Entry.getCode`。即使输入看似完整，比较时仍会生成短写。
 
+### 工程 SDK 改变短名候选
+
+同一个 [Queue.java](../../../tests/fixtures/jvm/Queue.java) 在 JDK 8 上查 `callbacks.Action.accept` 可直接展开。JDK 21 和 25 上，IDEA 同时列出工程方法 `callbacks.Action.accept(int)` 和 `javax.swing.Action.accept(Object)`。JDK 的 `ct.sym` 表明 Swing 从 Java 9 开始声明此方法。
+
+JDK 21 的实机断点在四个来源分别记录了 1、1、358、0 个结果。两个方法都进入了优先列表。查 `callbacks.Action.accept(int)` 时四个来源变为 2、1、358、1，优先列表只剩工程方法。改为 `accept(Object)` 时优先列表只剩 Swing 方法。保留两项歧义输出，调用树本身用指定参数的查询另行验证。
+
 ## 局部同名方法先后不同的后果
 
 [局部类样例](../../../tests/fixtures/navigation/reference/nesting/WidgetManager.java)有两个 `LumenWorker`，分别在第 17、29 行声明 `linkWorker()`。在 `search_symbol` 的位置映射处记录 PSI 对象编号和行号，再在 `resolveTargetSymbol` 的 BCI 366 记录同一个虚拟机内的对象编号。对象编号只用来关联本次事件。
@@ -90,3 +96,56 @@
 | 17 行、29 行 | 1 | `LumenWorker.visitWidget(String)` |
 
 两种结果均已在同一构建实测。新进程的首个方法可能变化。校验保留第一次出现的 PSI，比固定某个子节点更能检出错误的去重阶段。`trace_checks.py` 用读到的对象编号和源码位置验证这条关系。原始重放仍报告任何树内容的不同。
+
+## 实测边界与 Rust 实现
+
+[名称变体](../../../crates/java/src/resolve/call_target/query/variants.rs)、[声明来源](../../../crates/java/src/resolve/call_target/query/providers.rs)和[符号身份](../../../crates/java/src/resolve/call_target/query/names.rs)分开处理。[增强模式](../../../crates/java/src/resolve/call_target/enhanced.rs)按声明和类型匹配，不参与严格模式的候选合并。以下为同一构建、JDK 8u514 下的原始事件。数量按进入该阶段的元素计数，目标列表保留首次出现位置。
+
+| 场景 | 观测入口与结果 | 可执行断言 |
+|---|---|---|
+| 项目与同名依赖 | 八个 `WeaveCandidate` 中，`app.local.WeaveCandidate.weaveReceipt(int)` 的来源数量为 2、1、8、1。最后有 8 个身份，项目里的完整名称排在首位。把最后一个点改成 `#` 后第四步返回 0，仍有 8 个身份 | [四个同名类和不同源码附件](../../../crates/engine/tests/analysis/libraries/navigation.rs) |
+| 短名耗尽 | `east.Label.text()` 的完整模式只找到 1 个方法，短模式的类模型交付 500 个类，停止时没有给符号模型留下名额。仅以 `Label.text` 查询时，两个项目方法已在完整模式命中 | [独立短名窗口](../../../crates/engine/tests/analysis/calls/candidates/sdk.rs) |
+| 真实父方法 | `java.awt.List.add` 有 3 个优先结果。短模式保留 `java.util.List.add(int, E)`，排除重写 `Collection.add(E)` 的单参数方法。换用 `java.util.List.add` 有 4 个优先结果。仅有 `@Override` 注解不会产生父签名 | [方法贡献器](../../../crates/engine/tests/analysis/calls/candidates/contributors.rs) |
+| 枚举常量 | `callbacks.Phase.accept(int)` 的完整模式没有结果，所有者扫描找到两个匿名方法，身份均为 `callbacks.Phase#accept`，只保留一个备用项。没有括号时不执行这次扫描 | [匿名类和枚举体](../../../crates/engine/tests/analysis/calls/anonymous.rs) |
+| 编译嵌套类 | `fixture.Store.Channel()` 的所有者扫描返回嵌套类和构造器。精确命中 `Channel()`，备用方法 `channel()` 被舍弃。省略括号后只剩后者。两者路径都为外层 `Store.class` | [无源码的独立 JAR](../../../crates/engine/tests/analysis/calls/candidates/archives.rs) |
+| 参数和局部变量 | `slots.Acceptor.inputValue()` 和 `slots.Acceptor.localDetail()` 都指向 `dispatch(String)`。去括号后没有根节点。字段 `sumValue()` 不会映射到方法 | [具名后代](../../../crates/engine/tests/analysis/calls/candidates/descendants.rs) |
+
+复核路径使用 [JVM 指令清单](../../../tools/compat/navigation/reference/branches.tsv)。`JavaQualifiedNameProvider.getQualifiedName` 在 150 检查重载，159 获取规范参数。`MethodSignatureUtil.getOverloads` 在 45 压入假值，46 查询本类方法。`JavaCallHierarchyProvider.getElementForCallHierarchy` 在 1、8 区分字段和记录组件，40 尝试轻量构造器，54 取最近的可包含自身的方法。`PsiEnumConstantImpl.getInitializingClass` 在 6 读取初始化类子节点。`ClsClassImpl.getChildren` 在 66、77、88 依次取得字段、方法和内部类，`getOwnInnerClasses` 会跳过匿名类和局部类。
+
+## Java 所有者的访问次数
+
+`CallHierarchyAnalyzer.namedDescendants` 在偏移 37 比较 5,000 的上限，在 93 把匹配元素放入结果，在 154 返回。由 [Rust 观察器](../../../tools/compat/navigation/reference/rust/observe/record.rs) 记录命中时的计数及退出时的总数。根元素算第一次，第 5,000 个节点仍参与匹配。
+
+`JavaStubPsiElement.getChildren` 遍历所有直接子节点。空白、关键字、空修饰符列表、空引用参数列表等也消耗次数。`JavaDocParser.parseCommentData` 在 74 判断换行，139 合并连续内容。标签有自己的值节点，`@see`、`@throws` 等还会引入引用节点。文档注释归属与[声明边界](search-symbol.md)一致。
+
+[语法索引](../../../crates/syntax/src/java/visits.rs) 在解析 Java 源文件时按前序遍历语法树，根据 Java 产生式和间隔计算访问位置。只为超过窗口的单元保留声明和参数的偏移与序号。查询时用所有者起点计算相对位置。二进制类使用独立的内部类关系。普通限定名提供器和完整模型查询不消耗这个窗口。
+
+[位置测试](../../../crates/syntax/tests/owner_visits.rs) 固定 161 种成员写法和 15 种类头。对类体模板 `class Cap { …void grab(int zebraProbe) {} }`，下表比较不同前缀的最后一次命中。每组增加一次重复后，实机和 [Rivo 调用测试](../../../crates/engine/tests/analysis/calls/candidates/descendants.rs) 都找不到参数，直接查询方法仍有效。
+
+| 前缀中重复的内容 | 次数 | 参数位置 |
+|---|---:|---:|
+| `int vN;`，分号后无间隔 | 711 | 4,998 |
+| `int vN;`，分号后一个空格 | 622 | 4,997 |
+| `/** @since 1.0 */ int vN; ` | 262 | 4,999 |
+| `/// cost` 加换行和 `int vN; ` | 383 | 5,000 |
+| 单个字段前的单条文档注释里重复 ` * value` 加换行 | 1,655 | 4,999 |
+
+## Java 类型的两种表示
+
+`PsiFormatUtil.formatType` 在偏移 111 请求无注解的展示文本。`PsiClassReferenceType.getPresentableText(false)` 交给 `PsiNameHelper`，只取最后一段引用名和该段的类型参数。`PsiArrayType` 与 `PsiEllipsisType` 由最深组件类型和维数重建后缀。`PsiNameHelper.appendTypeArgs` 的 76 和 90 分别取完整类型、短类型。前者的泛型参数之间只加逗号，后者还加一个空格。方法的两个形参之间均使用逗号加空格。
+
+[Rust 实现](../../../crates/java/src/resolve/call_target/type_text.rs) 保留通配符上下界、类型变量、数组及可变参数。源码中的注解和注释先按语法节点分离，注解的数组路径仍提供给检查器。严格模式把输入与生成的两种拼写逐一比较。[重载测试](../../../crates/engine/tests/analysis/calls/candidates/types.rs) 同时固定能唯一命中和仍有歧义的请求。以参数化内部类为例，`pads.Shape<java.util.List<java.lang.String>>.Cell<java.lang.Byte>` 和 `Cell<Byte>` 都能定位相同声明，`Shape<List<String>>.Cell<Byte>` 在这组重载中仍有歧义。
+
+## 编译类与源码镜像
+
+`ClsClassImpl.getChildren` 在偏移 18 至 57 取得类头的子节点，在 66、77、88 依次加入字段、方法、自有内部类。后者按类文件的 `InnerClasses` 顺序遍历。`getOwnInnerClasses` 的 77、160 会筛去匿名和局部类。`ClsEnumConstantImpl.getTypeElement` 直接返回空。`StubBuildingVisitor.visitMethod` 的 471 和 506 处理枚举构造器的名字与序号、非静态内部类的外部实例。底层调用边的描述符仍然包含这些参数。
+
+`ClsTypeElementImpl.calculateChild` 在 4 判断原始类型，数组沿最深元素继续，引用类型构造引用节点。`ExternalTypeAnnotationContainer.forEnclosingClass` 在 30 为外部类生成路径。带路径的限定引用和引用列表里的类型参数要分开计数。`ClsParsingUtil.getMemberValue` 在 63 为数组注解值生成子树。单纯统计声明数量会漏掉这些子节点。
+
+`ClsMethodImpl.calcSourceMirrorMethod` 的 7、21、48 先找源码类和同名声明，再比较签名。`MethodSignatureUtil.areParametersErasureEqual` 先比较参数个数，再检查擦除类型，`calcErasedParameterTypes` 在 65 调用 `TypeConversionUtil.erasure`。源码附件提供导航位置，方法体和文档不占用编译类的访问名额。
+
+[Rust 遍历](../../../crates/classpath/src/classfile/owner.rs)按这个顺序记录可见的方法和形参，再按[签名关联源码](../../../crates/classpath/src/calls/selection/compiled.rs)。在 Temurin 8u514 的编译类里，`Formatter` 的 `DateTime` 在第 501 个位置，`HashMap` 的 `TreeNode` 在第 997 个位置，`Pattern` 的 `Node` 在第 4,380 个位置。三者的访问总数分别为 2,155、2,547 和 4,517。直接扫描源码的窗口会受到前面方法体长度的影响。按[采集步骤](verification.md)比对了 32 个 JDK 8 类，59,992 个位置的节点类型和先后次序完全相同。这个结果只衡量遍历，最终响应还取决于候选、排序、源码绑定和调用树。
+
+## 已知限制
+
+位置计数尚未逐项覆盖所有 Java 产生式、语法错误恢复和复杂文档标签。其他编译器生成的二进制声明、复杂注解和其他语言的遍历上限仍需独立回放。次序不稳定的同名方法、缺失或不一致的源码镜像也会影响结果。这些验证不覆盖所有语言提供器和调用树边。

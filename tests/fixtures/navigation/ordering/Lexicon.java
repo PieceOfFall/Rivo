@@ -1,0 +1,47 @@
+package writing;
+
+class Lexicon {
+    void Straße() {}
+    void Strasse() {}
+    void Grüße() {}
+    void Maße() {}
+    void MaßeSatz() {}
+    void großArtig() {}
+    void ẞerver() {}
+    void ßymbol() {}
+    void Secret() {}
+    void Set() {}
+    void İndex() {}
+    void Index() {}
+    void ıtem() {}
+    void Στοιχείο() {}
+    void Τέλος() {}
+    void τέλος() {}
+    void Σύστημα() {}
+    void ςEnd() {}
+    void ǅano() {}
+    void ǄABC() {}
+    void ﬃle() {}
+    void नमस्ते() {}
+    void कंचन() {}
+    void returnⅧCount() {}
+    void output٨٩Count() {}
+    void カナート() {}
+    void カナと名前() {}
+    void 読みカナ() {}
+    void 変数名() {}
+    void 東京𠮷田() {}
+    void 東京𠮷里() {}
+    void 𐐨abc() {}
+    void 𐐀Upper() {}
+    void name𠀀Index() {}
+    void 用户服务() {}
+    void get用户服务() {}
+    void check用户服务() {}
+    void xyhfw() {}
+    void getYhfw() {}
+    void yHfWizard() {}
+    void yHConnection() {}
+    void yh() {}
+    void yhfw() {}
+}

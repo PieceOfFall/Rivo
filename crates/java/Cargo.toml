@@ -15,6 +15,9 @@ postcard = { version = "1", features = ["alloc"] }
 anyhow.workspace = true
 blake3.workspace = true
 parking_lot.workspace = true
+icu_casemap = "2.4"
+icu_properties = "2.4"
+pinyin = { version = "0.11", default-features = false, features = ["plain", "heteronym"] }
 rayon.workspace = true
 redb.workspace = true
 rivo-core.workspace = true

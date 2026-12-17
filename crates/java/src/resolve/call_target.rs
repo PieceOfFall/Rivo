@@ -1,19 +1,14 @@
 //! A call tree identifies constructors by the declaring class, unlike the
 //! source index, which also retains the constructor's own declaration span.
+mod enhanced;
 mod presentation;
 mod query;
+mod type_text;
 use super::{Resolver, types::split_generics};
 use crate::{Snapshot, SymbolId};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, bail};
 pub use query::CallQuery;
 use rivo_syntax::{Kind, Lang};
-
-fn compact(s: &str) -> String {
-    s.split_whitespace()
-        .collect::<String>()
-        .replace('$', ".")
-        .replace("...", "[]")
-}
 
 /// IDEA shortens the displayed argument list after seven parameters.
 /// Keep full types available for resolution and for enhanced trees.
@@ -62,6 +57,14 @@ pub fn display_type(ty: &str) -> String {
 }
 
 impl Snapshot {
+    fn call_type(&self, id: SymbolId, ty: &str, strict: bool) -> String {
+        if strict && self.unit(id.file).lang == Lang::Java {
+            type_text::presentable_type(ty)
+        } else {
+            display_type(ty)
+        }
+    }
+
     /// No owner-qualified name can navigate into a method-local class
     /// or an anonymous implementation.
     pub(crate) fn has_callable_name(&self, id: SymbolId) -> bool {
@@ -84,7 +87,7 @@ impl Snapshot {
     fn display_signature(&self, id: SymbolId, strict: bool) -> String {
         let s = self.symbol(id);
         let params = display_call_parameters(
-            s.params.iter().map(|p| display_type(&p.ty)),
+            s.params.iter().map(|p| self.call_type(id, &p.ty, strict)),
             strict && self.unit(id.file).lang == Lang::Java,
         );
         format!("{}({params})", s.name)
@@ -112,142 +115,24 @@ impl Snapshot {
         ids
     }
 
-    /// Accept a class root only when it maps to an actual or implicit
-    /// constructor. Never dispatch from a field or a bare interface name.
-    pub fn call_target(&self, query: &str, idea_compat: bool) -> Result<SymbolId> {
-        self.select_call_target(query, &self.exact_targets(query, idea_compat)?, idea_compat)
-    }
-
-    fn exact_targets(&self, query: &str, idea_compat: bool) -> Result<Vec<SymbolId>> {
-        ensure!(query.len() <= 8192, "Callable name is too long");
-        let q = compact(query);
-        let (name, params) = if let Some((head, tail)) = q.split_once('(') {
-            let Some(args) = tail.strip_suffix(')') else {
-                return Ok(vec![]);
-            };
-            (head, Some(split_generics(args)))
-        } else {
-            (q.as_str(), None)
-        };
-        let simple = name.rsplit('.').next().unwrap_or(name);
-        let suffix = format!(".{name}");
-        let mut choices = Vec::new();
-        for &id in self.named(simple) {
-            let fqn = self.fqn(id);
-            if fqn != name && !fqn.ends_with(&suffix) {
-                continue;
-            }
-            match self.symbol(id).kind {
-                Kind::Class | Kind::Record | Kind::Enum => {
-                    let ctors = self.constructors(id);
-                    // The Java provider maps implicit constructors from
-                    // their type. Explicit constructors are members. An
-                    // enclosing class can also resolve a nested signature.
-                    if !idea_compat
-                        || self.unit(id.file).lang != Lang::Java
-                        || ctors == [id]
-                        || (params.is_some()
-                            && (self.symbol(id).owner.is_some()
-                                || self
-                                    .path(id.file)
-                                    .rsplit('/')
-                                    .next()
-                                    .is_some_and(|s| s.contains('$') && s.ends_with(".class"))))
-                    {
-                        choices.extend(ctors);
-                    }
-                }
-                Kind::Method | Kind::Constructor => choices.push(id),
-                _ => {}
-            }
-        }
-        if choices.is_empty()
-            && idea_compat
-            && let Some((owner, method)) = name.rsplit_once('.')
-        {
-            for &ty in self.types_named(owner) {
-                if method == self.symbol(ty).name
-                    && params.is_none()
-                    && self.constructors(ty) == [ty]
-                    && self.symbol(ty).kind == Kind::Class
-                {
-                    choices.push(ty);
-                }
-                for (n, member) in self.unit(ty.file).symbols.iter().enumerate() {
-                    if member.owner == Some(ty.local)
-                        && member.kind == Kind::Method
-                        && member.name.eq_ignore_ascii_case(method)
-                    {
-                        choices.push(SymbolId {
-                            file: ty.file,
-                            local: n as u32,
-                        });
-                    }
-                }
-            }
-        }
-        if idea_compat
-            && params.is_none()
-            && let Some(&first) = choices.first()
-            && self.symbol(first).kind == Kind::Constructor
-            && choices
-                .iter()
-                .all(|&id| self.owner_type(id) == self.owner_type(first))
-        {
-            return Ok(vec![first]);
-        }
-        if let Some(args) = params {
-            let r = Resolver::new(self);
-            let matching = choices
-                .iter()
-                .copied()
-                .filter(|id| {
-                    let sym = self.symbol(*id);
-                    args.len() == sym.params.len()
-                        && args.iter().zip(&sym.params).all(|(provided, actual)| {
-                            if idea_compat && sym.kind == Kind::Constructor && choices.len() > 1 {
-                                let target =
-                                    r.ty(id.file, sym.owner, &actual.ty, &Default::default());
-                                let mut canonical = compact(&target.display());
-                                if !target.name.contains('.')
-                                    && rivo_java_se::is_platform_type(&format!(
-                                        "java.lang.{}",
-                                        target.name
-                                    ))
-                                {
-                                    canonical.insert_str(0, "java.lang.");
-                                }
-                                return *provided == canonical;
-                            }
-                            if *provided == compact(&actual.ty)
-                                || *provided == compact(&display_type(&actual.ty))
-                            {
-                                return true;
-                            }
-                            let actual = r.ty(id.file, sym.owner, &actual.ty, &Default::default());
-                            if provided.starts_with("java.lang.")
-                                && actual.name.contains('.')
-                                && !actual.name.starts_with("java.lang.")
-                            {
-                                return false;
-                            }
-                            let provided = r.ty(id.file, sym.owner, provided, &Default::default());
-                            actual == provided
-                        })
-                })
-                .collect::<Vec<_>>();
-            if !matching.is_empty() || !idea_compat {
-                choices = matching;
-            }
-        }
-        Ok(choices)
-    }
-
     fn select_call_target(
         &self,
         query: &str,
         choices: &[SymbolId],
         strict: bool,
+    ) -> Result<SymbolId> {
+        self.select_with_labels(query, choices, |id| Ok(self.choice(id, strict)))
+    }
+
+    pub fn call_label(&self, id: SymbolId) -> String {
+        self.choice(id, true)
+    }
+
+    fn select_with_labels(
+        &self,
+        query: &str,
+        choices: &[SymbolId],
+        mut describe: impl FnMut(SymbolId) -> Result<String>,
     ) -> Result<SymbolId> {
         match choices {
             [one] => Ok(*one),
@@ -256,7 +141,7 @@ impl Snapshot {
                 const MAX_BYTES: usize = 1 << 20;
                 let mut signatures = String::new();
                 for &id in many.iter().take(crate::index::MAX_HITS) {
-                    let item = self.choice(id, strict);
+                    let item = describe(id)?;
                     if signatures.len() + item.len() + 1 > MAX_BYTES {
                         signatures.push_str("\n…");
                         break;
@@ -279,7 +164,7 @@ impl Snapshot {
             symbol
                 .params
                 .iter()
-                .map(|p| format!("{} {}", display_type(&p.ty), p.name)),
+                .map(|p| format!("{} {}", self.call_type(id, &p.ty, strict), p.name)),
             strict && self.unit(id.file).lang == Lang::Java,
         );
         let sig = self.tree_signature(id, strict);
@@ -288,14 +173,16 @@ impl Snapshot {
         let returns = if symbol.ty.is_empty() {
             String::new()
         } else {
-            format!(": {}", display_type(&symbol.ty))
+            format!(": {}", self.call_type(id, &symbol.ty, strict))
         };
         let owner = if symbol.kind.is_type() {
             Some(id)
         } else {
             self.owner_type(id)
         }
-        .filter(|&owner| !self.symbol(owner).is_anonymous())
+        .filter(|&owner| {
+            !self.symbol(owner).is_anonymous() && !self.unit(owner.file).is_local_type(owner.local)
+        })
         .map(|owner| {
             let kind = if matches!(self.symbol(owner).kind, Kind::Interface | Kind::Annotation) {
                 "interface"
