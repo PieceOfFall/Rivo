@@ -25,6 +25,7 @@ struct Variable<'s> {
     at: usize,
     name: &'s str,
     kind: Kind,
+    annotated: bool,
     alias: Option<usize>,
     immediate: Option<usize>,
     first_read: Option<usize>,

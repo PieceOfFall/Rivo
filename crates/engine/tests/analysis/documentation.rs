@@ -203,3 +203,130 @@ async fn package_hits_are_confined_to_the_name_after_the_keyword() -> Result<()>
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn quick_docs_align_keywords_annotations_throws_editorconfig_and_type_params() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fs::write(
+        root.path().join(".editorconfig"),
+        "root = true\n[*.{java, xml}]\nindent_size = 2\n",
+    )?;
+    fs::write(
+        root.path().join("Doc.java"),
+        r#"package demo;
+import java.lang.annotation.Documented;
+@Documented
+@interface Tag { String value(); }
+/**
+ * Summary with <code>code</code> and {@link Doc}.
+ * @author Alice
+ * @author Bob
+ */
+@Tag("v1")
+public class Doc<E> {
+    /**
+     * Load item.
+     * @param <T> element type
+     * @param key lookup key
+     * @return loaded item
+     */
+    @Override
+    @Tag("m1")
+    public <T> T load(String key) throws Exception { return null; }
+}
+"#,
+    )?;
+    let engine = Engine::new(&[root.path().into()], Config::default())?;
+    // Cursor on `class` keyword resolves to Doc without symbolInfo.
+    let kw = engine
+        .call(
+            "get_symbol_info",
+            json!({"filePath":"Doc.java","line":11,"column":8}),
+            Default::default(),
+        )
+        .await?;
+    assert!(kw.get("symbolInfo").is_none(), "{kw}");
+    let kw_doc = kw["documentation"].as_str().unwrap();
+    assert!(
+        kw_doc.contains("psi_element://demo.Tag)(\"v1\")"),
+        "{kw_doc}"
+    );
+    assert!(
+        kw_doc.contains("Summary with `code` and [`Doc`](psi_element://demo.Doc)"),
+        "{kw_doc}"
+    );
+    assert!(
+        kw_doc.contains("| \nAuthor:\n | \nAlice, Bob\n |"),
+        "{kw_doc}"
+    );
+    // Cursor inside Javadoc comment resolves to owning declaration.
+    let inside_doc = engine
+        .call(
+            "get_symbol_info",
+            json!({"filePath":"Doc.java","line":6,"column":10}),
+            Default::default(),
+        )
+        .await?;
+    assert_eq!(inside_doc["documentation"], kw["documentation"]);
+    // Method doc: owner `<E>`, `@Tag` shown, `@Override` hidden, `<T>`, 2-space indent, `throws`, `Type parameters:`, `Throws:`.
+    let method = engine
+        .call(
+            "get_symbol_info",
+            json!({"filePath":"Doc.java","line":20,"column":18}),
+            Default::default(),
+        )
+        .await?;
+    let mdoc = method["documentation"].as_str().unwrap();
+    assert!(
+        mdoc.contains("[`demo.Doc<E>`](psi_element://demo.Doc)"),
+        "{mdoc}"
+    );
+    assert!(mdoc.contains("psi_element://demo.Tag)(\"m1\")"), "{mdoc}");
+    assert!(!mdoc.contains("@Override"), "{mdoc}");
+    assert!(
+        mdoc.contains("public\u{a0}<T>\u{a0}T\u{a0}load(\n  "),
+        "{mdoc}"
+    );
+    assert!(mdoc.contains("\nthrows\u{a0}"), "{mdoc}");
+    assert!(
+        mdoc.contains("| \nType parameters:\n | `<T>` – element type |"),
+        "{mdoc}"
+    );
+    assert!(mdoc.contains("| \nThrows:\n |"), "{mdoc}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn class_literal_binds_generic_type_parameter_for_incoming_calls() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fs::write(
+        root.path().join("Api.java"),
+        r#"package demo;
+class Pageable {}
+class Matchers {
+    static <T> T any(Class<T> type) { return null; }
+    static <T> T eq(T value) { return value; }
+}
+interface Repo {
+    void find(String name, Pageable page);
+}
+class RepoTest {
+    Repo repo;
+    void test() {
+        repo.find(Matchers.eq("a"), Matchers.any(Pageable.class));
+    }
+}
+"#,
+    )?;
+    let engine = Engine::new(&[root.path().into()], Config::default())?;
+    let calls = engine
+        .call(
+            "analyze_calls",
+            json!({"symbolFqn":"demo.Repo.find","analysisKind":"INCOMING_CALLS","depth":2}),
+            Default::default(),
+        )
+        .await?;
+    let tree = calls.as_str().unwrap_or_default();
+    assert!(tree.contains("test()"), "{calls}");
+    Ok(())
+}

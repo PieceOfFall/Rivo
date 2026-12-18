@@ -208,6 +208,11 @@ async fn info(i: Invocation) -> Result<Value> {
                     {
                         return Ok(Ok(package));
                     }
+                    if let Some(documented) =
+                        db.documented_at(&i.workspace.project, &path, line, column)?
+                    {
+                        return Ok(Ok(source_info(documented, false)?));
+                    }
                     if column > 1
                         && let Ok(prev) = resolver.at(&path, line, column - 1)
                     {

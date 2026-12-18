@@ -1,15 +1,25 @@
 //! Markdown shared between Java source and bytecode documentation.
 pub const NBSP: char = '\u{a0}';
 
+/// IDEA's default keymap name for documentation help links
+/// (`DefaultKeymap.getKeymapPresentableName` / `KeymapHelpIdPresenterImpl`).
+const KEYMAP: &str = if cfg!(target_os = "macos") {
+    "macOS"
+} else if cfg!(target_os = "windows") {
+    "Windows"
+} else {
+    "XWin"
+};
+
 pub fn inferred(annotation: &str) -> String {
     format!(
-        "_@{annotation}_[](https://www.jetbrains.com/help/idea/2026.3/?inferred.annotations&keymap=XWin&utm_source=product&utm_medium=link&utm_campaign=IU&utm_content=2026.3)"
+        "_@{annotation}_[](https://www.jetbrains.com/help/idea/2026.3/?inferred.annotations&keymap={KEYMAP}&utm_source=product&utm_medium=link&utm_campaign=IU&utm_content=2026.3)"
     )
 }
 
 pub fn external(annotation: &str) -> String {
     format!(
-        "@{annotation}[](https://www.jetbrains.com/help/idea/2026.3/?external.annotations&keymap=XWin&utm_source=product&utm_medium=link&utm_campaign=IU&utm_content=2026.3)"
+        "@{annotation}[](https://www.jetbrains.com/help/idea/2026.3/?external.annotations&keymap={KEYMAP}&utm_source=product&utm_medium=link&utm_campaign=IU&utm_content=2026.3)"
     )
 }
 

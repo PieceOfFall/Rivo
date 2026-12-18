@@ -67,6 +67,20 @@ impl Class {
     }
 
     pub(super) fn inherits(&self, separator: &str, ty: impl Fn(&str) -> String) -> String {
+        self.inherits_with(separator, ", ", false, ty)
+    }
+
+    pub(super) fn inherits_doc(&self, ty: impl Fn(&str) -> String) -> String {
+        self.inherits_with("\n", ",\u{a0}", true, ty)
+    }
+
+    fn inherits_with(
+        &self,
+        separator: &str,
+        list_sep: &str,
+        include_annotation_super: bool,
+        ty: impl Fn(&str) -> String,
+    ) -> String {
         let mut out = String::new();
         if let Some(base) = self.parents.first()
             && base != "java.lang.Object"
@@ -77,7 +91,7 @@ impl Class {
             out += "extends ";
             out += &ty(base);
         }
-        if self.parents.len() > 1 && self.flags & 0x2000 == 0 {
+        if self.parents.len() > 1 && (include_annotation_super || self.flags & 0x2000 == 0) {
             out += separator;
             out += if self.interface() {
                 "extends "
@@ -88,7 +102,7 @@ impl Class {
                 .iter()
                 .map(|p| ty(p))
                 .collect::<Vec<_>>()
-                .join(", ");
+                .join(list_sep);
         }
         out
     }

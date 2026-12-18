@@ -75,7 +75,10 @@ def main():
     output = args.output.resolve()
     if output.is_relative_to(idea):
         parser.error("Output must be outside the IDEA installation")
-    build = (idea / "build.txt").read_text(encoding="utf-8").strip()
+    build_path = idea / "build.txt"
+    if not build_path.is_file():
+        build_path = idea / "Resources/build.txt"
+    build = build_path.read_text(encoding="utf-8").strip()
     print(f"IDEA {build}", flush=True)
     output.mkdir(parents=True, mode=0o700)
     command = [adapter(), idea]

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import httpx
 from mcp import ClientSession
 from mcp.client.sse import sse_client
 
@@ -19,8 +20,9 @@ from trace_checks import verify_events
 
 
 async def collect(url, project, events, report, result, probes):
+    factory = lambda **kwargs: httpx.AsyncClient(**kwargs, trust_env=False)
     async with (
-        sse_client(url, sse_read_timeout=180) as (reader, writer),
+        sse_client(url, sse_read_timeout=180, httpx_client_factory=factory) as (reader, writer),
         ClientSession(reader, writer) as session,
     ):
         await session.initialize()

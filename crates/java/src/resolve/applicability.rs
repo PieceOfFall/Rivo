@@ -110,10 +110,14 @@ impl Resolver<'_> {
                 uncertain = true;
             }
         }
+        let mut result = self.ty(id.file, s.owner, &s.ty, &map);
+        if s.type_params.contains(&result.name) && !map.contains_key(&result.name) {
+            result = Ty::default();
+        }
         Some(Applicable {
             phase,
             score,
-            result: self.ty(id.file, s.owner, &s.ty, &map),
+            result,
             uncertain,
         })
     }

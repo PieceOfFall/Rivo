@@ -15,9 +15,14 @@ import os
 import shlex
 from pathlib import Path
 
+import httpx
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
+
+
+def _local_httpx(**kwargs):
+    return httpx.AsyncClient(**kwargs, trust_env=False)
 
 from cases import cases, edge_cases
 import binary_cases
@@ -186,7 +191,8 @@ async def main(args):
     baseline = args.out / 'idea.json'
     if args.port:
         url = f'http://127.0.0.1:{args.port}/sse'
-        async with sse_client(url) as (r, w), ClientSession(r, w) as idea:
+        async with (sse_client(url, httpx_client_factory=_local_httpx) as (r, w),
+                    ClientSession(r, w) as idea):
             expected = await invoke(idea, requests)
         save(baseline, {'requests': requests, 'results': expected})
     else:
@@ -240,6 +246,8 @@ def rebase(value, src, dest):
 async def observe(args, root, requests):
     requests = [[name, dict(params, projectPath=str(root))] for name, params in requests]
     env = {k: os.environ[k] for k in ('JAVA_HOME', 'RIVO_JAVA_HOME', 'RIVO_TOOLS_JAVA_HOME',
+           'RIVO_KOTLIN_HOME', 'RIVO_VINEFLOWER_JAR', 'RIVO_COVERAGE_AGENT',
+           'RIVO_JACOCO_AGENT', 'RIVO_JACOCO_CLI',
            'TMPDIR', 'TEMP', 'TMP', 'RIVO_CACHE_DIR') if k in os.environ}
     # Router calls need the target permission as well as execute_tool itself.
     allowed = {name for name, _ in requests}

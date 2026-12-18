@@ -102,7 +102,17 @@ fn configurations(i: Invocation) -> Result<Value> {
         let points = rivo_run::run_points(p, &db, &path, style, &i.budget)?;
         return Ok(json!({"filePath":if i.enhanced { &path } else {file},"runPoints":points}));
     }
-    let configs = rivo_run::configurations(p, &i.budget)?;
+    let mut configs = rivo_run::configurations(p, &i.budget)?;
+    let existing: std::collections::BTreeSet<String> =
+        configs.iter().map(|c| c.name.clone()).collect();
+    if let Ok(db) = i.workspace.index.snapshot(&i.budget) {
+        for sb in rivo_run::spring_boot_configurations(p, &db, &i.budget)? {
+            if !existing.contains(&sb.name) {
+                configs.push(sb);
+            }
+        }
+        configs.sort_by(|a, b| a.name.cmp(&b.name));
+    }
     let descriptions = configs
         .iter()
         .map(|c| {
@@ -112,6 +122,8 @@ fn configurations(i: Invocation) -> Result<Value> {
                 if c.cwd.as_deref().is_none_or(str::is_empty) {
                     value["workingDirectory"] = slash(p.root()).into();
                 }
+            } else if c.kind == "SpringBootApplicationConfigurationType" {
+                value["description"] = "Spring Boot Application".into();
             }
             value
         })

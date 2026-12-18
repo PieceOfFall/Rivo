@@ -6,11 +6,14 @@ mod types;
 use crate::{Definition, Resolver, Snapshot, SymbolId};
 use anyhow::{Result, ensure};
 use rivo_core::{Budget, Project};
-use rivo_syntax::{Kind, Lang, Unit};
+use rivo_syntax::{Annotation, Kind, Lang, Unit};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeSet, HashSet},
+    path::Path,
+};
 
-use crate::documentation::{NBSP, code_link, inferred};
+use crate::documentation::{NBSP, code_link, inferred, type_link};
 
 struct Doc<'a> {
     db: &'a Snapshot,
@@ -20,6 +23,7 @@ struct Doc<'a> {
     project: &'a Project,
     budget: &'a Budget,
     library: &'a dyn Fn(&Unit, &str) -> Option<String>,
+    is_documented: &'a dyn Fn(&Unit, &str) -> Option<bool>,
 }
 
 impl Snapshot {
@@ -30,6 +34,7 @@ impl Snapshot {
         include_declaration: bool,
         budget: &Budget,
         library: &dyn Fn(&Unit, &str) -> Option<String>,
+        is_documented: &dyn Fn(&Unit, &str) -> Option<bool>,
     ) -> Result<Value> {
         let source = &self.files[d.symbol.file as usize];
         let text = source.checked_text(project)?;
@@ -53,11 +58,88 @@ impl Snapshot {
             project,
             budget,
             library,
+            is_documented,
         };
         let markdown = doc.render(d.parameter)?;
         ensure!(markdown.len() <= 1_048_576, "Documentation exceeds 1 MiB");
         value["documentation"] = markdown.into();
         Ok(value)
+    }
+
+    /// Resolve a cursor placed on a Java declaration keyword (`class`, `public`,
+    /// `extends`, `implements`, `throws`, `void`, primitive return/field type, etc.)
+    /// to its owning documented declaration, matching IDEA's
+    /// `JavaDocumentationProvider.getDocumentedElementOfKeyword`.
+    pub fn documented_at(
+        &self,
+        project: &Project,
+        path: &str,
+        line: usize,
+        column: usize,
+    ) -> Result<Option<Definition>> {
+        let Ok(file) = self.file(path) else {
+            return Ok(None);
+        };
+        let source = &self.files[file as usize];
+        if source.unit.lang != Lang::Java {
+            return Ok(None);
+        }
+        let text = source.checked_text(project)?;
+        let lines = rivo_core::Lines::new(&text);
+        let Ok(byte) = lines.offset(rivo_core::Position { line, column }) else {
+            return Ok(None);
+        };
+        // Cursor inside a declaration's attached Javadoc comment resolves to that declaration.
+        for (index, sym) in source.unit.symbols.iter().enumerate() {
+            if sym.kind == Kind::Local || sym.is_anonymous() {
+                continue;
+            }
+            let start = sym.extent.start as usize;
+            if byte < start {
+                let (doc_start, doc_text) = super::doc_comment(&text, start);
+                if !doc_text.is_empty() && byte >= doc_start {
+                    return Ok(Some(Definition::from(SymbolId {
+                        file,
+                        local: index as u32,
+                    })));
+                }
+            }
+        }
+        let Some((tok_start, tok_end)) = word_at(&text, byte) else {
+            return Ok(None);
+        };
+        if !is_java_decl_keyword(&text[tok_start..tok_end]) {
+            return Ok(None);
+        }
+        let mut best: Option<(u32, usize)> = None;
+        for (index, sym) in source.unit.symbols.iter().enumerate() {
+            if sym.kind == Kind::Local || sym.is_anonymous() {
+                continue;
+            }
+            let start = sym.extent.start as usize;
+            let end = sym.extent.end as usize;
+            if tok_start < start || tok_end > end {
+                continue;
+            }
+            let header_end = declaration_header_end(&text, sym.at.end as usize, end);
+            if tok_end > header_end {
+                continue;
+            }
+            // Skip keywords inside annotation arguments or method parameter lists.
+            if inside_parens(&text[start..header_end], tok_start - start) {
+                continue;
+            }
+            let span_len = sym.extent.end.saturating_sub(sym.extent.start);
+            if best.is_none_or(|(best_len, _)| span_len < best_len) {
+                best = Some((span_len, index));
+            }
+        }
+        Ok(best.map(|(_, index)| {
+            Definition::from(SymbolId {
+                file,
+                local: index as u32,
+            })
+        }))
     }
 
     pub fn package_info(
@@ -124,11 +206,14 @@ impl Snapshot {
 impl Doc<'_> {
     fn render(&self, parameter: Option<u32>) -> Result<String> {
         let symbol = self.db.symbol(self.id);
+        let unit = self.db.unit(self.id.file);
         let comment = self.comment()?;
         if let Some(n) = parameter {
             let p = &symbol.params[n as usize];
-            let mut text = format!("{} {}", self.ty(&p.ty), p.name);
-            if let Some(section) = comment.parameter(&p.name) {
+            let mut text = String::new();
+            self.write_annotations(&mut text, unit.parameter_annotations(p), true);
+            text.push_str(&format!("{} {}", self.ty(&p.ty), p.name));
+            if let Some(section) = comment.parameter(&p.name, self) {
                 text.push('\n');
                 text.push_str(&section);
             }
@@ -136,18 +221,27 @@ impl Doc<'_> {
         }
         let mut text = String::new();
         if symbol.kind != Kind::Local {
-            let name = if let Some(owner) = self.db.owner_type(self.id) {
-                self.db.fqn(owner)
+            let (label, target) = if let Some(owner) = self.db.owner_type(self.id) {
+                let fqn = self.db.fqn(owner);
+                let owner_sym = self.db.symbol(owner);
+                let label = if owner_sym.type_params.is_empty() {
+                    fqn.clone()
+                } else {
+                    format!("{fqn}<{}>", owner_sym.type_params.join(", "))
+                };
+                (label, fqn)
             } else {
-                self.db.unit(self.id.file).package.clone()
+                let pkg = unit.package.clone();
+                (pkg.clone(), pkg)
             };
-            if !name.is_empty() {
-                text.push_str(&code_link(&name, &name));
+            if !target.is_empty() {
+                text.push_str(&code_link(&label, &target));
                 text.push('\n');
             }
         }
         let flags = symbol.flags.join(" ");
         if symbol.kind.is_type() {
+            self.write_annotations(&mut text, &symbol.annotations, true);
             if !flags.is_empty() {
                 text.push_str(&flags);
                 text.push(' ');
@@ -161,7 +255,7 @@ impl Doc<'_> {
             };
             text.push_str(&format!("{kind} {}", symbol.name));
             if !symbol.type_params.is_empty() {
-                text.push_str(&format!("<{}>", symbol.type_params.join(", ")));
+                text.push_str(&self.format_type_params(symbol));
             }
             let mut extends = vec![];
             let mut implements = vec![];
@@ -187,10 +281,17 @@ impl Doc<'_> {
             }
             for (name, parents) in [("extends", extends), ("implements", implements)] {
                 if !parents.is_empty() {
-                    text.push_str(&format!("\n{name} {}", parents.join(", ")));
+                    let sep = if parents.len() <= 3 {
+                        format!(",{NBSP}")
+                    } else {
+                        let pad: String = std::iter::repeat_n(NBSP, name.len() + 1).collect();
+                        format!(",\n{pad}")
+                    };
+                    text.push_str(&format!("\n{name} {}", parents.join(&sep)));
                 }
             }
         } else if symbol.kind.callable() {
+            self.write_annotations(&mut text, &symbol.annotations, true);
             let required = self.non_null_parameter()?;
             if required.is_some() {
                 text.push_str(&format!("{}{NBSP}\n", inferred("NotNull")));
@@ -199,17 +300,27 @@ impl Doc<'_> {
                 text.push_str(&flags);
                 text.push(NBSP);
             }
+            if !symbol.type_params.is_empty() {
+                text.push_str(&self.format_type_params(symbol));
+                text.push(NBSP);
+            }
             if !symbol.ty.is_empty() {
                 text.push_str(&self.ty(&symbol.ty));
                 text.push(NBSP);
             }
             text.push_str(&symbol.name);
             text.push('(');
+            let indent = " ".repeat(editorconfig_indent(
+                self.project,
+                &self.db.files[self.id.file as usize].path,
+            ));
             for (n, p) in symbol.params.iter().enumerate() {
                 if n > 0 {
                     text.push(',');
                 }
-                text.push_str("\n    ");
+                text.push('\n');
+                text.push_str(&indent);
+                self.write_annotations(&mut text, unit.parameter_annotations(p), false);
                 if required == Some(n) {
                     text.push_str(&inferred("NotNull"));
                     text.push(NBSP);
@@ -222,7 +333,14 @@ impl Doc<'_> {
                 text.push('\n');
             }
             text.push(')');
+            let thrown = unit.declared_exceptions(self.id.local);
+            if !thrown.is_empty() {
+                text.push_str(&format!("\nthrows{NBSP}"));
+                let rendered: Vec<String> = thrown.iter().map(|ex| self.ty(ex)).collect();
+                text.push_str(&rendered.join(&format!(",{NBSP}")));
+            }
         } else {
+            self.write_annotations(&mut text, &symbol.annotations, true);
             if !flags.is_empty() {
                 text.push_str(&flags);
                 text.push(' ');
@@ -240,4 +358,355 @@ impl Doc<'_> {
         text.push_str(&comment.render(self));
         Ok(text)
     }
+
+    fn format_type_params(&self, symbol: &rivo_syntax::Symbol) -> String {
+        let unit = self.db.unit(self.id.file);
+        let parts: Vec<String> = symbol
+            .type_params
+            .iter()
+            .map(|tp| {
+                let bounds: Vec<String> = unit
+                    .upper_bounds(symbol, tp)
+                    .filter(|b| *b != "Object" && *b != "java.lang.Object")
+                    .map(|b| self.ty(b))
+                    .collect();
+                if bounds.is_empty() {
+                    tp.clone()
+                } else {
+                    format!("{tp} extends {}", bounds.join(" & "))
+                }
+            })
+            .collect();
+        format!("<{}>", parts.join(", "))
+    }
+
+    fn write_annotations(&self, out: &mut String, annotations: &[Annotation], split_lines: bool) {
+        let unit = self.db.unit(self.id.file);
+        let mut shown = HashSet::new();
+        for ann in annotations {
+            let fqn = self.target(self.id, &ann.name);
+            let show = match &fqn {
+                Some(name) => {
+                    if let [one] = self.db.types_named(name) {
+                        self.db.symbol(*one).annotated("Documented").is_some()
+                    } else {
+                        (self.is_documented)(unit, name).unwrap_or(true)
+                    }
+                }
+                None => !matches!(
+                    ann.name.as_str(),
+                    "Override" | "SuppressWarnings" | "org.intellij.lang.annotations.Flow"
+                ),
+            };
+            if !show {
+                continue;
+            }
+            let key = fqn.as_deref().unwrap_or(ann.name.as_str()).to_owned();
+            if !shown.insert(key) {
+                continue;
+            }
+            let simple = ann.name.rsplit('.').next().unwrap_or(&ann.name);
+            out.push('@');
+            match &fqn {
+                Some(target) => out.push_str(&type_link(simple, target)),
+                None => out.push_str(simple),
+            }
+            let args = ann.args.trim();
+            if !args.is_empty() {
+                out.push('(');
+                out.push_str(&self.format_annotation_args(args));
+                out.push(')');
+            }
+            out.push(NBSP);
+            if split_lines {
+                out.push('\n');
+            }
+        }
+    }
+
+    fn format_annotation_args(&self, args: &str) -> String {
+        let parts = split_top_level(args, ',');
+        let formatted: Vec<String> = parts
+            .into_iter()
+            .map(|part| {
+                let part = part.trim();
+                if let Some((k, v)) = split_key_value(part) {
+                    format!("{} = {}", k.trim(), self.format_annotation_value(v.trim()))
+                } else {
+                    self.format_annotation_value(part)
+                }
+            })
+            .collect();
+        formatted.join(&format!(",{NBSP}"))
+    }
+
+    fn format_annotation_value(&self, val: &str) -> String {
+        if let Some(inner) = val.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            let items: Vec<String> = split_top_level(inner, ',')
+                .into_iter()
+                .map(|item| self.format_annotation_value(item.trim()))
+                .filter(|s| !s.is_empty())
+                .collect();
+            return format!("{{{}}}", items.join(","));
+        }
+        // Link qualified constant references like `RequestMethod.GET` or `ElementType.METHOD`.
+        if !val.starts_with('"')
+            && !val.starts_with('\'')
+            && !val.ends_with(".class")
+            && val
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+            && let Some((ty, field)) = val.rsplit_once('.')
+            && let Some(fqn) = self.target(self.id, ty)
+        {
+            let short_ty = ty.rsplit('.').next().unwrap_or(ty);
+            return type_link(&format!("{short_ty}.{field}"), &format!("{fqn}#{field}"));
+        }
+        val.to_owned()
+    }
+}
+
+fn word_at(text: &str, byte: usize) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    if byte >= bytes.len() {
+        return None;
+    }
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    if !is_word(bytes[byte]) {
+        return None;
+    }
+    let mut start = byte;
+    while start > 0 && is_word(bytes[start - 1]) {
+        start -= 1;
+    }
+    let mut end = byte + 1;
+    while end < bytes.len() && is_word(bytes[end]) {
+        end += 1;
+    }
+    Some((start, end))
+}
+
+fn is_java_decl_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "class"
+            | "interface"
+            | "enum"
+            | "record"
+            | "public"
+            | "protected"
+            | "private"
+            | "static"
+            | "final"
+            | "abstract"
+            | "default"
+            | "synchronized"
+            | "native"
+            | "strictfp"
+            | "transient"
+            | "volatile"
+            | "sealed"
+            | "non-sealed"
+            | "extends"
+            | "implements"
+            | "permits"
+            | "throws"
+            | "void"
+            | "boolean"
+            | "byte"
+            | "short"
+            | "int"
+            | "long"
+            | "char"
+            | "float"
+            | "double"
+    )
+}
+
+fn declaration_header_end(text: &str, after_name: usize, limit: usize) -> usize {
+    let slice = &text[after_name.min(limit)..limit];
+    let mut paren = 0usize;
+    let mut in_str: Option<u8> = None;
+    let mut escaped = false;
+    for (i, &b) in slice.as_bytes().iter().enumerate() {
+        if let Some(q) = in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                in_str = None;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => in_str = Some(b),
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'{' | b';' | b'=' if paren == 0 => return after_name + i,
+            _ => {}
+        }
+    }
+    limit
+}
+
+fn inside_parens(header: &str, pos: usize) -> bool {
+    let mut paren = 0usize;
+    let mut in_str: Option<u8> = None;
+    let mut escaped = false;
+    for &b in header.as_bytes().iter().take(pos) {
+        if let Some(q) = in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                in_str = None;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => in_str = Some(b),
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            _ => {}
+        }
+    }
+    paren > 0
+}
+
+fn split_top_level(input: &str, sep: char) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut depth = 0usize;
+    let mut in_str: Option<char> = None;
+    let mut escaped = false;
+    for (i, ch) in input.char_indices() {
+        if let Some(q) = in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_str = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => in_str = Some(ch),
+            '(' | '{' | '[' => depth += 1,
+            ')' | '}' | ']' => depth = depth.saturating_sub(1),
+            c if c == sep && depth == 0 => {
+                out.push(&input[start..i]);
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    out.push(&input[start..]);
+    out
+}
+
+fn split_key_value(part: &str) -> Option<(&str, &str)> {
+    let mut depth = 0usize;
+    let mut in_str: Option<char> = None;
+    let mut escaped = false;
+    for (i, ch) in part.char_indices() {
+        if let Some(q) = in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_str = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => in_str = Some(ch),
+            '(' | '{' | '[' => depth += 1,
+            ')' | '}' | ']' => depth = depth.saturating_sub(1),
+            '=' if depth == 0 => {
+                let key = part[..i].trim();
+                if !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    return Some((key, &part[i + 1..]));
+                }
+                return None;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Resolve `indent_size` for a Java file from `.editorconfig` files within the
+/// project, matching IDEA's `CodeStyle.getIndentSize(file)` (default 4).
+fn editorconfig_indent(project: &Project, path: &str) -> usize {
+    let mut dir = Path::new(path).parent();
+    for _ in 0..32 {
+        let rel = match dir {
+            Some(d) if !d.as_os_str().is_empty() => d.join(".editorconfig"),
+            _ => Path::new(".editorconfig").to_path_buf(),
+        };
+        if let Ok(Some(content)) = project.snapshot(&rel) {
+            let (indent, is_root) = parse_editorconfig_java_indent(&content);
+            if let Some(size) = indent {
+                return size;
+            }
+            if is_root {
+                break;
+            }
+        }
+        match dir.and_then(Path::parent) {
+            Some(parent) if dir != Some(parent) => dir = Some(parent),
+            _ => break,
+        }
+    }
+    4
+}
+
+fn parse_editorconfig_java_indent(content: &str) -> (Option<usize>, bool) {
+    let mut is_root = false;
+    let mut in_preamble = true;
+    let mut section_matches = false;
+    let mut indent = None;
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(glob) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            in_preamble = false;
+            section_matches = editorconfig_section_matches_java(glob.trim());
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let val = v.trim().to_ascii_lowercase();
+        if in_preamble && key == "root" && val == "true" {
+            is_root = true;
+        } else if section_matches
+            && key == "indent_size"
+            && let Ok(n) = val.parse::<usize>()
+            && (1..=16).contains(&n)
+        {
+            indent = Some(n);
+        }
+    }
+    (indent, is_root)
+}
+
+fn editorconfig_section_matches_java(section: &str) -> bool {
+    if section == "*" || section == "**" || section == "*.java" || section.ends_with("/*.java") {
+        return true;
+    }
+    if let Some(inner) = section
+        .strip_prefix("*.{")
+        .and_then(|s| s.strip_suffix('}'))
+    {
+        return inner.split(',').any(|ext| ext.trim() == "java");
+    }
+    false
 }

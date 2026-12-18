@@ -65,7 +65,8 @@ def observer(work, output, env, port, mode):
 
 @contextmanager
 def launch(idea, project, work, output, trace, *, mode="navigation"):
-    jbr = idea / "jbr"
+    jbr = idea / "jbr/Contents/Home" if (idea / "jbr/Contents/Home").is_dir() else idea / "jbr"
+    launcher = idea / "MacOS/idea" if (idea / "MacOS/idea").is_file() else idea / "bin/idea.sh"
     for directory in ["home", "system", "plugins", "tmp"]:
         (work / directory).mkdir(exist_ok=True)
     (work / "tmp").chmod(0o700)
@@ -108,7 +109,7 @@ def launch(idea, project, work, output, trace, *, mode="navigation"):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     args = [
-        idea / "bin/idea.sh",
+        launcher,
         "mcpServer",
         f"--project={project}",
         f"--port={port}",

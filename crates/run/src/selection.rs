@@ -7,10 +7,23 @@ use rivo_core::{Budget, Lines, Position, Project, slash};
 use rivo_java::Index;
 use rivo_syntax::Lang;
 
-pub(super) fn named(project: &Project, name: &str, budget: &Budget) -> Result<Configuration> {
-    let mut found = configurations(project, budget)?
-        .into_iter()
-        .filter(|cfg| cfg.name == name);
+pub(super) fn named(
+    project: &Project,
+    index: &Index,
+    name: &str,
+    budget: &Budget,
+) -> Result<Configuration> {
+    let mut configs = configurations(project, budget)?;
+    if !configs.iter().any(|cfg| cfg.name == name)
+        && let Ok(db) = index.snapshot(budget)
+    {
+        for sb in crate::spring_boot_configurations(project, &db, budget)? {
+            if !configs.iter().any(|cfg| cfg.name == sb.name) {
+                configs.push(sb);
+            }
+        }
+    }
+    let mut found = configs.into_iter().filter(|cfg| cfg.name == name);
     let cfg = found
         .next()
         .with_context(|| format!("Run configuration with name '{name}' not found."))?;

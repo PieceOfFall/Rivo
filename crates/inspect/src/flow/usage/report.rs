@@ -58,7 +58,8 @@ impl Usage<'_> {
                     "assigned but never accessed"
                 };
                 emit(v.at, "unused", format!("Variable '{name}' is {state}"))?;
-            } else if v.writes == 0
+            } else if !v.annotated
+                && v.writes == 0
                 && ((v.reads == 1 && v.immediate.is_some() && v.first_read == v.immediate)
                     || v.alias.is_some_and(|from| self.vars[from].writes == 0))
             {

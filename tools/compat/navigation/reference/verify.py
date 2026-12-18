@@ -35,8 +35,15 @@ def branches():
     return result
 
 
+def read_build(idea):
+    path = idea / "build.txt"
+    if not path.is_file():
+        path = idea / "Resources/build.txt"
+    return path.read_text(encoding="utf-8").strip()
+
+
 def check_build(idea):
-    version = (idea / "build.txt").read_text(encoding="utf-8").strip()
+    version = read_build(idea)
     if version != BUILD:
         raise ValueError(f"Found {version}. The breakpoints require {BUILD}")
 

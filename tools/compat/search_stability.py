@@ -10,6 +10,7 @@ from collections import Counter
 import json
 from pathlib import Path
 
+import httpx
 from mcp import ClientSession
 from mcp.client.sse import sse_client
 
@@ -78,7 +79,8 @@ async def main(args):
         if any(name != 'search_symbol' for name, _ in requests):
             raise ValueError('Only symbol queries are allowed')
         url = f'http://127.0.0.1:{args.port}/sse'
-        async with sse_client(url) as (r, w), ClientSession(r, w) as idea:
+        factory = lambda **kwargs: httpx.AsyncClient(**kwargs, trust_env=False)
+        async with sse_client(url, httpx_client_factory=factory) as (r, w), ClientSession(r, w) as idea:
             replies = await invoke(idea, requests * args.rounds)
         run = dict(indices=ids, rounds=args.rounds, results=replies)
         save(path, run)

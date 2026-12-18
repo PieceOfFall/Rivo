@@ -362,7 +362,27 @@ fn bounded_expression(
                     "double"
                 }
             }
-            "class_literal" => "Class",
+            "class_literal" => {
+                if let Some(target) = n.named_child(0) {
+                    let raw = text(target).trim();
+                    if !raw.is_empty() {
+                        let arg = match raw {
+                            "boolean" => "Boolean",
+                            "byte" => "Byte",
+                            "short" => "Short",
+                            "int" => "Integer",
+                            "long" => "Long",
+                            "char" => "Character",
+                            "float" => "Float",
+                            "double" => "Double",
+                            "void" => "Void",
+                            other => other,
+                        };
+                        return Expr::Typed(format!("Class<{arg}>").into());
+                    }
+                }
+                "Class"
+            }
             "lambda_expression" | "lambda_literal" => {
                 return Expr::Functional(n.start_byte() as u32);
             }

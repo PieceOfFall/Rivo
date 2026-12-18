@@ -70,6 +70,9 @@ fn filters_and_limits_have_stable_coordinates() -> anyhow::Result<()> {
 #[test]
 fn tree_respects_depth_and_cancellation() -> anyhow::Result<()> {
     let (_dir, p) = fixture()?;
+    fs::create_dir_all(p.root().join(".git"))?;
+    let root_tree = p.tree(".", 2, &Budget::seconds(1))?;
+    assert!(root_tree["tree"].as_str().unwrap().contains("├── .git/"));
     let result = p.tree("src", 2, &Budget::seconds(1))?;
     let tree = result["tree"].as_str().unwrap();
     assert!(tree.contains("├── A.java"));

@@ -215,12 +215,18 @@ impl Collector<'_> {
                     .owner_type(id)
                     .is_none_or(|c| db.symbol(c).annotations.is_empty())
             {
+                let is_foreach = unit.lang == Lang::Java
+                    && tree
+                        .as_ref()
+                        .and_then(|t| crate::declarations::declaration(t.root_node(), s))
+                        .is_some_and(|d| d.kind() == "enhanced_for_statement");
                 self.add(
                     at,
                     Severity::Warning,
                     Some("unused"),
                     if unit.lang == Lang::Java {
-                        format!("Variable '{}' is never used", s.name)
+                        let label = if is_foreach { "Parameter" } else { "Variable" };
+                        format!("{label} '{}' is never used", s.name)
                     } else {
                         format!("'{}' is never used", s.name)
                     },

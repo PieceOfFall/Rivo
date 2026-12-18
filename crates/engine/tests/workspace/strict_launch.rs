@@ -357,3 +357,39 @@ class Args {
     assert_eq!(result["output"], "first|'a|b'||one two|tail without quote");
     Ok(())
 }
+
+#[tokio::test]
+async fn spring_boot_application_auto_discovers_configuration_and_omits_main_element_text()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    fs::write(
+        root.path().join("App.java"),
+        r#"package demo;
+@interface SpringBootApplication {}
+@SpringBootApplication
+public class App {
+    public static void main(String[] args) {}
+}
+"#,
+    )?;
+    let engine = Engine::new(&[root.path().into()], Config::default())?;
+    let project_cfgs = engine
+        .call("get_run_configurations", json!({}), Default::default())
+        .await?;
+    assert_eq!(
+        project_cfgs,
+        json!({"configurations":[{"name":"App","description":"Spring Boot Application","supportsDynamicLaunchOverrides":true}]})
+    );
+    let points = engine
+        .call(
+            "get_run_configurations",
+            json!({"filePath":"App.java"}),
+            Default::default(),
+        )
+        .await?;
+    let rows = points["runPoints"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{points}");
+    assert_eq!(rows[0]["elementText"], "demo.App");
+    assert!(rows[1].get("elementText").is_none(), "{points}");
+    Ok(())
+}

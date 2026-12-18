@@ -10,6 +10,8 @@ pub(crate) struct Argument {
     pub name: String,
     pub value: String,
     pub tag: u8,
+    /// Element `(tag, value)` pairs when `tag == b'['`.
+    pub elements: Vec<(u8, String)>,
 }
 
 pub(crate) struct Attribute {
@@ -109,14 +111,42 @@ impl<'a> Details<'a> {
             let key = self.utf8(r)?;
             charge(expanded, 64 + key.len())?;
             let tag = *r.0.first().context("Missing annotation element")?;
-            let value = self.display_argument(r, depth, expanded)?;
+            let (value, elements) = self.display_argument_with_elements(r, depth, expanded)?;
             args.push(Argument {
                 name: key.into(),
                 value,
                 tag,
+                elements,
             });
         }
         Ok(Attribute { name, args })
+    }
+
+    fn display_argument_with_elements(
+        &self,
+        r: &mut Reader<'_>,
+        depth: u8,
+        expanded: &mut usize,
+    ) -> Result<(String, Vec<(u8, String)>)> {
+        ensure!(depth < 64, "Annotation exceeds nesting limit");
+        if *r.0.first().context("Missing annotation element")? == b'[' {
+            let _ = r.take(1)?;
+            let mut text = String::from("{");
+            let mut elements = Vec::new();
+            for i in 0..r.short()? {
+                if i > 0 {
+                    text.push_str(", ")
+                }
+                let elem_tag = *r.0.first().context("Missing annotation array element")?;
+                let elem_val = self.display_argument(r, depth + 1, expanded)?;
+                text.push_str(&elem_val);
+                elements.push((elem_tag, elem_val));
+            }
+            text.push('}');
+            charge(expanded, 4 + text.len())?;
+            return Ok((text, elements));
+        }
+        Ok((self.display_argument(r, depth, expanded)?, Vec::new()))
     }
 
     fn display_argument(

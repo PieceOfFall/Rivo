@@ -97,6 +97,48 @@ pub(super) fn qualify(catalog: &Catalog, unit: &Unit, raw: &str) -> BTreeSet<Str
     matches
 }
 
+fn is_library_annotation_documented(
+    catalog: Option<&Catalog>,
+    fqn: &str,
+    budget: &Budget,
+) -> Option<bool> {
+    if matches!(
+        fqn,
+        "java.lang.Deprecated"
+            | "java.lang.FunctionalInterface"
+            | "java.lang.SafeVarargs"
+            | "java.lang.annotation.Documented"
+            | "java.lang.annotation.Inherited"
+            | "java.lang.annotation.Repeatable"
+            | "java.lang.annotation.Retention"
+            | "java.lang.annotation.Target"
+    ) {
+        return Some(true);
+    }
+    if matches!(
+        fqn,
+        "java.lang.Override" | "java.lang.SuppressWarnings" | "org.intellij.lang.annotations.Flow"
+    ) {
+        return Some(false);
+    }
+    let catalog = catalog?;
+    let loc = catalog
+        .library_binaries
+        .get(fqn)
+        .or_else(|| catalog.get(fqn))?;
+    let bytes = catalog.archives.content(loc, budget).ok()?;
+    if loc.binary() {
+        let (header, _, details) = crate::classfile::view::parse(&bytes).ok()?;
+        if header.flags & 0x2000 != 0 {
+            return details.is_documented().ok();
+        }
+        return Some(false);
+    }
+    let src = std::str::from_utf8(&bytes).ok()?;
+    let head = src.split("@interface").next()?;
+    Some(head.contains("@Documented") || head.contains("@java.lang.annotation.Documented"))
+}
+
 impl Libraries {
     /// Plain source directories do not imply a configured SDK in IDEA.
     pub fn source_info(
@@ -118,10 +160,25 @@ impl Libraries {
         } else {
             None
         };
-        db.java_info(p, d, include_declaration, budget, &|unit, name| {
-            let mut targets = qualify(index.as_ref()?, unit, name);
-            (targets.len() == 1).then(|| targets.pop_first().unwrap())
-        })
+        let documented_cache = std::cell::RefCell::new(std::collections::HashMap::new());
+        db.java_info(
+            p,
+            d,
+            include_declaration,
+            budget,
+            &|unit, name| {
+                let mut targets = qualify(index.as_ref()?, unit, name);
+                (targets.len() == 1).then(|| targets.pop_first().unwrap())
+            },
+            &|_unit, fqn| {
+                if let Some(&cached) = documented_cache.borrow().get(fqn) {
+                    return cached;
+                }
+                let result = is_library_annotation_documented(index.as_deref(), fqn, budget);
+                documented_cache.borrow_mut().insert(fqn.to_owned(), result);
+                result
+            },
+        )
     }
 
     pub async fn documentation(

@@ -12,9 +12,69 @@ use std::{collections::BTreeMap, path::Path};
 pub struct RunPoint {
     pub line: u32,
     pub description: String,
-    pub element_text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub element_text: Option<String>,
     #[serde(skip)]
     pub configuration: Configuration,
+}
+
+pub fn is_spring_boot_app(ty: &Symbol) -> bool {
+    ty.kind.is_type() && ty.annotated("SpringBootApplication").is_some()
+}
+
+/// Auto-discovered Spring Boot run configurations for `@SpringBootApplication`
+/// entry points with a `main` method, matching IDEA's Spring Boot run plugin.
+pub fn spring_boot_configurations(
+    project: &Project,
+    db: &Snapshot,
+    budget: &Budget,
+) -> Result<Vec<Configuration>> {
+    let (model, _) = rivo_toolchain::gradle::workspace(project, budget)?;
+    let mut configs = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (file_idx, file) in db.files.iter().enumerate() {
+        if file_idx % 64 == 0 {
+            budget.check()?;
+        }
+        let unit = &file.unit;
+        if !matches!(unit.lang, Lang::Java | Lang::Kotlin) {
+            continue;
+        }
+        let module = model.module_for(Path::new(&file.path));
+        let level = module
+            .and_then(|m| m.java_version_for(Path::new(&file.path)))
+            .and_then(jdk::version)
+            .or_else(|| jdk::java_home().and_then(|home| jdk::major(&home)));
+        for (local, s) in unit.symbols.iter().enumerate() {
+            if !is_main(s, unit.lang, level) {
+                continue;
+            }
+            let id = SymbolId {
+                file: file_idx as u32,
+                local: local as u32,
+            };
+            let Some(owner) = db.owner_type(id) else {
+                continue;
+            };
+            let ty = db.symbol(owner);
+            if !is_spring_boot_app(ty) {
+                continue;
+            }
+            let class = db.binary_name(owner);
+            if !seen.insert(class.clone()) {
+                continue;
+            }
+            let mut cfg = Configuration::temporary(
+                ty.name.clone(),
+                "SpringBootApplicationConfigurationType",
+                Target::Main(class),
+            );
+            cfg.module = module.map(|m| m.name.clone());
+            configs.push(cfg);
+        }
+    }
+    configs.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(configs)
 }
 
 pub fn is_test(s: &Symbol) -> bool {
@@ -130,16 +190,18 @@ pub fn run_points(
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
+            let spring_boot = is_spring_boot_app(ty);
             points.entry(ty.at.line).or_insert(RunPoint {
                 line: ty.at.line,
                 description: description.clone(),
-                element_text: fq.clone(),
+                element_text: Some(fq.clone()),
                 configuration: run.clone(),
             });
             points.entry(s.at.line).or_insert(RunPoint {
                 line: s.at.line,
                 description,
-                element_text: format!("{}({params}): {} of class {fq}", s.name, s.ty),
+                element_text: (!spring_boot)
+                    .then(|| format!("{}({params}): {} of class {fq}", s.name, s.ty)),
                 configuration: run,
             });
             continue;
@@ -147,7 +209,7 @@ pub fn run_points(
         points.entry(s.at.line).or_insert(RunPoint {
             line: s.at.line,
             description: format!("Run '{name}()'"),
-            element_text: format!("{}()", s.name),
+            element_text: Some(format!("{}()", s.name)),
             configuration: run,
         });
         if test && let Some(owner) = owner {
@@ -164,7 +226,7 @@ pub fn run_points(
             points.entry(ty.at.line).or_insert(RunPoint {
                 line: ty.at.line,
                 description: format!("Run '{class}'"),
-                element_text: ty.name.clone(),
+                element_text: Some(ty.name.clone()),
                 configuration: spec,
             });
         }

@@ -128,7 +128,10 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="A new local directory")
     args = parser.parse_args()
     idea = args.idea.resolve(strict=True)
-    build = (idea / "build.txt").read_text(encoding="utf-8").strip()
+    build_path = idea / "build.txt"
+    if not build_path.is_file():
+        build_path = idea / "Resources/build.txt"
+    build = build_path.read_text(encoding="utf-8").strip()
     output = args.output.resolve()
     if output.is_relative_to(idea):
         parser.error("Output must be outside the IDEA installation")

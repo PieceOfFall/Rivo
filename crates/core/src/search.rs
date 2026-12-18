@@ -403,7 +403,7 @@ impl Tree<'_> {
             let mut names = Vec::new();
             for e in dir.read_dir(path)? {
                 let name = e?.file_name();
-                if name != ".git" && name != ".rivo" {
+                if name != ".rivo" {
                     names.push(name);
                 }
                 ensure!(names.len() < 100_000, "Directory too large");
@@ -412,7 +412,7 @@ impl Tree<'_> {
                     return Ok(());
                 }
             }
-            names.sort_by_cached_key(|n| n.to_ascii_lowercase());
+            names.sort_by_cached_key(|n| n.to_string_lossy().to_lowercase());
             for (i, name) in names.iter().enumerate() {
                 if self.stopped {
                     break;

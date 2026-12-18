@@ -142,6 +142,78 @@ pub(crate) fn strip_canonical_root<'a>(path: &'a Path, root: &Path) -> Option<&'
     None
 }
 
+/// Detect whether the filesystem backing `dir` treats entry names as
+/// case-sensitive, matching IDEA's `RefreshWorker.adjustCaseSensitivity`
+/// without writing to disk or using `unsafe`.
+pub(crate) fn is_case_sensitive(dir: &Path) -> bool {
+    if let Some(sensitive) = probe_dir_entries(dir) {
+        return sensitive;
+    }
+    for ancestor in dir.ancestors() {
+        let (Some(parent), Some(name)) = (ancestor.parent(), ancestor.file_name()) else {
+            break;
+        };
+        if let Some(sensitive) = probe_entry(parent, name) {
+            return sensitive;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        true
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+fn probe_dir_entries(dir: &Path) -> Option<bool> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten().take(32) {
+        if let Some(sensitive) = probe_entry(dir, &entry.file_name()) {
+            return Some(sensitive);
+        }
+    }
+    None
+}
+
+fn probe_entry(parent: &Path, name: &std::ffi::OsStr) -> Option<bool> {
+    let raw = name.to_str()?;
+    let flipped = flip_first_ascii_letter(raw)?;
+    let orig_meta = std::fs::symlink_metadata(parent.join(raw)).ok()?;
+    match std::fs::symlink_metadata(parent.join(&flipped)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(true),
+        Ok(flip_meta) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                Some(orig_meta.dev() != flip_meta.dev() || orig_meta.ino() != flip_meta.ino())
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = (orig_meta, flip_meta);
+                Some(false)
+            }
+        }
+        Err(_) => None,
+    }
+}
+
+fn flip_first_ascii_letter(name: &str) -> Option<String> {
+    let mut bytes = name.as_bytes().to_vec();
+    for b in &mut bytes {
+        if b.is_ascii_lowercase() {
+            *b = b.to_ascii_uppercase();
+            return String::from_utf8(bytes).ok();
+        }
+        if b.is_ascii_uppercase() {
+            *b = b.to_ascii_lowercase();
+            return String::from_utf8(bytes).ok();
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

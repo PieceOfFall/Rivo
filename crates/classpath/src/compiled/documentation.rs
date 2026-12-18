@@ -9,11 +9,6 @@ impl Class {
     fn display<'a>(&self, name: &'a str) -> &'a str {
         name.strip_prefix("java.lang.")
             .filter(|rest| rest.starts_with(char::is_uppercase))
-            .or_else(|| {
-                name.strip_prefix(&self.package)?
-                    .strip_prefix('.')
-                    .filter(|rest| rest.starts_with(char::is_uppercase))
-            })
             .unwrap_or(name)
     }
 
@@ -54,7 +49,7 @@ impl Class {
         }
         visible.write(&mut text, None);
         text += &format!("{} {}{}", self.prefix(), self.name, self.variables());
-        text += &self.inherits("\n", |t| self.ty(t));
+        text += &self.inherits_doc(|t| self.ty(t));
         text
     }
 

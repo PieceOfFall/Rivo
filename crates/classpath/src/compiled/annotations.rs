@@ -5,7 +5,7 @@ use crate::classfile::annotations::presentation::{Argument, Attribute};
 use anyhow::Result;
 use rivo_core::Budget;
 use rivo_java::{
-    annotations::{short, split},
+    annotations::short,
     documentation::{NBSP, type_link},
 };
 use std::collections::HashSet;
@@ -133,22 +133,29 @@ fn annotation(out: &mut String, attr: &Attribute) {
 }
 
 fn argument(out: &mut String, arg: &Argument) {
-    if arg.tag == b'e'
-        && let Some((ty, item)) = arg.value.rsplit_once('.')
+    if arg.tag == b'[' {
+        out.push('{');
+        for (i, (tag, value)) in arg.elements.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            scalar_argument(out, *tag, value);
+        }
+        out.push('}');
+    } else {
+        scalar_argument(out, arg.tag, &arg.value);
+    }
+}
+
+fn scalar_argument(out: &mut String, tag: u8, value: &str) {
+    if tag == b'e'
+        && let Some((ty, item)) = value.rsplit_once('.')
     {
         out.push_str(&type_link(
             &format!("{}.{item}", short(ty)),
             &format!("{ty}#{item}"),
         ));
-    } else if arg.tag == b'[' {
-        out.push('{');
-        out.push_str(
-            &split(&arg.value[1..arg.value.len() - 1], ',')
-                .collect::<Vec<_>>()
-                .join(","),
-        );
-        out.push('}');
     } else {
-        out.push_str(&arg.value);
+        out.push_str(value);
     }
 }

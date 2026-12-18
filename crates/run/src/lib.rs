@@ -8,7 +8,10 @@ mod selection;
 
 pub use config::{EntryPoint, configurations, option_links, validate_xml};
 pub use launch::{LaunchBuildError, prepare};
-pub use points::{PointStyle, RunPoint, is_main, is_test, run_points};
+pub use points::{
+    PointStyle, RunPoint, is_main, is_spring_boot_app, is_test, run_points,
+    spring_boot_configurations,
+};
 
 use anyhow::{Result, bail, ensure};
 use rivo_core::{Budget, Project};
@@ -83,7 +86,7 @@ impl RunRequest {
             .as_deref()
             .filter(|file| !file.trim().is_empty());
         let mut config = match (name, file, self.line) {
-            (Some(name), None, None) => selection::named(p, name, budget)?,
+            (Some(name), None, None) => selection::named(p, index, name, budget)?,
             (Some(_), _, _) => {
                 bail!("Pass either configurationName or filePath + line, but not both.")
             }

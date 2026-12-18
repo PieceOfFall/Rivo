@@ -31,6 +31,7 @@ impl FileStamp {
 pub struct Project {
     root: Arc<Path>,
     aliases: Arc<[PathBuf]>,
+    case_sensitive: bool,
     pub(crate) dir: Arc<Dir>,
 }
 
@@ -47,15 +48,21 @@ impl Project {
         {
             aliases.push(lexical);
         }
+        let case_sensitive = crate::platform::is_case_sensitive(&root);
         Ok(Self {
             root: root.into(),
             aliases: aliases.into(),
+            case_sensitive,
             dir: Arc::new(dir),
         })
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub fn case_sensitive(&self) -> bool {
+        self.case_sensitive
     }
 
     /// Combine project-relative components before every filesystem operation.
@@ -127,6 +134,7 @@ impl Project {
         Ok(Self {
             root: root.into(),
             aliases: aliases.into(),
+            case_sensitive: self.case_sensitive,
             dir: Arc::new(dir),
         })
     }

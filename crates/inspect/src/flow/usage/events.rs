@@ -29,10 +29,12 @@ impl Flow<'_> {
             }
             _ => Kind::Other,
         };
+        let annotated = group.kind() == "local_variable_declaration" && has_annotation(group);
         usage.vars.push(Variable {
             name,
             at: id.start_byte(),
             kind,
+            annotated,
             first_read: None,
             reads: 0,
             writes: 0,
@@ -55,7 +57,12 @@ impl Flow<'_> {
         let Some(var) = self.locals[slot].binding else {
             return;
         };
-        let expr = syntax::ungroup(value);
+        let mut expr = syntax::ungroup(value);
+        if expr.kind() == "cast_expression"
+            && let Some(inner) = expr.child_by_field_name("value")
+        {
+            expr = syntax::ungroup(inner);
+        }
         let source = if expr.kind() == "identifier" {
             self.lookup(self.raw(expr))
                 .and_then(|i| self.locals[i].binding)
@@ -190,4 +197,20 @@ impl Flow<'_> {
             }
         }
     }
+}
+
+fn has_annotation(node: Node<'_>) -> bool {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.kind() == "modifiers" {
+            let mut mcursor = child.walk();
+            if child
+                .children(&mut mcursor)
+                .any(|m| matches!(m.kind(), "annotation" | "marker_annotation"))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }

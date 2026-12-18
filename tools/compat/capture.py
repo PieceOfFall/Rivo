@@ -9,6 +9,7 @@ import asyncio
 import json
 from pathlib import Path
 
+import httpx
 from mcp import ClientSession
 from mcp.client.sse import sse_client
 
@@ -52,7 +53,8 @@ def write_contract(tools, version, path):
 
 
 async def capture(port, output):
-    async with sse_client(f"http://127.0.0.1:{port}/sse") as transport:
+    factory = lambda **kwargs: httpx.AsyncClient(**kwargs, trust_env=False)
+    async with sse_client(f"http://127.0.0.1:{port}/sse", httpx_client_factory=factory) as transport:
         async with ClientSession(*transport) as session:
             server = (await session.initialize()).serverInfo
             tools = await session.list_tools()

@@ -31,7 +31,9 @@ fn main() -> Result<()> {
             cp.extend(rivo_jvm::jars(&lib.join("modules"))?);
         }
     }
-    rivo_jvm::run(&idea.join("jbr"), &cp, &["-Xmx256m"], |env| match adapter {
+    let jbr = idea.join("jbr/Contents/Home");
+    let jbr = if jbr.is_dir() { jbr } else { idea.join("jbr") };
+    rivo_jvm::run(&jbr, &cp, &["-Xmx256m"], |env| match adapter {
         "NameMatches" => rows(env, names::probe),
         "Signatures" => rows(env, signatures::probe),
         "Patterns" => patterns::run(env),

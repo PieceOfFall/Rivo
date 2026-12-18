@@ -179,10 +179,14 @@ async fn strict_file_search_applies_filename_order_before_limit_and_enhanced_kee
         let items = result["items"].as_array().unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(result["more"], true);
+        let case_sensitive = rivo_core::Project::open(dir.path())?.case_sensitive();
         let expected = if enhanced {
             ["Caller.java", "Formatter.java"]
-        } else {
+        } else if case_sensitive {
             ["Formatter.java", "Caller.java"]
+        } else {
+            // IDEA RefreshWorker.adjustCaseSensitivity fastutil descending order.
+            ["Greeting.java", "Formatter.java"]
         };
         assert_eq!(items[0]["filePath"], expected[0]);
         assert_eq!(items[1]["filePath"], expected[1]);

@@ -44,6 +44,63 @@ fn modules(i: Invocation) -> Result<Value> {
 }
 fn dependencies(i: Invocation) -> Result<Value> {
     let model = discover(&i)?;
+    if !i.enhanced && model.system == rivo_project::BuildSystem::Maven {
+        let report = i.workspace.libraries.maven(
+            &i.workspace.project,
+            &model,
+            None,
+            Classpath::Test,
+            &i.budget,
+        )?;
+        // IDEA's JpsDependenciesProvider emits module libraries in Maven's
+        // pre-order DFS dependency-tree order, deduplicated by JAR filename.
+        let mut children: std::collections::HashMap<(&str, &[String]), Vec<usize>> =
+            std::collections::HashMap::new();
+        let mut roots: Vec<usize> = Vec::new();
+        let mut by_path: std::collections::HashSet<(&str, &[String])> =
+            std::collections::HashSet::new();
+        for artifact in &report.artifacts {
+            by_path.insert((artifact.module.as_str(), artifact.path.as_slice()));
+        }
+        for (idx, artifact) in report.artifacts.iter().enumerate() {
+            let parent = if artifact.path.len() > 1 {
+                &artifact.path[..artifact.path.len() - 1]
+            } else {
+                &[][..]
+            };
+            if parent.len() > 1 && by_path.contains(&(artifact.module.as_str(), parent)) {
+                children
+                    .entry((artifact.module.as_str(), parent))
+                    .or_default()
+                    .push(idx);
+            } else {
+                roots.push(idx);
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut deps = Vec::new();
+        let mut stack: Vec<usize> = roots.into_iter().rev().collect();
+        while let Some(idx) = stack.pop() {
+            let artifact = &report.artifacts[idx];
+            if artifact.jar_available
+                && let Some(jar) = artifact
+                    .archive(false)
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                && seen.insert(jar.clone())
+            {
+                deps.push(json!({"name": jar, "source": "jps-library"}));
+            }
+            if let Some(kids) = children.get(&(artifact.module.as_str(), artifact.path.as_slice()))
+            {
+                for &child in kids.iter().rev() {
+                    stack.push(child);
+                }
+            }
+        }
+        if !deps.is_empty() {
+            return Ok(json!({"dependencies": deps}));
+        }
+    }
     Ok(json!({"dependencies":model.dependencies()}))
 }
 
