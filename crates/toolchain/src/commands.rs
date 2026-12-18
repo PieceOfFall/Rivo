@@ -12,11 +12,36 @@ pub use crate::jdk::java_home;
 pub(crate) fn executable(name: &str) -> String {
     format!("{name}{}", env::consts::EXE_SUFFIX)
 }
+
+fn command_candidates(name: &str) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        if Path::new(name).extension().is_some() {
+            vec![name.to_owned()]
+        } else {
+            vec![
+                format!("{name}.exe"),
+                format!("{name}.cmd"),
+                format!("{name}.bat"),
+            ]
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        vec![name.to_owned()]
+    }
+}
+
 pub fn locate(name: &str) -> Option<PathBuf> {
+    let candidates = command_candidates(name);
     env::split_paths(&env::var_os("PATH")?)
         .filter(|p| p.is_absolute())
-        .map(|dir| dir.join(executable(name)))
-        .find(|p| p.is_file())
+        .find_map(|dir| {
+            candidates
+                .iter()
+                .map(|candidate| dir.join(candidate))
+                .find(|p| p.is_file())
+        })
 }
 pub fn java_tool(name: &str) -> PathBuf {
     java_home()
@@ -35,7 +60,7 @@ fn command(p: &Project, exe: impl AsRef<Path>) -> Command {
 fn wrapped(p: &Project, wrapper: &str, global: &str) -> Result<Command> {
     let path = p.root().join(wrapper);
     if path.symlink_metadata().is_ok() {
-        let canonical = path.canonicalize().context("Invalid wrapper")?;
+        let canonical = rivo_core::canonical_path(&path).context("Invalid wrapper")?;
         ensure!(
             canonical.starts_with(p.root()) && canonical.is_file(),
             "Wrapper must be a project file"
@@ -103,10 +128,10 @@ pub fn kotlin_home() -> Result<Option<PathBuf>> {
             dir.is_absolute() && dir.join("lib/kotlin-compiler.jar").is_file(),
             "Kotlin SDK must be an absolute directory containing lib/kotlin-compiler.jar"
         );
-        return Ok(Some(dir.canonicalize()?));
+        return Ok(Some(rivo_core::canonical_path(&dir)?));
     }
     Ok(locate("kotlinc")
-        .and_then(|p| p.canonicalize().ok())
+        .and_then(|p| rivo_core::canonical_path(&p).ok())
         .and_then(|p| Some(p.parent()?.parent()?.to_owned()))
         .filter(|p| p.join("lib/kotlin-compiler.jar").is_file()))
 }

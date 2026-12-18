@@ -4,7 +4,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     process::{Child, ChildStdout, Command, Stdio},
 };
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[path = "stdio/chrome.rs"]
 mod chrome;
 #[path = "stdio/maven_build.rs"]
@@ -159,9 +159,13 @@ fn development_profile_supports_checked_changes_and_guards_the_root() -> Result<
         json!({"filesToRebuild":["app/missing.java"]}),
     )?;
     assert_eq!(missing["isError"], true);
+    let canonical_root = rivo_core::canonical_path(dir.path())?;
     assert_eq!(
         missing["content"][0]["text"],
-        format!("File not found: {}/app/missing.java", dir.path().display())
+        format!(
+            "File not found: {}",
+            canonical_root.join("app/missing.java").display()
+        )
     );
     let exists = mcp.call(
         3,

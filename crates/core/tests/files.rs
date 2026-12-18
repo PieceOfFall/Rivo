@@ -17,6 +17,21 @@ fn reads_project_files_without_reaching_outside() -> anyhow::Result<()> {
     {
         std::os::unix::fs::symlink(&dir, root.join("outside"))?;
         assert!(project.text("outside/other").is_err());
+        assert!(project.text(root.join("outside/other")).is_err());
+
+        // An external symlink alias to the project root resolves cleanly,
+        // while an internal symlink loop back to root is still rejected by cap-std.
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&root, &alias)?;
+        assert_eq!(project.text(alias.join("App.java"))?, "class App {}\r\n");
+        assert_eq!(
+            project.relative(alias.join("missing/New.java"))?,
+            std::path::Path::new("missing/New.java")
+        );
+        assert!(project.relative(alias.join("../other")).is_err());
+
+        std::os::unix::fs::symlink(&root, root.join("loop_root"))?;
+        assert!(project.text(alias.join("loop_root/App.java")).is_err());
     }
     Ok(())
 }

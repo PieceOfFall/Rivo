@@ -191,7 +191,8 @@ async fn sdk_symbol_paths_round_trip_and_support_java_documentation() -> Result<
         )
         .await?;
     assert!(text.as_str().unwrap().contains("class String"));
-    let relative = "../".repeat(tmp.path().ancestors().count() - 1);
+    let canonical_root = rivo_core::canonical_path(tmp.path())?;
+    let relative = "../".repeat(canonical_root.ancestors().count() - 1);
     let from_idea = format!(
         "{}{}!/java.base/java/lang/String.class",
         relative,

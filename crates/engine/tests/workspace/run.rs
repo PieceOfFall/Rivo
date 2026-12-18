@@ -178,12 +178,13 @@ class Other {
             ..Config::default()
         },
     )?;
+    let canonical_root = rivo_core::canonical_path(root)?;
     let list = |args| e.call("get_run_configurations", args, Default::default());
     assert_eq!(
         list(json!({})).await?,
         json!({"configurations":[{
             "name":"App","description":"Java application configuration",
-            "supportsDynamicLaunchOverrides":true,"workingDirectory":root
+            "supportsDynamicLaunchOverrides":true,"workingDirectory":canonical_root
         }]})
     );
     let actions = "Run 'App'\nDebug 'App'\nRun 'App' with Coverage\nRun with Profiler";

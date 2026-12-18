@@ -193,10 +193,11 @@ async fn strict_terminal_limits_lines_and_utf16_units_even_with_unlimited_rows()
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
 async fn terminal_preserves_nonbreaking_spaces_and_redacts_launch_arguments() -> Result<()> {
     let root = tempfile::tempdir()?;
+    let canonical_root = rivo_core::canonical_path(root.path())?;
     let engine = Engine::new(
         &[root.path().to_owned()],
         Config {
@@ -222,7 +223,7 @@ async fn terminal_preserves_nonbreaking_spaces_and_redacts_launch_arguments() ->
             err.to_string(),
             format!(
                 "Can't execute command line 'rivo-no-this-command': Cannot run program \"rivo-no-this-command\" (in directory \"{}\"): Exec failed, error: 2 (No such file or directory) ",
-                root.path().display()
+                canonical_root.display()
             )
         );
         assert!(!format!("{err:#}").contains("sample-private-value"));

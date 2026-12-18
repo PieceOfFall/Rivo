@@ -35,7 +35,7 @@ async fn create_file_diagnostics_distinguish_a_directory_from_a_non_directory_pa
             format!("File already exists: {path}. Specify 'overwrite=true' to overwrite it")
         );
     }
-    let file = root.path().join("notes.txt");
+    let file = rivo_core::canonical_path(&root.path().join("notes.txt"))?;
     let path = file.display();
     assert_eq!(
         create("notes.txt/child").await.unwrap_err().to_string(),

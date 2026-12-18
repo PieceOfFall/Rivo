@@ -209,6 +209,7 @@ async fn strict_reads_and_directory_errors_match_the_protocol() -> Result<()> {
             message
         );
     }
+    let canonical_root = rivo_core::canonical_path(root.path())?;
     for (path, why) in [
         ("missing", "No such directory"),
         ("words.txt", "Not a directory"),
@@ -218,7 +219,7 @@ async fn strict_reads_and_directory_errors_match_the_protocol() -> Result<()> {
             .unwrap_err();
         assert_eq!(
             err.to_string(),
-            format!("{why}: {}", root.path().join(path).display())
+            format!("{why}: {}", canonical_root.join(path).display())
         );
     }
     assert_eq!(

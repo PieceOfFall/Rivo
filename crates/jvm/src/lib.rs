@@ -25,25 +25,37 @@ pub fn jars(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(jars)
 }
 
+fn find_libjvm(jdk: &Path) -> Option<PathBuf> {
+    let file = format!("{}jvm{}", env::consts::DLL_PREFIX, env::consts::DLL_SUFFIX);
+    let base = if cfg!(windows) { "bin" } else { "lib" };
+    let mut candidates = vec![
+        jdk.join(base).join("server").join(&file),
+        jdk.join("jre").join(base).join("server").join(&file),
+    ];
+    #[cfg(target_os = "linux")]
+    for arch in ["amd64", "aarch64"] {
+        candidates.push(jdk.join("jre/lib").join(arch).join("server").join(&file));
+    }
+    candidates.push(jdk.join(base).join("client").join(&file));
+    candidates
+        .into_iter()
+        .find(|path| path.is_absolute() && path.is_file())
+}
+
 pub fn run<T>(
     jdk: &Path,
     classpath: &[PathBuf],
     options: &[&str],
     task: impl FnOnce(&mut Env) -> Result<T>,
 ) -> Result<T> {
-    let lib = jdk
-        .join(if cfg!(windows) { "bin" } else { "lib" })
-        .join("server")
-        .join(format!(
-            "{}jvm{}",
-            env::consts::DLL_PREFIX,
-            env::consts::DLL_SUFFIX
-        ));
-    ensure!(
-        lib.is_absolute() && lib.is_file(),
-        "Missing JVM library {}",
-        lib.display()
-    );
+    let lib = find_libjvm(jdk).with_context(|| {
+        format!(
+            "Missing JVM library under {}",
+            jdk.join(if cfg!(windows) { "bin" } else { "lib" })
+                .join("server")
+                .display()
+        )
+    })?;
     ensure!(
         !classpath.is_empty()
             && classpath

@@ -195,10 +195,10 @@ impl Engine {
         };
         let p = Path::new(s);
         let path = if p.is_absolute() {
-            p.canonicalize()?
+            rivo_core::canonical_path(p)?
         } else {
             ensure!(self.roots.len() == 1, "Use an absolute projectPath");
-            self.roots[0].project.root().join(p).canonicalize()?
+            rivo_core::canonical_path(&self.roots[0].project.root().join(p))?
         };
         self.roots
             .iter()

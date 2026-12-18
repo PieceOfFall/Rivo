@@ -51,7 +51,9 @@ impl Project {
             .with_context(|| name.to_owned())
     }
     fn uri(&self, path: &str) -> String {
-        format!("file://{}/{path}", self.root.path().display())
+        let root = rivo_core::canonical_path(self.root.path())
+            .unwrap_or_else(|_| self.root.path().to_path_buf());
+        format!("file://{}/{path}", root.display())
     }
 }
 

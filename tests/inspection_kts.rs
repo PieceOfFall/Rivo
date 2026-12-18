@@ -512,5 +512,13 @@ async fn cancelling_a_running_script_terminates_the_disposable_worker() -> Resul
     assert!(error.contains("cancel"), "{error}");
     #[cfg(target_os = "linux")]
     assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+    #[cfg(target_os = "macos")]
+    assert!(
+        !std::process::Command::new("/bin/ps")
+            .args(["-p", &pid.to_string(), "-o", "pid="])
+            .output()?
+            .status
+            .success()
+    );
     Ok(())
 }

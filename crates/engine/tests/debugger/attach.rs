@@ -1,5 +1,5 @@
 //! Only a project-owned local test process, explicitly started with JDWP.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 use anyhow::{Result, ensure};
 use rivo_engine::{Config, Engine, Profile};
 use serde_json::json;

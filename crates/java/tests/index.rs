@@ -339,7 +339,6 @@ class 页面 {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn cross_file_queries_observe_completed_writes_and_directory_moves_without_a_polling_gap()
 -> Result<()> {

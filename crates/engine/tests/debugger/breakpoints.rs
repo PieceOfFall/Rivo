@@ -47,9 +47,10 @@ async fn set_update_filter_remove_and_persist_agent_breakpoints() -> Result<()> 
     assert_eq!(rows[2]["success"], false);
     assert_eq!(rows[3]["lineText"], "int value = n * 2;");
     let id = rows[3]["breakpointId"].as_str().unwrap();
+    let canonical_root = rivo_core::canonical_path(dir.path())?;
     assert_eq!(
         rows[3]["added"],
-        json!({"id":id,"type":"java-line","file":format!("file://{}/{}",dir.path().display(),FILE),"line":4,"owner":"agent","enabled":true,"condition":"n == 2","logExpression":"n","isLogMessage":true,"isLogStack":true,"isCaptureThreadDump":false,"temporary":false,"suspendPolicy":"thread","hitCount":0})
+        json!({"id":id,"type":"java-line","file":format!("file://{}/{}",canonical_root.display(),FILE),"line":4,"owner":"agent","enabled":true,"condition":"n == 2","logExpression":"n","isLogMessage":true,"isLogStack":true,"isCaptureThreadDump":false,"temporary":false,"suspendPolicy":"thread","hitCount":0})
     );
     assert_eq!(rows[4]["breakpointId"], id);
     assert_eq!(rows[4]["message"], "Updated existing breakpoint.");

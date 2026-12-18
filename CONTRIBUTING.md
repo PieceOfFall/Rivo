@@ -23,13 +23,13 @@ uv run --with mcp==1.30.0 python -m tests.protocol.clients target/debug/rivo
 
 每个改动聚焦单个用户场景。提交描述应包含使用方法、验证记录和已知限制。构建产物、临时生成文件、凭据、个人路径、下载的第三方工程和测试数据库不能提交。协议和 [Java API 版本数据](crates/java-se/data/README.md) 属于运行时输入，更新时请注明来源、再生成命令和校验依据。性能报告需固定输入版本和硬件，禁止将多次查询的最佳时间当作 P95。
 
-## 本地构建 Linux 开发包
+## 本地构建开发包
 
-在 Linux x86_64 的干净提交中执行以下命令。需要 Python 3.12、Git、Rust stable 和工程所需的系统编译工具。
+在受支持平台（Linux x86_64/arm64、macOS arm64/x86_64、Windows x86_64/arm64）的干净提交中执行以下命令。需要 Python 3.9+、Git、Rust stable 和工程所需的系统编译工具。
 
 ```sh
-python3 tools/package/test_linux.py
-python3 tools/package/linux.py dist
+python3 tools/package/test_package.py
+python3 tools/package/build.py dist
 ```
 
-打包过程使用 Cargo.lock 和当前提交中的源文件，检查构建输入有无未提交改动。默认写入 dist，包含本机优化版、源码与校验和。验收脚本在临时目录中连续打包两次，对照归档内容和 SHA-256，再从独立的用户目录进行 CLI 验证。相同输入的归档一致性不保证不同编译器、操作系统和依赖缓存上重新编译的二进制逐字节相同。脚本不执行签名、上传或发布。
+Linux x86_64 原入口 `tools/package/linux.py` 与 `tools/package/test_linux.py` 保留兼容；macOS 也可使用 `tools/package/macos.py`。打包过程使用 Cargo.lock 和当前提交中的源文件，检查构建输入有无未提交改动。默认写入 dist，Unix 产出 `.tar.gz`、Windows 产出 `.zip`，包含本机优化版、源码、`build.json` 与校验和。验收脚本在临时目录中连续打包两次，对照归档内容和 SHA-256，再从独立的用户目录进行 CLI 验证。相同输入的归档一致性不保证不同编译器、操作系统和依赖缓存上重新编译的二进制逐字节相同。脚本不执行签名、上传或发布。

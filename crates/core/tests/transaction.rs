@@ -125,7 +125,7 @@ fn binary_exports_never_replace_existing_paths_even_when_concurrent() -> anyhow:
         assert!(paths.insert(p));
     }
     assert_eq!(fs::read(dir.path().join("data.xlsx"))?, b"existing");
-    assert!(paths.contains(&dir.path().join("data_v4.xlsx")));
+    assert!(paths.contains(&p.root().join("data_v4.xlsx")));
     assert_eq!(fs::read_dir(dir.path())?.count(), 5);
     Ok(())
 }

@@ -7,6 +7,7 @@ fn client(root: &Path, configured: Option<&Path>) -> Result<Client> {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rivo"));
     cmd.current_dir(root)
         .env_remove("RIVO_CHROME_CLI")
+        .env("HOME", root.join("home"))
         .env("XDG_DATA_HOME", root.join("data"))
         .env("RIVO_CACHE_DIR", root.join("cache"))
         .env(
@@ -25,7 +26,12 @@ fn discovery_skips_unusable_defaults_and_reports_invalid_explicit_overrides() ->
     let root = dir.path();
     let cli = root.join("bin/chrome-devtools");
     let shadow = root.join("stale/chrome-devtools");
-    let installed = root.join("data/rivo/toolchains/chrome/node_modules/.bin/chrome-devtools");
+    let data_base = if cfg!(target_os = "macos") {
+        root.join("home/Library/Application Support")
+    } else {
+        root.join("data")
+    };
+    let installed = data_base.join("rivo/toolchains/chrome/node_modules/.bin/chrome-devtools");
     for entry in [&cli, &shadow, &installed] {
         fs::create_dir_all(entry.parent().unwrap())?;
         fs::write(entry, "#!/bin/sh\n: > invoked\nexit 19\n")?;

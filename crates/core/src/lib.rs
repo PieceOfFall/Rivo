@@ -2,6 +2,9 @@
 mod file_lock;
 pub use file_lock::ExclusiveLock;
 
+mod platform;
+pub use platform::canonical_path;
+
 mod project;
 pub use project::{FileStamp, MAX_FILE_BYTES, Project, slash};
 

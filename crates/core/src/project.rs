@@ -30,19 +30,26 @@ impl FileStamp {
 #[derive(Clone, Debug)]
 pub struct Project {
     root: Arc<Path>,
+    aliases: Arc<[PathBuf]>,
     pub(crate) dir: Arc<Dir>,
 }
 
 impl Project {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let root = path
-            .as_ref()
-            .canonicalize()
-            .with_context(|| format!("Cannot open project {}", path.as_ref().display()))?;
+        let input = path.as_ref();
+        let root = crate::canonical_path(input)
+            .with_context(|| format!("Cannot open project {}", input.display()))?;
         ensure!(root.is_dir(), "Project root must be a directory");
         let dir = Dir::open_ambient_dir(&root, ambient_authority())?;
+        let mut aliases = Vec::new();
+        if let Some(lexical) = crate::platform::lexical_absolute(input)
+            && lexical != root
+        {
+            aliases.push(lexical);
+        }
         Ok(Self {
             root: root.into(),
+            aliases: aliases.into(),
             dir: Arc::new(dir),
         })
     }
@@ -56,7 +63,13 @@ impl Project {
     pub fn relative(&self, path: impl AsRef<Path>) -> Result<PathBuf> {
         let path = path.as_ref();
         let path = if path.is_absolute() {
-            path.strip_prefix(self.root())
+            crate::platform::strip_prefix_os(path, self.root())
+                .or_else(|| {
+                    self.aliases
+                        .iter()
+                        .find_map(|alias| crate::platform::strip_prefix_os(path, alias))
+                })
+                .or_else(|| crate::platform::strip_canonical_root(path, self.root()))
                 .context("Path is outside the project")?
         } else {
             path
@@ -98,10 +111,22 @@ impl Project {
         let root = if checked == Path::new(".") {
             self.root().to_owned()
         } else {
-            self.root().join(checked)
+            self.root().join(&checked)
         };
+        let aliases: Vec<PathBuf> = self
+            .aliases
+            .iter()
+            .map(|alias| {
+                if checked == Path::new(".") {
+                    alias.clone()
+                } else {
+                    alias.join(&checked)
+                }
+            })
+            .collect();
         Ok(Self {
             root: root.into(),
+            aliases: aliases.into(),
             dir: Arc::new(dir),
         })
     }

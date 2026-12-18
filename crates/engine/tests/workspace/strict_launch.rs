@@ -237,6 +237,7 @@ public class Load {
         assert_eq!(build(files).await?, json!({"isSuccess":true,"problems":[]}));
     }
     assert_eq!(build(json!(["src/sample"])).await?["isSuccess"], false);
+    let canonical_dir = rivo_core::canonical_path(dir.path())?;
     assert_eq!(
         build(json!(["missing.java"]))
             .await
@@ -244,7 +245,7 @@ public class Load {
             .to_string(),
         format!(
             "File not found: {}",
-            dir.path().join("missing.java").display()
+            canonical_dir.join("missing.java").display()
         )
     );
     assert!(build(json!(["../"])).await.is_err());
@@ -325,11 +326,12 @@ async fn failed_launch_includes_compiler_context_and_never_starts_the_process() 
         .await
         .unwrap_err()
         .to_string();
+    let canonical_path = rivo_core::canonical_path(&path)?;
     assert_eq!(
         failure,
         format!(
             "Execution failed: {}:3: java: cannot find symbol\n  symbol:   variable noSuchVariable\n  location: class sample.Value\nThe process did not start. The runner did not provide a failure reason.",
-            path.display()
+            canonical_path.display()
         )
     );
     Ok(())
