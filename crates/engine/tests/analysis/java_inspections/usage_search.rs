@@ -382,3 +382,164 @@ async fn self_references_and_recursion_alone_do_not_use_a_declaration_or_forward
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn platform_overrides_apply_type_use_annotations_wildcards_and_method_renaming() -> Result<()>
+{
+    let (_root, engine) = workspace(samples!("Projection"))?;
+    assert_eq!(
+        unused(&engine, "Projection").await?,
+        [
+            (13, 16),
+            (16, 16),
+            (20, 16),
+            (25, 7),
+            (28, 7),
+            (30, 16),
+            (32, 7),
+            (34, 16),
+            (34, 31),
+            (34, 44)
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn renamed_method_parameters_need_matching_bounds_even_inside_a_type_argument() -> Result<()>
+{
+    let (_root, engine) = workspace(samples!("Bounds"))?;
+    assert_eq!(
+        unused(&engine, "Bounds").await?,
+        [
+            (4, 17),
+            (5, 36),
+            (7, 7),
+            (11, 7),
+            (12, 27),
+            (12, 37),
+            (13, 52),
+            (13, 66)
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn source_signatures_preserve_variance_and_only_allow_erasure_in_one_direction() -> Result<()>
+{
+    let (_root, engine) = workspace(samples!("Variance"))?;
+    assert_eq!(
+        unused(&engine, "Variance").await?,
+        [
+            (5, 10),
+            (6, 10),
+            (7, 10),
+            (8, 10),
+            (9, 10),
+            (10, 59),
+            (11, 29),
+            (12, 14),
+            (14, 16),
+            (24, 16),
+            (25, 17),
+            (25, 46),
+            (26, 17),
+            (26, 36),
+            (27, 17),
+            (27, 45),
+            (28, 17),
+            (28, 35),
+            (29, 17),
+            (29, 37),
+            (30, 43),
+            (30, 75),
+            (31, 17),
+            (31, 31),
+            (32, 36),
+            (32, 46),
+            (34, 16),
+            (36, 17),
+            (36, 45),
+            (37, 17),
+            (37, 36),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn sdk_subsignatures_distinguish_wildcards_raw_overrides_and_bounded_arrays() -> Result<()> {
+    let (_root, engine) = workspace(samples!("Platform"))?;
+    assert_eq!(
+        unused(&engine, "Platform").await?,
+        [
+            (5, 16),
+            (6, 20),
+            (6, 42),
+            (7, 20),
+            (7, 49),
+            (8, 20),
+            (8, 49),
+            (11, 16),
+            (15, 35),
+            (15, 47)
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn raw_parent_substitution_preserves_fixed_arguments_and_uses_the_childs_erasure()
+-> Result<()> {
+    let (_root, engine) = workspace(samples!("Classes"))?;
+    assert_eq!(
+        unused(&engine, "Classes").await?,
+        [
+            (4, 17),
+            (4, 32),
+            (5, 17),
+            (5, 43),
+            (6, 17),
+            (7, 17),
+            (8, 17),
+            (9, 21),
+            (11, 7),
+            (12, 17),
+            (12, 37),
+            (13, 17),
+            (13, 48),
+            (19, 7),
+            (20, 17),
+            (20, 37),
+            (21, 17),
+            (21, 33),
+            (25, 21),
+            (25, 37),
+            (27, 7),
+            (30, 7),
+            (31, 17),
+            (31, 30),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn outer_bindings_keep_their_wildcard_direction_across_multiple_parents() -> Result<()> {
+    let (_root, engine) = workspace(samples!("Cascaded"))?;
+    assert_eq!(
+        unused(&engine, "Cascaded").await?,
+        [
+            (4, 10),
+            (5, 24),
+            (8, 7),
+            (12, 7),
+            (13, 17),
+            (13, 53),
+            (14, 42),
+            (14, 57)
+        ]
+    );
+    Ok(())
+}

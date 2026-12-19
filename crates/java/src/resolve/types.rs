@@ -3,6 +3,7 @@ mod inherited;
 pub(super) mod qualification;
 use super::Resolver;
 use crate::SymbolId;
+use rivo_java_se::generics::Variance;
 use rivo_syntax::Lang;
 use std::collections::HashMap;
 
@@ -10,6 +11,17 @@ use std::collections::HashMap;
 // find_usages and refactoring. Inference treats those as unknown.
 type Lookup<T> = Result<T, Vec<SymbolId>>;
 pub(super) type Bindings = HashMap<String, Ty>;
+
+/// Signature variables are alpha-renamed by position. A raw substitution
+/// inside a type argument is distinct from an explicit Object argument.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) enum Identity {
+    #[default]
+    Named,
+    Local(SymbolId),
+    MethodParameter(u32),
+    Raw,
+}
 
 /// Canonical raw class name with explicit type arguments. The empty type
 /// represents missing evidence, never an implicit java.lang.Object.
@@ -22,7 +34,8 @@ pub(super) struct Ty {
     pub enclosing: Option<Box<Ty>>,
     pub dims: usize,
     // Display names do not distinguish sibling block declarations.
-    pub local: Option<SymbolId>,
+    pub identity: Identity,
+    pub variance: Variance,
 }
 impl Ty {
     pub fn named(name: impl Into<String>) -> Self {
@@ -38,7 +51,8 @@ impl Ty {
         rivo_syntax::java_primitive(&self.name)
     }
     pub fn unknown(&self) -> bool {
-        self.name.is_empty() || self.name == "var"
+        (self.name.is_empty() && !matches!(self.identity, Identity::MethodParameter(_)))
+            || self.name == "var"
     }
     pub fn boxed(&self) -> Self {
         if self.dims > 0 {
@@ -120,8 +134,20 @@ impl Resolver<'_> {
 
     pub(super) fn ty(&self, file: u32, owner: Option<u32>, text: &str, bindings: &Bindings) -> Ty {
         let at = owner.map_or(0, |i| self.db.unit(file).symbols[i as usize].at.start);
-        self.parse_ty(file, owner, text, bindings, at, 0)
+        self.parse_ty::<false>(file, owner, text, bindings, at, 0)
             .unwrap_or_default()
+    }
+
+    pub(super) fn signature_type(&self, id: SymbolId, text: &str, bindings: &Bindings) -> Ty {
+        self.parse_ty::<true>(
+            id.file,
+            Some(id.local),
+            text,
+            bindings,
+            self.db.symbol(id).at.start,
+            0,
+        )
+        .unwrap_or_default()
     }
 
     pub(super) fn ty_at(&self, file: u32, owner: Option<u32>, text: &str, at: u32) -> Ty {
@@ -136,10 +162,10 @@ impl Resolver<'_> {
         text: &str,
         at: u32,
     ) -> Lookup<Ty> {
-        self.parse_ty(file, owner, text, &Bindings::new(), at, 0)
+        self.parse_ty::<false>(file, owner, text, &Bindings::new(), at, 0)
     }
 
-    fn parse_ty(
+    fn parse_ty<const SIGNATURE: bool>(
         &self,
         file: u32,
         owner: Option<u32>,
@@ -152,6 +178,22 @@ impl Resolver<'_> {
             return Ok(Ty::default());
         }
         let unit = self.db.unit(file);
+        if SIGNATURE && let Some(bound) = text.trim().strip_prefix('?') {
+            let bound = bound.trim();
+            let (variance, name) = if let Some(rest) = bound.strip_prefix("super") {
+                (Variance::Super, rest)
+            } else if let Some(rest) = bound.strip_prefix("extends") {
+                (Variance::Extends, rest)
+            } else if bound.is_empty() {
+                (Variance::Extends, "Object")
+            } else {
+                return Ok(Ty::default());
+            };
+            let mut parameter =
+                self.parse_ty::<SIGNATURE>(file, owner, name, bindings, at, depth + 1)?;
+            parameter.variance = variance;
+            return Ok(parameter);
+        }
         let mut text = text
             .trim()
             .trim_end_matches('?')
@@ -169,7 +211,8 @@ impl Resolver<'_> {
             let mut saw_any = false;
             for part in text.split('|').map(str::trim).filter(|s| !s.is_empty()) {
                 saw_any = true;
-                let branch = self.parse_ty(file, owner, part, bindings, at, depth + 1)?;
+                let branch =
+                    self.parse_ty::<SIGNATURE>(file, owner, part, bindings, at, depth + 1)?;
                 let name = if branch.name.contains('.') {
                     branch.name.clone()
                 } else {
@@ -187,7 +230,7 @@ impl Resolver<'_> {
                 } else {
                     "java.lang.Throwable"
                 };
-                return self.parse_ty(file, owner, lub, bindings, at, depth + 1);
+                return self.parse_ty::<SIGNATURE>(file, owner, lub, bindings, at, depth + 1);
             }
         }
         let mut dims = 0;
@@ -206,7 +249,7 @@ impl Resolver<'_> {
         if unit.lang == Lang::Java
             && let Some((outer, suffix)) = member_suffix(text)
         {
-            let ty = self.parse_ty(file, owner, outer, bindings, at, depth + 1)?;
+            let ty = self.parse_ty::<SIGNATURE>(file, owner, outer, bindings, at, depth + 1)?;
             if ty.unknown() {
                 return Ok(Ty::default());
             }
@@ -227,7 +270,7 @@ impl Resolver<'_> {
         let args = split_generics(raw_args)
             .into_iter()
             .map(|s| {
-                self.parse_ty(file, owner, s, bindings, at, depth + 1)
+                self.parse_ty::<SIGNATURE>(file, owner, s, bindings, at, depth + 1)
                     .unwrap_or_default()
             })
             .collect();
@@ -237,7 +280,8 @@ impl Resolver<'_> {
                 name: self.db.fqn(id),
                 args,
                 dims,
-                local: Some(id),
+                identity: Identity::Local(id),
+                variance: Variance::Exact,
                 enclosing,
             });
         }
@@ -268,8 +312,8 @@ impl Resolver<'_> {
             name,
             args,
             dims,
-            local: None,
             enclosing,
+            ..Ty::default()
         })
     }
 
@@ -277,7 +321,7 @@ impl Resolver<'_> {
         if t.dims > 0 {
             return None;
         }
-        if let Some(id) = t.local {
+        if let Identity::Local(id) = t.identity {
             return Some(id);
         }
         match self.db.types_named(&t.name) {
@@ -292,6 +336,14 @@ impl Resolver<'_> {
         }
     }
     pub(super) fn immediate_parents(&self, id: SymbolId, ty: &Ty) -> Vec<Ty> {
+        self.parents_with::<false>(id, ty)
+    }
+
+    pub(super) fn signature_parents(&self, id: SymbolId, ty: &Ty) -> Vec<Ty> {
+        self.parents_with::<true>(id, ty)
+    }
+
+    fn parents_with<const SIGNATURE: bool>(&self, id: SymbolId, ty: &Ty) -> Vec<Ty> {
         let raw = self.is_raw(id, ty);
         let bindings = if raw {
             Bindings::new()
@@ -313,12 +365,20 @@ impl Resolver<'_> {
                 } else {
                     p.as_str()
                 };
-                self.parse_ty(id.file, sym.owner, p, &bindings, sym.at.start, 0)
+                self.parse_ty::<SIGNATURE>(id.file, sym.owner, p, &bindings, sym.at.start, 0)
                     .unwrap_or_default()
             })
             .collect()
     }
     pub(super) fn lineage(&self, ty: &Ty) -> Vec<(SymbolId, Ty, u32)> {
+        self.lineage_with::<false>(ty)
+    }
+
+    pub(super) fn signature_lineage(&self, ty: &Ty) -> Vec<(SymbolId, Ty, u32)> {
+        self.lineage_with::<true>(ty)
+    }
+
+    fn lineage_with<const SIGNATURE: bool>(&self, ty: &Ty) -> Vec<(SymbolId, Ty, u32)> {
         let mut level = vec![(ty.clone(), 0)];
         let mut out = vec![];
         while !level.is_empty() && out.len() < 64 {
@@ -330,7 +390,7 @@ impl Resolver<'_> {
                 if out.iter().any(|(c, _, _)| *c == class) {
                     continue;
                 }
-                for parent in self.immediate_parents(class, &ty) {
+                for parent in self.parents_with::<SIGNATURE>(class, &ty) {
                     next.push((parent, rank + 1));
                 }
                 out.push((class, ty, rank));
@@ -562,9 +622,7 @@ impl Resolver<'_> {
         Some(Ty {
             name: implicit_java_name(base).to_owned(),
             dims: (ty.len() - base.len()) / 2,
-            args: Vec::new(),
-            enclosing: None,
-            local: None,
+            ..Ty::default()
         })
     }
 }

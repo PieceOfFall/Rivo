@@ -175,7 +175,7 @@ pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Optio
                             .named_children(&mut bounds.walk())
                             .filter_map(bound_type)
                         {
-                            let ty = x.text(item).to_string();
+                            let ty = type_annotations::spelling(x, item);
                             x.unit
                                 .type_bounds
                                 .entry(symbol.at.start)
@@ -187,7 +187,7 @@ pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Optio
                 }
             }
             if let Some(parent) = field(node, "superclass").and_then(|p| p.named_child(0)) {
-                symbol.parents.push(x.text(parent).into());
+                symbol.parents.push(type_annotations::spelling(x, parent));
             }
             if let Some(parents) = field(node, "interfaces")
                 .or_else(|| child(node, "extends_interfaces"))
@@ -196,7 +196,8 @@ pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Optio
                 symbol.parents.extend(
                     parents
                         .named_children(&mut parents.walk())
-                        .map(|n| x.text(n).to_string()),
+                        .filter(|n| !n.is_extra())
+                        .map(|n| type_annotations::spelling(x, n)),
                 );
             }
             enrich(x, node, &mut symbol);

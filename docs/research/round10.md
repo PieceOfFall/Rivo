@@ -115,3 +115,9 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 * 将同一组文件分别放入无描述符、具名模块、关闭入口选项的三个 Java 17 工程。取 `Java9ModuleEntryPoint`（`835e8e424fa7`）、`JavaPsiModuleUtil.findDescriptionByModuleInner` 和 `JavaServiceProviderUtil.isServiceProviderMethod` 复核。正式源码和测试各取所属模块对应源码根下唯一的 module-info.java。清单生成的轻量模块不贡献入口。包被 exports 或 exports to 声明时，类自身及其每层外部类需是 public 或 protected。opens 不适用。
 * uses 的类型和 provides 的所有实现由描述符上下文解析，公开无参构造器和 public static 无参 provider 也可作入口。其他成员独立检查。只关闭 unused 下的 ADD_EXPORTED_PACKAGES_AND_SERVICES_TO_ENTRIES 时，服务实现仍有普通类型引用，构造器和 provider 重新告警。增量用例连续切换 opens、定向导出、普通导出和空模块，另设测试根的同包导出作为反例。
 * `UnusedSymbolUtil.processUsages` 的 TOO_MANY_OCCURRENCES 条件适用于公开、受保护的 PsiMember，包含类。用 11 份只含同名词的外部注释验证了类与其内部方法的不同结果。
+
+## 方法子签名
+
+* `MethodSuperSearcher.processQuery`（JAR `294e6c8bdc84`）沿 HierarchicalMethodSignature 遍历，逐次使用 `MethodSignatureUtil.isSubsignature`。getSuperMethodSignatureSubstitutor 按位置统一方法类型变量，比较替换后的上界集合，排除 java.lang.Object。完整参数相等失败后，仅对没有方法类型变量的子签名尝试把父参数擦除。子类自身的类型变量在这个上下文按自己的最左界擦除。
+* `MethodSignatureBase` 把省略号参数按数组比较。`PsiWildcardType.equals` 将无界通配符与上界恰为 Object 的通配符视为相等，不等同 Object。上界和下界方向参与比较，包括经多个父类传递的类型参数。类型使用注解不参与比较，注解参数内出现的逗号等符号也不构成类型的一部分。
+* `MethodSignatureBackedByPsiMethod.create` 在 raw 上下文生成擦除签名用于层次表，但 `HierarchicalMethodSignature` 的构造器从原方法重新取参数类型。`PsiSubstitutorImpl.SubstitutionVisitor` 将 raw 的类型变量替换为空，含该变量的通配符也随之变空，与类型变量无关的参数保持不变。实录中 raw 父类的 List<T> 与 List<Object> 不匹配，List<String> 和 List<?> 却可以各自匹配相同写法。切换为带界子类时 plain(Number) 能与 plain(W) 匹配，plain(Object) 不能，W 的上界为 Number。

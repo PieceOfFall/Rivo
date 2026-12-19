@@ -18,12 +18,12 @@ impl Resolver<'_> {
                 .collect();
         }
         if unit.is_local_type(class.local) {
-            ty.local = Some(class);
+            ty.identity = super::Identity::Local(class);
         }
         ty
     }
 
-    pub(super) fn is_raw(&self, class: SymbolId, ty: &Ty) -> bool {
+    pub(in crate::resolve) fn is_raw(&self, class: SymbolId, ty: &Ty) -> bool {
         ty.args.is_empty()
             && !self.db.symbol(class).type_params.is_empty()
             && self.db.unit(class.file).lang == Lang::Java

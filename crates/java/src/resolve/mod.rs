@@ -24,6 +24,7 @@ mod members;
 mod qualified;
 mod references;
 mod reflection;
+mod signatures;
 mod source_refs;
 mod specificity;
 mod standalone;
@@ -268,7 +269,7 @@ impl<'a> Resolver<'a> {
                 if let Some(local) = self.db.unit(file).anonymous_at(*start) {
                     let id = SymbolId { file, local };
                     let mut ty = Ty::named(self.db.fqn(id));
-                    ty.local = Some(id);
+                    ty.identity = types::Identity::Local(id);
                     ty
                 } else if let Some(id) = self.db.reference_at(file, *start) {
                     self.resolve(id).ty
