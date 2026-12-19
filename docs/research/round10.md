@@ -6,6 +6,28 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 
 参考包 `idea-2026.3.1.tar.gz` 的 SHA-256 为 `4c7d26bd9241e188f6a419c22d22ce08510fd0a769489573626987bed15ea4f5`。沿用[导航复核](navigation/verification.md)的 REA 7.1.0 归档和成员校验，按类名选取每次检查所需的类及其内部类。使用包内 Fernflower 跟踪调用关系，再用 javap 核对关键比较指令。本文用归档的 SHA-256 前 12 位标识来源。保留测试用例和条件，原始工程、录制、归档和反编译文本只在本地使用。
 
+### 复现盲测
+
+先固定两个未用于上一轮的工程。使用单模块 sample.iml，唯一正式源码根为 `src`，包路径从其下一级开始。库按下表顺序配置模块级 CLASSES 和 SOURCES，二进制与同版本源码包分别放在 `deps` 下。不要把上游仓库的测试或构建产物加入此工程。
+
+| 样本 | 上游提交和源码根 | 语言级别 | 源文件和行数 |
+|---|---|---|---|
+| [Jackson Databind 3.3.1](https://github.com/FasterXML/jackson-databind/tree/b9f9caa8a70a604667a27472725bf513471400f6/src/main/java) | `b9f9caa8a70a604667a27472725bf513471400f6`，src/main/java | 17 | 578，151,032 |
+| [Guava 33.5.0](https://github.com/google/guava/tree/8868c096cfdabbe38170b6e395369c315cfb72a1/guava/src) | `8868c096cfdabbe38170b6e395369c315cfb72a1`，guava/src | 8 | 606，179,408 |
+
+* Jackson 保留模块描述符。按模板 PackageVersion.java.in 生成同目录的 PackageVersion.java，四个替换值为 `tools.jackson.databind.cfg`、`3.3.1`、`tools.jackson.core`、`jackson-databind`。依赖 `tools.jackson.core:jackson-core:3.3.1` 和 `com.fasterxml.jackson.core:jackson-annotations:2.23`。
+* Guava 的 module-info.java 用 Java 9 单独验证，未放入 Java 8 源码根。依赖 `com.google.guava:failureaccess:1.0.3`、`com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava`（空包只挂二进制）、`org.jspecify:jspecify:1.0.0`、`com.google.errorprone:error_prone_annotations:2.41.0` 和 `com.google.j2objc:j2objc-annotations:3.1`。
+
+两份源码都已用 JDK 21 的 javac 关闭注解处理后编译。离线[请求生成器](../../benchmarks/strict_inputs.py)只读源码，使用 tree-sitter 0.27.0 和 tree-sitter-java 0.23.5。默认种子 `rivo-v10`。按相对路径加种子的 SHA-256 排序取 120 个文件，跳过包和模块描述符。从同一顺序扫描顶层同名类，完成使方法超过 1,000 个且调用候选超过 500 个的文件后停止。取 15 个类型、按位置排序键抽取 45 个方法，以及当前类中不重载且有方法体的 30 个方法。调用方向交替，深度 1，每页 20 个子节点。先在 IDEA 记录所有结果，再用 Rivo 回放。后续重测属于回归验证。
+
+```sh
+python3 benchmarks/strict_inputs.py "$PROJECT" > "$REQUESTS"
+sha256sum "$REQUESTS"
+python3 benchmarks/strict_replay.py "$PROJECT" "$REQUESTS" --bin target/release/rivo
+```
+
+独立重建的两个文件与首次录制输入逐字节相同。Jackson 为 `5cb5e1e668dd0caaf5d03381780d0418ba48ac5bfe48233220e410ae8ccbaff1`，Guava 为 `d9227eed0249011f24bf852d7cc94dc44c6998a4418faabca1acf649d016711a`。性能测试传入 `--compare-bin` 后逐条校验整个 MCP 工具返回值，错误与不完整响应会中止测试。历史版本已知工具错误要按从 1 起的编号逐项显式声明，例如起点版本的 Jackson 第 208 项。
+
 ## 未使用成员的搜索成本
 
 * `intellij.java.analysis.impl.jar`（`fd11dec28f82`）中 `UnusedSymbolUtil.processUsages` 对全局作用域查询成员名。若查询代价过大，public 或 protected 成员不再报告未使用。公开属性访问器还可能触发针对属性名的查询，按包含文件的作用域计算。调用者决定是否排除声明文件。另一个入口 `UnusedReturnValueLocalInspection.checkMethod`（`d0b43c839e01`）传入空的忽略文件，并要求引用位于无返回值需求的上下文。
