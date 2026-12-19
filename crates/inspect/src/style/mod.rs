@@ -343,19 +343,7 @@ impl Checks {
                     || self.javadoc_blank_lines
                     || self.javadoc_ref =>
             {
-                javadoc::check_comment(
-                    report,
-                    resolver,
-                    classpath,
-                    file,
-                    node,
-                    text,
-                    self.javadoc_decl,
-                    self.javadoc_link,
-                    self.javadoc_dangling,
-                    self.javadoc_blank_lines,
-                    self.javadoc_ref,
-                )
+                javadoc::check_comment(report, resolver, classpath, file, node, text, self)
             }
             "method_invocation"
                 if self.strings

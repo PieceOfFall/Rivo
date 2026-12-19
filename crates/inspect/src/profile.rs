@@ -2,11 +2,12 @@ use crate::Severity;
 use anyhow::Result;
 use rivo_core::{Budget, Project};
 use roxmltree::{Document, ParsingOptions};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub struct Profile {
     rules: BTreeMap<String, Option<Severity>>,
+    pub(crate) javadoc_tags: BTreeSet<String>,
 }
 impl Profile {
     pub fn read(p: &Project, budget: &Budget) -> Result<Self> {
@@ -62,6 +63,21 @@ impl Profile {
                             _ => Some(Severity::Warning),
                         }
                     };
+                    if id == "JavadocDeclaration" {
+                        for option in tool
+                            .children()
+                            .filter(|n| n.attribute("name") == Some("ADDITIONAL_TAGS"))
+                        {
+                            if let Some(value) = option.attribute("value") {
+                                profile.javadoc_tags.extend(
+                                    value
+                                        .split([',', ' '])
+                                        .filter(|tag| !tag.is_empty())
+                                        .map(str::to_owned),
+                                );
+                            }
+                        }
+                    }
                     profile.rules.insert(id.into(), level);
                 }
             }

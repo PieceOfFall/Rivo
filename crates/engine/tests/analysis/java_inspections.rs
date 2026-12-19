@@ -15,6 +15,7 @@ mod discarded;
 mod effects;
 mod final_members;
 mod guarded_reads;
+mod javadoc_tags;
 mod loops;
 mod nullability;
 mod parameter_flow;

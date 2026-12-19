@@ -8,6 +8,7 @@ mod integral;
 pub use integral::Integral;
 mod java;
 mod java_identifiers;
+pub mod javadoc;
 pub use java_identifiers::{identifier_escapes, java_identifier, java_keyword};
 mod model;
 mod operation;

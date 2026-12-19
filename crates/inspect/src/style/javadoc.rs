@@ -1,11 +1,13 @@
 //! Lightweight Javadoc inspections matching IDEA's `JavadocDeclaration`
 //! (`@return` missing description / disallowed on `void` methods) and
 //! `JavadocLinkAsPlainText` (bare `http://` / `https://` URLs in Javadoc).
-use super::warn;
-use crate::{Collector, Severity};
+mod tags;
+use super::{Checks, warn};
+use crate::{Collector, Severity, suppression};
 use anyhow::Result;
 use rivo_classpath::CheckClasspath;
 use rivo_java::Resolver;
+use rivo_syntax::javadoc::{block_tags, inline_tags, trim_doc_lines};
 use tree_sitter::Node;
 
 pub(super) const DECLARATION: &str = "JavadocDeclaration";
@@ -14,7 +16,6 @@ pub(super) const DANGLING: &str = "DanglingJavadoc";
 pub(super) const BLANK_LINES: &str = "JavadocBlankLines";
 pub(super) const REFERENCE: &str = "JavadocReference";
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn check_comment(
     report: &mut Collector<'_>,
     r: &Resolver<'_>,
@@ -22,60 +23,77 @@ pub(super) fn check_comment(
     file: u32,
     node: Node<'_>,
     text: &str,
-    check_decl: bool,
-    check_link: bool,
-    check_dangling: bool,
-    check_blank_lines: bool,
-    check_reference: bool,
+    checks: &Checks,
 ) -> Result<()> {
     let raw = &text[node.byte_range()];
-    if !raw.starts_with("/**") || raw.starts_with("/***") || !raw.ends_with("*/") {
+    if raw.len() < 5 || !raw.starts_with("/**") || raw.starts_with("/***") || !raw.ends_with("*/") {
         return Ok(());
     }
     let base = node.start_byte();
-    let next = next_declaration_sibling(node);
-    let attached = next.is_some_and(is_javadoc_owner);
-    if check_dangling && !attached && !is_copyright_header(node, raw) {
-        warn(
-            report,
-            node,
-            text,
-            base,
-            DANGLING,
-            "Dangling Javadoc comment".to_owned(),
-        )?;
+    let Some(decl) = next_declaration_sibling(node, text).filter(|&n| is_javadoc_owner(n)) else {
+        if checks.javadoc_dangling && !is_copyright_header(node, raw) {
+            warn(
+                report,
+                node,
+                text,
+                base,
+                DANGLING,
+                "Dangling Javadoc comment".to_owned(),
+            )?;
+        }
         return Ok(());
-    }
-    if check_link {
+    };
+    // Tree-sitter stores a comment as a sibling. IDEA attaches it to the
+    // declaration, whose annotations suppress its documentation checks.
+    let suppressed = |id| suppression::java(decl, text, decl.start_byte(), id);
+    let check_decl = checks.javadoc_decl && !suppressed(DECLARATION);
+    let check_reference = checks.javadoc_ref && !suppressed(REFERENCE);
+    if checks.javadoc_link && !suppressed(PLAIN_LINK) {
         check_plain_links(report, node, text, raw, base)?;
     }
-    if check_blank_lines && attached {
+    if checks.javadoc_blank_lines && !suppressed(BLANK_LINES) {
         check_javadoc_blank_lines(report, node, text, raw, base)?;
     }
-    if check_reference && attached {
+    if (check_decl || check_reference) && raw.contains('@') {
+        tags::check(
+            report,
+            r.db.path(file),
+            node,
+            decl,
+            text,
+            tags::TagChecks {
+                level: checks.level,
+                declarations: check_decl,
+                references: check_reference,
+            },
+        )?;
+    }
+    if check_reference {
         let check_dep = report
             .profile
             .level("Deprecation", Severity::Warning)
             .is_some_and(|s| s >= report.minimum);
         check_javadoc_references(
-            report, r, classpath, file, node, next, text, raw, base, check_dep,
+            report,
+            r,
+            classpath,
+            file,
+            node,
+            Some(decl),
+            text,
+            raw,
+            base,
+            check_dep,
         )?;
     }
     if check_decl
-        && let Some(decl) = next
+        && raw.contains('@')
         && matches!(
             decl.kind(),
             "method_declaration" | "constructor_declaration"
         )
     {
-        if decl.kind() == "method_declaration" {
-            let is_void = decl
-                .child_by_field_name("type")
-                .is_some_and(|t| &text[t.byte_range()] == "void");
-            check_return_tags(report, node, text, raw, base, is_void)?;
-        }
-        check_param_tags(report, node, text, raw, base)?;
-        check_throws_tags(report, r, file, node, decl, text, raw, base)?;
+        check_method_tags(report, r, file, node, decl, text)?;
     }
     Ok(())
 }
@@ -122,10 +140,17 @@ fn check_javadoc_blank_lines(
     let inner = &raw[3..raw.len() - 2];
     let inner_base = base + 3;
     let lines = line_slices(inner);
+    let mut snippets = inline_tags(inner)
+        .filter(|tag| tag.name == "snippet")
+        .peekable();
     let mut seen_desc = false;
     let mut in_pre = false;
     let mut prev_non_empty: Option<&str> = None;
     for (idx, &(line_off, line_str)) in lines.iter().enumerate() {
+        while snippets.next_if(|tag| tag.end <= line_off).is_some() {}
+        if snippets.peek().is_some_and(|tag| tag.start < line_off) {
+            continue;
+        }
         let trimmed = strip_doc_prefix(line_str);
         let lower = trimmed.to_ascii_lowercase();
         if let Some(open_pos) = lower.rfind("<pre>") {
@@ -254,64 +279,12 @@ fn starts_with_html_block_tag(line: &str) -> bool {
     !tag.is_empty() && rest[end..].contains('>') && is_html_block_or_br_tag(tag)
 }
 
-fn check_param_tags(
-    report: &mut Collector<'_>,
-    node: Node<'_>,
-    text: &str,
-    raw: &str,
-    base: usize,
-) -> Result<()> {
-    let inner = &raw[3..raw.len() - 2];
-    let inner_base = base + 3;
-    let lines = line_slices(inner);
-    for (i, &(line_off, line_str)) in lines.iter().enumerate() {
-        let trimmed = strip_doc_prefix(line_str);
-        let Some(after_at) = trimmed.strip_prefix("@param") else {
-            continue;
-        };
-        if !after_at.starts_with(char::is_whitespace) {
-            continue;
-        }
-        let rest = after_at.trim_start();
-        let mut parts = rest.splitn(2, char::is_whitespace);
-        let param_name = parts.next().unwrap_or("").trim();
-        if param_name.is_empty() {
-            continue;
-        }
-        let mut has_desc = parts.next().is_some_and(|d| !d.trim().is_empty());
-        let mut j = i + 1;
-        while !has_desc && j < lines.len() {
-            let next_trim = strip_doc_prefix(lines[j].1);
-            if next_trim.starts_with('@') {
-                break;
-            }
-            if !next_trim.is_empty() {
-                has_desc = true;
-                break;
-            }
-            j += 1;
-        }
-        if !has_desc {
-            let at_pos = line_str.find("@param").unwrap_or(0);
-            let after_pos = at_pos + "@param".len();
-            let name_rel = line_str[after_pos..].find(param_name).unwrap_or(0);
-            let offset = inner_base + line_off + after_pos + name_rel;
-            warn(
-                report,
-                node,
-                text,
-                offset,
-                DECLARATION,
-                format!("'@param {param_name}' tag description is missing"),
-            )?;
-        }
-    }
-    Ok(())
-}
-
-fn next_declaration_sibling(comment: Node<'_>) -> Option<Node<'_>> {
+fn next_declaration_sibling<'a>(comment: Node<'a>, text: &str) -> Option<Node<'a>> {
     let mut sib = comment.next_sibling();
     while let Some(s) = sib {
+        if s.kind() == "block_comment" && text[s.byte_range()].starts_with("/**") {
+            return None;
+        }
         if matches!(s.kind(), "line_comment" | "block_comment") {
             sib = s.next_sibling();
             continue;
@@ -321,187 +294,106 @@ fn next_declaration_sibling(comment: Node<'_>) -> Option<Node<'_>> {
     None
 }
 
-fn check_return_tags(
-    report: &mut Collector<'_>,
-    node: Node<'_>,
-    text: &str,
-    raw: &str,
-    base: usize,
-    is_void: bool,
-) -> Result<()> {
-    let inner = &raw[3..raw.len() - 2];
-    let inner_base = base + 3;
-    let lines: Vec<(usize, &str)> = line_slices(inner);
-    let mut i = 0;
-    while i < lines.len() {
-        let (line_off, line_str) = lines[i];
-        let trimmed = strip_doc_prefix(line_str);
-        if let Some(after_at) = trimmed.strip_prefix("@return")
-            && (after_at.is_empty() || after_at.starts_with(char::is_whitespace))
-        {
-            let at_pos = line_str.find("@return").unwrap_or(0);
-            let offset = inner_base + line_off + at_pos;
-            if is_void {
-                warn(
-                    report,
-                    node,
-                    text,
-                    offset,
-                    DECLARATION,
-                    "Tag 'return' is not allowed here".to_owned(),
-                )?;
-            } else {
-                let mut has_desc = !after_at.trim().is_empty();
-                let mut j = i + 1;
-                while !has_desc && j < lines.len() {
-                    let next_trim = strip_doc_prefix(lines[j].1);
-                    if next_trim.starts_with('@') {
-                        break;
-                    }
-                    if !next_trim.is_empty() {
-                        has_desc = true;
-                        break;
-                    }
-                    j += 1;
-                }
-                if !has_desc {
-                    warn(
-                        report,
-                        node,
-                        text,
-                        offset,
-                        DECLARATION,
-                        "'@return' tag description is missing".to_owned(),
-                    )?;
-                }
-            }
-        }
-        i += 1;
-    }
-    Ok(())
-}
-
-/// Mirrors IDEA's `ExceptionTagInfo.checkTagValue`: flags `@throws` / `@exception`
-/// referring to a checked exception not declared in the method's `throws` clause.
-#[allow(clippy::too_many_arguments)]
-fn check_throws_tags(
+fn check_method_tags(
     report: &mut Collector<'_>,
     r: &Resolver<'_>,
     file: u32,
     node: Node<'_>,
     decl: Node<'_>,
     text: &str,
-    raw: &str,
-    base: usize,
 ) -> Result<()> {
+    let base = node.start_byte() + 3;
+    let doc = &text[base..node.end_byte() - 2];
     let Some(name_node) = decl.child_by_field_name("name") else {
         return Ok(());
     };
     let method_name = &text[name_node.byte_range()];
-    let mut declared = Vec::new();
-    let mut cursor = decl.walk();
-    for child in decl.children(&mut cursor) {
-        if child.kind() == "throws" {
-            let mut tc = child.walk();
-            for t in child.named_children(&mut tc) {
-                let raw_ty = text[t.byte_range()].trim();
-                if !raw_ty.is_empty() {
-                    declared.push(raw_ty);
-                }
-            }
-        }
-    }
     let unit = r.db.unit(file);
-    let inner = &raw[3..raw.len() - 2];
-    let inner_base = base + 3;
-    let lines = line_slices(inner);
-    for (i, &(line_off, line_str)) in lines.iter().enumerate() {
-        let trimmed = strip_doc_prefix(line_str);
-        let tag = if let Some(rest) = trimmed.strip_prefix("@throws")
-            && rest.starts_with(char::is_whitespace)
-        {
-            Some(("@throws", rest))
-        } else if let Some(rest) = trimmed.strip_prefix("@exception")
-            && rest.starts_with(char::is_whitespace)
-        {
-            Some(("@exception", rest))
-        } else {
-            None
-        };
-        let Some((tag_name, after_tag)) = tag else {
-            continue;
-        };
-        let rest = after_tag.trim_start();
-        let exc_token = rest
-            .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.')))
-            .next()
-            .unwrap_or("");
-        if exc_token.is_empty()
-            || !exc_token
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_alphabetic() || c == '_')
-        {
-            continue;
-        }
-        let after_exc = rest[exc_token.len()..].trim();
-        let mut has_desc = !after_exc.is_empty();
-        let mut j = i + 1;
-        while !has_desc && j < lines.len() {
-            let next_trim = strip_doc_prefix(lines[j].1);
-            if next_trim.starts_with('@') {
-                break;
+    for tag in block_tags(doc) {
+        report.budget.check()?;
+        let (at, value) = tag.value();
+        let missing = match tag.name {
+            "return"
+                if value.is_empty()
+                    && decl
+                        .child_by_field_name("type")
+                        .is_some_and(|ty| &text[ty.byte_range()] != "void") =>
+            {
+                Some((tag.start, "@return".to_owned()))
             }
-            if !next_trim.is_empty() {
-                has_desc = true;
-                break;
+            "param" => {
+                let end = value.find(char::is_whitespace).unwrap_or(value.len());
+                let (name, rest) = value.split_at(end);
+                (!name.is_empty() && trim_doc_lines(rest).is_empty())
+                    .then(|| (at, format!("@param {name}")))
             }
-            j += 1;
-        }
-        if !has_desc {
-            let tag_pos = line_str.find(tag_name).unwrap_or(0);
-            let offset = inner_base + line_off + tag_pos;
+            "throws" | "exception" => {
+                let exception = value
+                    .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.')))
+                    .next()
+                    .unwrap_or("");
+                if !exception.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$')) {
+                    continue;
+                }
+                let simple = exception.rsplit('.').next().unwrap_or(exception);
+                let fqn = resolve_exception_fqn(unit, exception);
+                if !is_unchecked_exception(r, simple, &fqn)
+                    && !declares_exception(r, unit, decl, text, simple, &fqn)
+                {
+                    warn(
+                        report,
+                        node,
+                        text,
+                        base + at,
+                        DECLARATION,
+                        format!("{exception} is not declared to be thrown by method {method_name}"),
+                    )?;
+                }
+                trim_doc_lines(&value[exception.len()..])
+                    .is_empty()
+                    .then(|| (tag.start, format!("@{}", tag.name)))
+            }
+            _ => None,
+        };
+        if let Some((offset, label)) = missing {
             warn(
                 report,
                 node,
                 text,
-                offset,
+                base + offset,
                 DECLARATION,
-                format!("'{tag_name}' tag description is missing"),
-            )?;
-        }
-        let exc_simple = exc_token.rsplit('.').next().unwrap_or(exc_token);
-        let exc_fqn = resolve_exception_fqn(unit, exc_token);
-        if is_unchecked_exception(r, exc_simple, &exc_fqn) {
-            continue;
-        }
-        let covered = declared.iter().any(|d| {
-            let d_simple = d.rsplit('.').next().unwrap_or(d);
-            let d_fqn = resolve_exception_fqn(unit, d);
-            d_simple == exc_simple
-                || d_fqn == exc_fqn
-                || matches!(
-                    d_fqn.as_str(),
-                    "java.lang.Throwable" | "java.lang.Exception"
-                ) && exc_fqn != "java.lang.Throwable"
-                || is_subtype_in_db(r, &exc_fqn, &d_fqn)
-        });
-        if !covered {
-            let tag_pos = line_str.find(tag_name).unwrap_or(0);
-            let after_pos = tag_pos + tag_name.len();
-            let exc_rel = line_str[after_pos..].find(exc_token).unwrap_or(0);
-            let offset = inner_base + line_off + after_pos + exc_rel;
-            warn(
-                report,
-                node,
-                text,
-                offset,
-                DECLARATION,
-                format!("{exc_token} is not declared to be thrown by method {method_name}"),
+                format!("'{label}' tag description is missing"),
             )?;
         }
     }
     Ok(())
+}
+
+fn declares_exception(
+    r: &Resolver<'_>,
+    unit: &rivo_syntax::Unit,
+    decl: Node<'_>,
+    text: &str,
+    simple: &str,
+    fqn: &str,
+) -> bool {
+    let Some(throws) = decl
+        .children(&mut decl.walk())
+        .find(|child| child.kind() == "throws")
+    else {
+        return false;
+    };
+    throws.named_children(&mut throws.walk()).any(|ty| {
+        let declared = text[ty.byte_range()].trim();
+        let target = resolve_exception_fqn(unit, declared);
+        declared.rsplit('.').next() == Some(simple)
+            || target == fqn
+            || matches!(
+                target.as_str(),
+                "java.lang.Throwable" | "java.lang.Exception"
+            ) && fqn != "java.lang.Throwable"
+            || is_subtype_in_db(r, fqn, &target)
+    })
 }
 
 fn resolve_exception_fqn(unit: &rivo_syntax::Unit, name: &str) -> String {
@@ -793,28 +685,15 @@ fn check_javadoc_references(
     let inside_deprecated = owner_decl.is_some_and(|d| decl_or_enclosing_is_deprecated(d, text));
     let inner = &raw[3..raw.len() - 2];
     let inner_base = base + 3;
-    let mut cursor = 0usize;
-    while cursor < inner.len() {
-        let Some(rel) = inner[cursor..].find("{@link") else {
-            break;
-        };
-        let tag_start = cursor + rel;
-        let after_tag = &inner[tag_start + 6..];
-        let body_rel = if let Some(rest) = after_tag.strip_prefix("plain")
-            && rest.starts_with(char::is_whitespace)
+    for tag in inline_tags(inner) {
+        if !tag.closed
+            || !matches!(tag.name, "link" | "linkplain")
+            || !tag.body.starts_with(char::is_whitespace)
         {
-            tag_start + 11
-        } else if after_tag.starts_with(char::is_whitespace) {
-            tag_start + 6
-        } else {
-            cursor = tag_start + 6;
             continue;
-        };
-        let Some(close_rel) = inner[body_rel..].find('}') else {
-            break;
-        };
-        let tag_body = &inner[body_rel..body_rel + close_rel];
-        cursor = body_rel + close_rel + 1;
+        }
+        let body_rel = tag.value_start();
+        let tag_body = tag.body;
         // Skip leading whitespace and `*` line continuations.
         let mut trim_off = 0usize;
         let bytes = tag_body.as_bytes();
@@ -902,16 +781,13 @@ fn check_javadoc_references(
             )?;
         }
     }
-    // Also check `@see <ClassName[#member]>` block tags (skipping `@see "quoted"` and `@see <a ...>`).
-    for (line_off, line_str) in line_slices(inner) {
-        let trimmed = strip_doc_prefix(line_str);
-        let Some(after_see) = trimmed.strip_prefix("@see") else {
-            continue;
-        };
-        if !after_see.starts_with(char::is_whitespace) {
+    // Service tags and @see have class references even if the block tag
+    // is not allowed on the current declaration.
+    for tag in block_tags(inner) {
+        if !matches!(tag.name, "see" | "uses" | "provides") {
             continue;
         }
-        let rest = after_see.trim_start();
+        let (at, rest) = tag.value();
         if rest.is_empty() || rest.starts_with(['"', '<', '#']) {
             continue;
         }
@@ -949,10 +825,7 @@ fn check_javadoc_references(
             continue;
         }
         if !javadoc_type_exists(r, classpath, unit, cls_part) {
-            let see_pos = line_str.find("@see").unwrap_or(0);
-            let after_pos = see_pos + 4;
-            let target_rel = line_str[after_pos..].find(target).unwrap_or(0);
-            let target_abs = inner_base + line_off + after_pos + target_rel;
+            let target_abs = inner_base + at;
             let highlight_abs = target_abs + (cls_part.len() - last_seg.len());
             if !crate::suppression::java(node, text, highlight_abs, REFERENCE) {
                 report.add(
