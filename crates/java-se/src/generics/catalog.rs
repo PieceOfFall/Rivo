@@ -20,6 +20,7 @@ pub struct Class {
     pub parameters: Vec<Parameter>,
     pub parents: Vec<Type>,
     pub declarations: Vec<Method>,
+    protected: Vec<Method>,
     fields: Vec<Field>,
 }
 
@@ -74,8 +75,16 @@ impl Class {
             .filter(move |m| m.name.as_ref() == name)
     }
 
+    /// Additional protected declarations are available only when walking
+    /// super signatures. Never expose them to public API or overload queries.
+    pub fn super_methods<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Method> {
+        self.methods(name)
+            .chain(self.protected.iter().filter(move |m| m.name.as_ref() == name))
+    }
+
     fn read(lines: &str, release: u16) -> Option<Self> {
         let mut declarations = Vec::new();
+        let mut protected = Vec::new();
         let mut fields = Vec::new();
         let mut header = None;
         for line in lines.lines() {
@@ -92,11 +101,16 @@ impl Class {
                     is_static: u32::from_str_radix(flags, 16).ok()? & 8 != 0,
                     signature: signature.into(),
                 });
-            } else if kind == "M" {
+            } else if matches!(kind, "M" | "P") {
                 let (flags, rest) = rest.split_once(' ')?;
                 let (name, text) = rest.split_once(' ')?;
                 let flags = u32::from_str_radix(flags, 16).ok()?;
-                declarations.push(Method {
+                let methods = if kind == "P" {
+                    &mut protected
+                } else {
+                    &mut declarations
+                };
+                methods.push(Method {
                     name: name.into(),
                     is_static: flags & 8 != 0,
                     is_abstract: flags & 0x400 != 0,
@@ -128,6 +142,7 @@ impl Class {
             parameters,
             parents,
             declarations,
+            protected,
             fields,
         })
     }
@@ -217,7 +232,7 @@ impl Catalog {
             self.classes.clear();
             self.weight = 0;
         }
-        self.weight += class.declarations.len() + class.fields.len() + 4;
+        self.weight += class.declarations.len() + class.protected.len() + class.fields.len() + 4;
         self.classes
             .entry(release)
             .or_default()
@@ -302,6 +317,7 @@ mod tests {
         let mut ancestors = 0;
         let mut inherited_fields = 0;
         let mut methods = 0;
+        let mut protected = 0;
         let mut fields = 0;
         let mut static_fields = 0;
         let mut unique_fields = HashSet::new();
@@ -346,6 +362,24 @@ mod tests {
                             }
                         }
                         methods += 1;
+                    } else if kind == "P" {
+                        let mut parts = text.split_ascii_whitespace();
+                        let _flags = u32::from_str_radix(parts.next().unwrap(), 16).unwrap();
+                        let method = parts.next().unwrap();
+                        assert_ne!(method, "<init>");
+                        let signature = parts.next().unwrap();
+                        parse_method(signature).expect("bounded protected method signature");
+                        let release =
+                            u32::from_str_radix(mask, 16).unwrap().trailing_zeros() as u16;
+                        let class = releases
+                            .entry(release)
+                            .or_insert_with(|| Class::read(block, release).unwrap());
+                        assert!(
+                            class.protected.iter().any(|m| m.name.as_ref() == method
+                                && m.text.split_ascii_whitespace().next() == Some(signature)),
+                            "{name} {text}"
+                        );
+                        protected += 1;
                     } else if kind == "F" {
                         let (bits, rest) = text.split_once(' ').unwrap();
                         let (field, signature) = rest.split_once(' ').unwrap();
@@ -382,6 +416,7 @@ mod tests {
         }
         assert_eq!(classes, 4486);
         assert!(methods > 30_000);
+        assert_eq!(protected, 2771);
         assert_eq!((ancestors, inherited_fields), (11, 40));
         assert_eq!((fields, static_fields), (6615, 6402));
         assert_eq!(unique_fields.len(), 6613);
