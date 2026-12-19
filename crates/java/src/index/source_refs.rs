@@ -16,6 +16,7 @@ pub(crate) struct SourceRef {
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum SourceRefKind {
     Import(u32),
+    Javadoc(u32),
 }
 
 #[derive(Default)]
@@ -41,6 +42,21 @@ impl Sites {
                 kind: SourceRefKind::Import(index as u32),
             };
             for name in import.path.split('.') {
+                self.record(name, site, remove);
+            }
+        }
+        for (index, link) in unit.doc_references.iter().enumerate() {
+            if index.is_multiple_of(256) {
+                budget.check()?;
+            }
+            let site = SourceRef {
+                file,
+                kind: SourceRefKind::Javadoc(index as u32),
+            };
+            for name in link
+                .text
+                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+            {
                 self.record(name, site, remove);
             }
         }

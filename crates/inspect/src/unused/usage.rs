@@ -266,22 +266,15 @@ pub(super) fn unreferenced(
 pub(super) struct CallContexts<'a> {
     project: &'a Project,
     file: u32,
-    text: &'a str,
     root: tree_sitter::Node<'a>,
     caller: Option<(u32, tree_sitter::Tree)>,
 }
 
 impl<'a> CallContexts<'a> {
-    pub(super) fn new(
-        project: &'a Project,
-        file: u32,
-        text: &'a str,
-        root: tree_sitter::Node<'a>,
-    ) -> Self {
+    pub(super) fn new(project: &'a Project, file: u32, root: tree_sitter::Node<'a>) -> Self {
         Self {
             project,
             file,
-            text,
             root,
             caller: None,
         }
@@ -423,48 +416,5 @@ pub(super) fn return_value_never_used(
             return Ok(false);
         }
     }
-    // Mirrors IDEA's `UnusedReturnValueLocalInspection.checkMethod`: Javadoc `{@link #name(...)}`
-    // / `@see #name(...)` references to this overload are non-`PsiReferenceExpression` usages
-    // in `UnusedSymbolUtil.processUsages`, causing the inspection callback to return `false`.
-    Ok(!has_javadoc_overload_link(contexts.text, s))
-}
-
-fn has_javadoc_overload_link(src: &str, s: &Symbol) -> bool {
-    let needle = format!("#{}(", s.name);
-    if !src.contains(&needle) {
-        return false;
-    }
-    let expected_params: Vec<&str> = s
-        .params
-        .iter()
-        .map(|p| {
-            let raw = p.ty.split('<').next().unwrap_or(&p.ty).trim();
-            raw.rsplit('.').next().unwrap_or(raw)
-        })
-        .collect();
-    let mut cursor = 0;
-    while let Some(rel) = src[cursor..].find(&needle) {
-        let after = cursor + rel + needle.len();
-        cursor = after;
-        let Some(close) = src[after..].find(')') else {
-            break;
-        };
-        let raw_args = src[after..after + close].trim();
-        let link_params: Vec<&str> = if raw_args.is_empty() {
-            Vec::new()
-        } else {
-            raw_args
-                .split(',')
-                .map(|part| {
-                    let t = part.split_whitespace().next().unwrap_or("").trim();
-                    let t = t.split('<').next().unwrap_or(t);
-                    t.rsplit('.').next().unwrap_or(t)
-                })
-                .collect()
-        };
-        if link_params == expected_params {
-            return true;
-        }
-    }
-    false
+    Ok(true)
 }

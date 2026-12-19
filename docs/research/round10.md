@@ -84,3 +84,7 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 * 在放开普通注解的检查后，先逐条记录新增误报。单独探测的工程含无调用的普通导入、静态单成员导入、按需导入、嵌套类和不同包中的同名成员。IDEA 会保留被导入的类和限定类。按需导入本身不引用单个成员。单成员静态导入命中同名的两个静态重载，同名实例方法仍告警。
 * `UnusedSymbolUtil.weAreSureThereAreNoUsages` 对已做本地检查的文件使用 ignoreFile。跨文件经 `JavaFindUsagesHelper` 搜索，方法默认既不搜索所有重载，也不把实现声明本身当作使用。`PsiImportStaticReferenceElementImpl.isReferenceTo` 逐个比较 multiResolve 的结果。`StaticImportResolveProcessor`（`894950f4c796`）只接收静态成员，字段和嵌套类按各自继承关系去掉被遮蔽的候选，方法单独保留。另一个工程验证了通过子类导入父类重载和同名静态方法、字段遮蔽以及同文件导入的区别。
 * `UnusedReturnValueLocalInspection.checkMethod` 处理所有使用点。一个独立静态导入即使仅配合丢弃返回值的调用，仍会阻止该警告。对照中同名的普通代码片段不阻止警告。
+
+* `JavaDocParser.parseDataItem` 把 link、linkplain、value、块级 see 交给成员解析，throws、exception、provides、uses 和行内 inheritDoc 使用类型引用。code、literal、普通注释和带引号的 see 不产生同样的引用。跨文件搜到悬空和方法体内的 Javadoc，因此索引范围包含全部 Javadoc 注释。
+* `LocalRefUseInfo.Builder` 本地访问 Java 类型引用，普通 Javadoc 成员链接没有对应的 Java 表达式。本地的 #method、#field 不能阻止未用声明告警，而指向另一个类的引用有效。类或方法内部的自身引用会在 registerLocalRef 排除。检查返回值时不忽略当前文件，两次搜索的范围有意不同。
+* `PsiDocMethodOrFieldRef` 先找字段，未写参数列表时返回同名方法集合。`isReferenceTo` 检查集合中每个元素。写了参数且使用带类型实参的类时要求签名相等，否则比较擦除签名。重写关系排除父方法。`MethodTextOccurrenceProcessor`（`18255a8218b6`）对唯一解析的实例方法还检查目标是否为它的父签名。相同方法名只出现在实现声明上时不算引用。显示文档时 `JavaDocUtil.findReferencedMember` 省略括号的选择顺序为字段、内部类、首个同名方法，地址用实际声明，显示标签保留用户写的参数形式。

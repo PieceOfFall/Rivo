@@ -10,6 +10,7 @@ mod casts;
 mod constructors;
 mod conversion;
 mod dispatch;
+mod doc_links;
 mod exceptions;
 mod functional;
 mod hierarchy;

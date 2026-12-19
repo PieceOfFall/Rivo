@@ -30,6 +30,17 @@ impl Resolver<'_> {
             }
             let unit = db.unit(site.file);
             match site.kind {
+                SourceRefKind::Javadoc(index) => {
+                    // LocalRefUseInfo visits class references but not the
+                    // method-or-field reference inside a documentation tag.
+                    if local && local_checked && !symbol.kind.is_type() {
+                        continue;
+                    }
+                    let reference = &unit.doc_references[index as usize];
+                    if self.doc_references(site.file, reference, target, budget)? {
+                        return Ok(true);
+                    }
+                }
                 SourceRefKind::Import(index) => {
                     if local && local_checked {
                         continue;

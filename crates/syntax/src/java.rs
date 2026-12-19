@@ -14,6 +14,9 @@ use tree_sitter::Node;
 pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Option<u32> {
     match node.kind() {
         "line_comment" | "block_comment" | "string_literal" | "character_literal" => {
+            if x.references && node.kind() == "block_comment" {
+                crate::javadoc::collect(x, node, owner);
+            }
             let kind = match node.kind() {
                 "string_literal" if x.text(node).starts_with("\"\"\"") => JavaText::TextBlock,
                 "string_literal" => JavaText::String,

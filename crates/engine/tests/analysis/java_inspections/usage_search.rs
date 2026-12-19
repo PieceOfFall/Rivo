@@ -104,3 +104,137 @@ class Imports {}",
     assert_eq!(unused(&engine, "Child").await?, []);
     Ok(())
 }
+
+macro_rules! samples {
+    ($($name:literal),+ $(,)?) => {
+        &[$((concat!($name, ".java"), include_str!(concat!("../../../../../tests/fixtures/inspections/usage_search/",$name,".java")))),+]
+    };
+}
+
+#[tokio::test]
+async fn local_doc_links_reference_types_but_do_not_keep_members_alive() -> Result<()> {
+    let (_root, engine) = workspace(samples!("Local"))?;
+    assert_eq!(
+        unused(&engine, "Local").await?,
+        [
+            (5, 14),
+            (6, 29),
+            (8, 17),
+            (9, 17),
+            (10, 17),
+            (11, 17),
+            (12, 17),
+            (13, 17),
+            (14, 17),
+            (15, 17),
+            (16, 18),
+            (18, 17)
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn external_doc_references_distinguish_literals_fields_name_only_and_signatures() -> Result<()>
+{
+    let (_root, engine) = workspace(samples!("Members", "Site"))?;
+    assert_eq!(
+        unused(&engine, "Members").await?,
+        [
+            (5, 29),
+            (7, 17),
+            (12, 17),
+            (13, 17),
+            (16, 17),
+            (18, 17),
+            (21, 17),
+            (23, 17)
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_generic_arguments_require_equal_signatures_and_raw_arguments_use_erasure()
+-> Result<()> {
+    let (_root, engine) = workspace(samples!("Linked", "References", "Extra"))?;
+    assert_eq!(
+        unused(&engine, "Linked").await?,
+        [
+            (4, 17),
+            (5, 17),
+            (15, 17),
+            (16, 18),
+            (17, 17),
+            (20, 17),
+            (21, 17),
+            (22, 17)
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn link_qualifier_can_inherit_a_method_and_an_override_alone_is_not_a_usage() -> Result<()> {
+    let (_root, engine) = workspace(samples!("Parent", "Subclass", "UseChild"))?;
+    assert_eq!(
+        unused(&engine, "Parent").await?,
+        [(3, 17), (5, 17), (7, 17)]
+    );
+    assert_eq!(unused(&engine, "Subclass").await?, []);
+    Ok(())
+}
+
+#[tokio::test]
+async fn discarded_return_values_include_local_and_global_links_and_static_imports() -> Result<()> {
+    let (_root, engine) = workspace(samples!("Callee", "Caller"))?;
+    let rows = findings(&engine, "Callee", "warning").await?;
+    assert_eq!(
+        at(&rows, "UnusedReturnValue"),
+        [(6, 23), (9, 23)],
+        "{rows:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn editing_only_a_consumer_replaces_both_kinds_of_usage_in_the_live_index() -> Result<()> {
+    let (root, engine) = workspace(&[
+        ("Client.java", "package tester; class Client {}"),
+        (
+            "Api.java",
+            "package tester;
+public class Api {
+    public static void first() {}
+    public static void second() {}
+    public static void third() {}
+}",
+        ),
+    ])?;
+    assert_eq!(
+        unused(&engine, "Api").await?,
+        [(2, 14), (3, 24), (4, 24), (5, 24)]
+    );
+    for (source, expected) in [
+        (
+            "import static tester.Api.first;\n/** {@link Api#second()} */",
+            vec![(5, 24)],
+        ),
+        (
+            "import static tester.Api.third;\n/** {@code Api#second()} */",
+            vec![(3, 24), (4, 24)],
+        ),
+        ("/** @see Api#first() */", vec![(4, 24), (5, 24)]),
+        (
+            "/* Api#first() */",
+            vec![(2, 14), (3, 24), (4, 24), (5, 24)],
+        ),
+    ] {
+        std::fs::write(
+            root.path().join("src/tester/Client.java"),
+            format!("package tester;\n{source}\nclass Client {{}}"),
+        )?;
+        assert_eq!(unused(&engine, "Api").await?, expected, "{source}");
+    }
+    Ok(())
+}

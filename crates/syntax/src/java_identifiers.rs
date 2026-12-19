@@ -117,6 +117,11 @@ fn expression(expr: &mut Expr) {
 
 pub(super) fn normalize(unit: &mut Unit, budget: &Budget) -> Result<()> {
     decode(&mut unit.package);
+    for site in &mut unit.doc_references {
+        if let Cow::Owned(normalized) = java_identifier(&site.text) {
+            site.text = normalized.into_boxed_str();
+        }
+    }
     for import in &mut unit.imports {
         decode(&mut import.path);
     }

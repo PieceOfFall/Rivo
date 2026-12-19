@@ -308,6 +308,7 @@ pub struct Unit {
     /// declaration id. The source index never persists library signatures.
     #[serde(skip)]
     pub binary_methods: Vec<BinaryMethod>,
+    pub doc_references: Vec<crate::javadoc::DocReference>,
     pub(crate) java_text: Vec<(Range<u32>, JavaText)>,
     pub(crate) owner_positions: Box<[(u32, u32)]>,
     pub(crate) type_attrs: std::collections::BTreeMap<u32, TypeAnnotations>,
@@ -375,6 +376,7 @@ impl Unit {
             binary_source: None,
             binary_version: None,
             binary_methods: Vec::new(),
+            doc_references: Vec::new(),
             java_text: Vec::new(),
             owner_positions: Box::default(),
             type_attrs: Default::default(),
@@ -492,6 +494,7 @@ impl Unit {
     /// Keep declarations from a source attachment without its internal call graph.
     pub fn discard_references(&mut self) {
         self.refs = Vec::new();
+        self.doc_references = Vec::new();
         self.lookups = Vec::new();
         self.simple_bodies = Vec::new();
         self.functions = Vec::new();

@@ -1,0 +1,219 @@
+//! Java doc references are polyvariant. Usage search examines all matches,
+//! while the documentation provider displays a single navigation target.
+use super::{Bindings, Resolver, Ty, types::split_generics};
+use crate::SymbolId;
+use anyhow::Result;
+use rivo_core::Budget;
+use rivo_syntax::{
+    Kind,
+    javadoc::{DocReference, Link},
+};
+
+/// Drop a parameter's optional name without splitting inside a generic type.
+pub(crate) fn doc_parameter(raw: &str) -> (&str, &str) {
+    let raw = raw.trim();
+    if let Some((ty, name)) = raw.rsplit_once(char::is_whitespace)
+        && !ty.trim_end().ends_with(['<', ','])
+        && !name.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
+    {
+        (ty.trim_end(), name)
+    } else {
+        (raw, "")
+    }
+}
+
+impl Resolver<'_> {
+    pub(crate) fn doc_class(
+        &self,
+        file: u32,
+        context: Option<u32>,
+        qualifier: &str,
+    ) -> Option<SymbolId> {
+        match qualifier {
+            "" | "this" | "super" => {
+                let class = SymbolId {
+                    file,
+                    local: self.db.unit(file).enclosing_type(context)? as u32,
+                };
+                if qualifier == "super" {
+                    self.direct_super_types(class)
+                        .into_iter()
+                        .filter_map(|(_, id)| id)
+                        .find(|&id| self.db.symbol(id).kind == Kind::Class)
+                } else {
+                    Some(class)
+                }
+            }
+            _ => self.class(&self.ty(file, context, qualifier, &Bindings::new())),
+        }
+    }
+
+    fn doc_signature(&self, file: u32, context: Option<u32>, parameters: &str) -> Vec<Ty> {
+        split_generics(parameters)
+            .into_iter()
+            .map(|p| self.ty(file, context, doc_parameter(p).0, &Bindings::new()))
+            .collect()
+    }
+
+    fn doc_signature_matches(&self, id: SymbolId, args: &[Ty], bindings: &Bindings) -> bool {
+        let method = self.db.symbol(id);
+        if method.params.len() != args.len() {
+            return false;
+        }
+        let strict = args.iter().any(|ty| ty.dims == 0 && !ty.args.is_empty());
+        method.params.iter().zip(args).all(|(p, expected)| {
+            let actual = self.ty(id.file, Some(id.local), &p.ty, bindings);
+            if actual.unknown() || expected.unknown() {
+                return false;
+            }
+            if strict {
+                return actual == *expected;
+            }
+            let name = self
+                .erased_variable(id, &actual.name)
+                .unwrap_or(actual.name);
+            name == expected.name && actual.dims == expected.dims
+        })
+    }
+
+    /// Search the referring class, its inherited declarations and finally
+    /// enclosing classes. PSI resolves #field before looking for a method.
+    /// The provider also checks nested classes when producing a hyperlink.
+    pub(crate) fn doc_members(
+        &self,
+        file: u32,
+        context: Option<u32>,
+        scope: SymbolId,
+        link: Link<'_>,
+        for_display: bool,
+        budget: &Budget,
+    ) -> Result<Vec<SymbolId>> {
+        let Some(name) = link.member else {
+            return Ok(Vec::new());
+        };
+        let signature = link
+            .parameters
+            .map(|params| self.doc_signature(file, context, params));
+        let db = self.db;
+        let named = db.named(name);
+        let mut current = Some(scope);
+        while let Some(class) = current {
+            budget.check()?;
+            let mut methods = Vec::new();
+            let mut inner = None;
+            for (owner, ty, _) in self.lineage(&self.declaration_type(class)) {
+                let first = named.partition_point(|id| id.file < owner.file);
+                let candidates = named[first..].iter().take_while(|id| id.file == owner.file);
+                let bindings = std::cell::OnceCell::new();
+                for (i, &id) in candidates.enumerate() {
+                    if i.is_multiple_of(128) {
+                        budget.check()?;
+                    }
+                    let s = db.symbol(id);
+                    if s.owner != Some(owner.local) {
+                        continue;
+                    }
+                    if signature.is_none() && matches!(s.kind, Kind::Field | Kind::Constant) {
+                        return Ok(vec![id]);
+                    }
+                    if for_display && signature.is_none() && s.kind.is_type() && inner.is_none() {
+                        inner = Some(id);
+                    }
+                    if !s.kind.callable() || (s.kind == Kind::Constructor && owner != class) {
+                        continue;
+                    }
+                    if let Some(args) = &signature
+                        && !self.doc_signature_matches(
+                            id,
+                            args,
+                            bindings.get_or_init(|| self.class_params(owner, &ty)),
+                        )
+                    {
+                        continue;
+                    }
+                    // Suppress inherited copies, not unrelated overloads.
+                    if owner == class || !methods.iter().any(|&child| self.overrides(child, id)) {
+                        methods.push(id);
+                    }
+                }
+            }
+            if let Some(inner) = inner {
+                return Ok(vec![inner]);
+            }
+            if !methods.is_empty() {
+                return Ok(methods);
+            }
+            if name == db.symbol(class).name && signature.as_ref().is_none_or(Vec::is_empty) {
+                return Ok(vec![class]);
+            }
+            current = db.owner_type(class);
+        }
+        Ok(Vec::new())
+    }
+
+    pub(super) fn doc_references(
+        &self,
+        file: u32,
+        site: &DocReference,
+        target: SymbolId,
+        budget: &Budget,
+    ) -> Result<bool> {
+        let db = self.db;
+        let symbol = db.symbol(target);
+        let Some(link) = Link::parse(&site.text) else {
+            return Ok(false);
+        };
+        if symbol.kind.is_type() {
+            // LocalRefUseInfo.Builder.registerLocalRef ignores self-references.
+            if target.file == file
+                && (site.context == Some(target.local) || symbol.extent.contains(&site.start))
+            {
+                return Ok(false);
+            }
+            if !matches!(link.qualifier, "" | "this" | "super")
+                && let Some(class) = self.doc_class(file, site.context, link.qualifier)
+            {
+                if target == class {
+                    return Ok(true);
+                }
+                // A qualified nested name references its explicitly written
+                // outer types. A simple imported name does not.
+                let mut rest = link.qualifier;
+                let mut current = class;
+                while let Some((prefix, _)) = rest.rsplit_once('.')
+                    && let Some(outer) = db.owner_type(current)
+                {
+                    if outer == target && prefix.rsplit('.').next() == Some(symbol.name.as_str()) {
+                        return Ok(true);
+                    }
+                    current = outer;
+                    rest = prefix;
+                }
+            }
+            if let Some(params) = link.parameters {
+                let mut types = self.doc_signature(file, site.context, params);
+                while let Some(mut ty) = types.pop() {
+                    ty.dims = 0;
+                    if self.class(&ty) == Some(target) {
+                        return Ok(true);
+                    }
+                    types.extend(ty.args);
+                }
+            }
+            return Ok(false);
+        }
+        if link.member != Some(symbol.name.as_str()) {
+            return Ok(false);
+        }
+        let Some(scope) = self.doc_class(file, site.context, link.qualifier) else {
+            return Ok(false);
+        };
+        let matches = self.doc_members(file, site.context, scope, link, false, budget)?;
+        // The Java searcher can also follow an unambiguous virtual
+        // reference back to the signature it implements.
+        Ok(matches.contains(&target) || matches.len() == 1 && self.overrides(matches[0], target))
+    }
+}

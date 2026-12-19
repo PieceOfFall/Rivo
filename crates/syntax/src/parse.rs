@@ -61,6 +61,7 @@ pub(crate) struct Extractor<'s> {
     pub src: &'s str,
     pub unit: Unit,
     pub references: bool,
+    pub pending_doc: Option<(u32, u32, usize)>,
 }
 impl<'s> Extractor<'s> {
     pub fn text(&self, node: Node<'_>) -> &'s str {
@@ -127,6 +128,18 @@ impl<'s> Extractor<'s> {
     }
     pub fn add(&mut self, symbol: Symbol) -> u32 {
         let id = self.unit.symbols.len() as u32;
+        // A declaration can own a leading doc comment even though the
+        // comment was visited first. Dangling comments keep lexical scope.
+        if let Some((line, column, first)) = self.pending_doc.take()
+            && (
+                symbol.declaration.start_line,
+                symbol.declaration.start_column,
+            ) == (line, column)
+        {
+            for site in &mut self.unit.doc_references[first..] {
+                site.context = Some(id);
+            }
+        }
         self.unit.symbols.push(symbol);
         id
     }
@@ -155,6 +168,7 @@ fn extract_unit(lang: Lang, source: &str, budget: &Budget, references: bool) -> 
         binary_source: None,
         binary_version: None,
         binary_methods: Vec::new(),
+        doc_references: Vec::new(),
         java_text: Vec::new(),
         owner_positions: if lang == Lang::Java {
             crate::java::visits::index(tree.root_node(), source, budget)?
@@ -180,6 +194,7 @@ fn extract_unit(lang: Lang, source: &str, budget: &Budget, references: bool) -> 
         src: source,
         unit,
         references,
+        pending_doc: None,
     };
     // Keep the parent alongside the declaration scope. Asking Tree-sitter
     // for Node::parent() on every visit walks from the root each time.
