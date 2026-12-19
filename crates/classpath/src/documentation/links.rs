@@ -4,7 +4,7 @@
 use super::{Budget, Catalog, Result, Unit, decode_descriptor_params, qualify};
 use crate::classfile;
 use anyhow::{Context, ensure};
-use rivo_java::documentation::{DocClass, DocLibrary, DocMethod};
+use rivo_java::documentation::{DocClass, DocLibrary, DocMethod, MethodComment};
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 #[derive(Default)]
@@ -26,14 +26,20 @@ impl Cache {
 
 pub(super) struct Library<'a> {
     catalog: Option<&'a Catalog>,
+    sdk: &'a crate::sdk_sources::Sources,
     budget: &'a Budget,
     cache: RefCell<Cache>,
 }
 
 impl<'a> Library<'a> {
-    pub fn new(catalog: Option<&'a Catalog>, budget: &'a Budget) -> Self {
+    pub fn new(
+        catalog: Option<&'a Catalog>,
+        sdk: &'a crate::sdk_sources::Sources,
+        budget: &'a Budget,
+    ) -> Self {
         Self {
             catalog,
+            sdk,
             budget,
             cache: RefCell::default(),
         }
@@ -70,7 +76,11 @@ impl<'a> Library<'a> {
         if header.name.replace(['/', '$'], ".") != owner {
             return Ok(None);
         }
-        let mut class = DocClass::default();
+        let mut class = DocClass {
+            interface: header.flags & 0x0200 != 0,
+            signature: header.signature.map(str::to_owned),
+            ..DocClass::default()
+        };
         for parent in &header.parents {
             cache.charge(parent.len())?;
             class.parents.push(parent.replace(['/', '$'], "."));
@@ -119,6 +129,8 @@ impl<'a> Library<'a> {
                     && last.qualifiers.iter().all(|q| q.arguments.is_empty());
             }
             class.methods.push(DocMethod {
+                descriptor: m.descriptor.to_owned(),
+                flags: m.flags,
                 name: name.to_owned(),
                 parameters,
                 ellipsis,
@@ -152,6 +164,68 @@ impl DocLibrary for Library<'_> {
 
     fn package(&self, name: &str) -> bool {
         self.catalog.is_some_and(|c| c.classes.has_package(name))
+    }
+
+    fn comment(&self, owner: &str, method: &DocMethod) -> Result<Option<MethodComment>> {
+        self.budget.check()?;
+        let Some(catalog) = self.catalog else {
+            return Ok(None);
+        };
+        let mut primary = owner;
+        let location = loop {
+            if let Some(loc) = catalog.get(primary) {
+                break loc;
+            }
+            let Some((outer, _)) = primary.rsplit_once('.') else {
+                return Ok(None);
+            };
+            primary = outer;
+        };
+        let extract = |unit: &Unit, text: &str| -> Option<MethodComment> {
+            let class = unit
+                .symbols
+                .iter()
+                .enumerate()
+                .find(|(i, s)| s.kind.is_type() && unit.fqn(*i) == owner)?
+                .0;
+            let signatures = crate::source_signature::Signatures::new(catalog, unit);
+            let selected = unit.symbols.iter().find(|candidate| {
+                candidate.owner == Some(class as u32)
+                    && candidate.kind == rivo_syntax::Kind::Method
+                    && candidate.name == method.name
+                    && signatures.matches(candidate, &method.descriptor)
+            })?;
+            let raw = rivo_syntax::javadoc::attached(
+                unit,
+                text,
+                selected.extent.start as usize,
+                catalog.sdk_release,
+            )?;
+            Some(MethodComment {
+                parameters: selected.params.iter().map(|p| p.name.clone()).collect(),
+                type_parameters: selected.type_params.clone(),
+                raw,
+            })
+        };
+        if catalog.archives.roots[location.root].sdk() {
+            if let Some(doc) = self.sdk.read(primary, self.budget)? {
+                return Ok(extract(&doc.unit, &doc.text));
+            }
+            return Ok(None);
+        }
+        if location.binary() {
+            return Ok(None);
+        }
+        let Ok(bytes) = catalog.archives.content(location, self.budget) else {
+            self.budget.check()?;
+            return Ok(None);
+        };
+        self.cache.borrow_mut().charge(bytes.len())?;
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            return Ok(None);
+        };
+        let unit = rivo_syntax::parse_library(rivo_syntax::Lang::Java, text, self.budget)?;
+        Ok(extract(&unit, text))
     }
 
     fn declaration(&self, owner: &str) -> Result<Option<Arc<DocClass>>> {

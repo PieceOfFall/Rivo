@@ -38,11 +38,10 @@ impl Sections {
 
     fn multiple(&mut self, heading: &str, tags: &[String], d: &Doc<'_>) -> Result<()> {
         if !tags.is_empty() {
-            let values = tags
-                .iter()
-                .map(|tag| markup::render(tag, d))
-                .collect::<Result<Vec<_>>>()?;
-            self.paragraph(heading, &values.join(", "))?;
+            self.row(
+                heading,
+                &markup::paragraph(tags.iter().map(String::as_str), d)?,
+            )?;
         }
         Ok(())
     }
@@ -53,12 +52,7 @@ impl Comment {
         let Some(value) = self.params.get(name) else {
             return Ok(None);
         };
-        let text = markup::render(value, d)?;
-        Ok(Some(if text.is_empty() {
-            format!("`{name}`")
-        } else {
-            format!("`{name}` – {text}")
-        }))
+        Ok(Some(markup::parameter(name, value, d)?))
     }
 
     fn parameters(&self, rows: &mut Sections, d: &Doc<'_>) -> Result<()> {
@@ -126,7 +120,7 @@ impl Comment {
     fn api(&self, rows: &mut Sections, d: &Doc<'_>) -> Result<()> {
         for (key, heading) in API {
             if let Some((_, value)) = self.other.iter().find(|(name, _)| name == key) {
-                rows.paragraph(heading, &markup::render(value, d)?)?;
+                rows.row(heading, &markup::paragraph([value.as_str()], d)?)?;
             }
         }
         Ok(())
@@ -167,12 +161,12 @@ impl Comment {
             self.api(&mut rows, d)?;
         }
         if let Some(value) = &self.deprecated {
-            rows.paragraph("Deprecated", &markup::render(value, d)?)?;
+            rows.row("Deprecated", &markup::paragraph([value.as_str()], d)?)?;
         }
         if callable {
             self.parameters(&mut rows, d)?;
             if self.has_return_tag || !self.returns.is_empty() {
-                rows.paragraph("Returns:", &markup::render(&self.returns, d)?)?;
+                rows.row("Returns:", &markup::paragraph([self.returns.as_str()], d)?)?;
             }
             self.exceptions(&mut rows, d)?;
         }
@@ -181,7 +175,7 @@ impl Comment {
             self.see_also(&mut rows, d)?;
         }
         if let Some(value) = &self.version {
-            rows.paragraph("Version:", &markup::render(value, d)?)?;
+            rows.row("Version:", &markup::paragraph([value.as_str()], d)?)?;
         }
         rows.multiple("Author:", &self.authors, d)?;
         if callable {
@@ -196,7 +190,7 @@ impl Comment {
             {
                 continue;
             }
-            rows.paragraph(name, &markup::render(value, d)?)?;
+            rows.row(name, &markup::paragraph([value.as_str()], d)?)?;
         }
 
         let mut text = String::new();

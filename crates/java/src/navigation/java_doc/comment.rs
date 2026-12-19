@@ -1,12 +1,13 @@
 //! Javadoc section parsing and inheritance by parameter slot. A method can
 //! change parameter names while retaining its inherited contract.
+mod inherit;
 mod links;
 mod markup;
 use links::{format_link_tag, format_see_tag};
 mod sections;
 use super::{Doc, code_link};
 use crate::SymbolId;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rivo_syntax::Kind;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,10 +50,14 @@ impl Comment {
             let body = tag.body.trim();
             match tag.name {
                 "param" => {
-                    let (name, text) = body.split_once(char::is_whitespace).unwrap_or((body, ""));
+                    let (name, text) = tag
+                        .body
+                        .trim_start()
+                        .split_once(char::is_whitespace)
+                        .unwrap_or((body, ""));
                     doc.params
                         .entry(name.to_owned())
-                        .or_insert_with(|| text.trim().to_owned());
+                        .or_insert_with(|| text.trim_start().to_owned());
                 }
                 "return" => {
                     if !doc.has_return_tag {
@@ -89,24 +94,6 @@ impl Comment {
     }
 }
 
-fn fill(local: &mut String, parent: &str, remaining: &mut usize) -> Result<()> {
-    let empty = local.trim().is_empty();
-    let copies = if empty {
-        1
-    } else {
-        local.matches("{@inheritDoc}").count()
-    };
-    *remaining = remaining
-        .checked_sub(copies.saturating_mul(parent.len()))
-        .context("Inherited Javadoc exceeds 1 MiB")?;
-    if empty {
-        *local = parent.to_owned();
-    } else if copies > 0 {
-        *local = local.replace("{@inheritDoc}", parent);
-    }
-    Ok(())
-}
-
 impl Doc<'_> {
     pub(super) fn comment(&self) -> Result<Comment> {
         let s = self.db.symbol(self.id);
@@ -133,189 +120,15 @@ impl Doc<'_> {
             }
             return Ok(doc);
         }
-        let owner_is_interface = self
-            .db
-            .owner_type(self.id)
-            .is_some_and(|owner| self.db.symbol(owner).kind == Kind::Interface);
-        let mut remaining: usize = 1_048_576;
-        let mut seen_owners = BTreeSet::new();
-        let mut base_entries: Vec<(String, String)> = Vec::new();
-        let mut override_entries: Vec<(String, String)> = Vec::new();
-        for (i, &id) in self.db.named(&s.name).iter().enumerate() {
-            if i % 64 == 0 {
-                self.budget.check()?;
-            }
-            if base_entries.len() + override_entries.len() >= 32 {
-                break;
-            }
-            if !self.resolver.overrides(self.id, id) {
-                continue;
-            }
-            let Some(owner) = self.db.owner_type(id) else {
-                continue;
-            };
-            let origin = self.db.symbol(id);
-            let parent = self.db.symbol(owner);
-            let class = self.db.fqn(owner);
-            seen_owners.insert(class.clone());
-            let file = &self.db.files[id.file as usize];
-            let src = file.checked_text(self.project)?;
-            let comment = Comment::parse(
-                &rivo_syntax::javadoc::attached(
-                    &file.unit,
-                    &src,
-                    origin.extent.start as usize,
-                    self.db.release(id.file),
-                )
-                .unwrap_or_default(),
-                self.db.release(id.file),
-            );
-            if !has_local_desc && doc.copied_from.is_none() && !comment.text.trim().is_empty() {
-                remaining = remaining
-                    .checked_sub(comment.text.len())
-                    .context("Inherited Javadoc exceeds 1 MiB")?;
-                doc.copied_from = Some((
-                    if parent.kind == Kind::Interface {
-                        CopiedFrom::Interface
-                    } else {
-                        CopiedFrom::Class
-                    },
-                    parent.name.clone(),
-                    class.clone(),
-                    comment.text.clone(),
-                ));
-            } else if has_local_desc {
-                fill(&mut doc.text, &comment.text, &mut remaining)?;
-            }
-            fill(&mut doc.returns, &comment.returns, &mut remaining)?;
-            for (p, original) in s.params.iter().zip(&origin.params) {
-                if let Some(inherited) = comment.params.get(&original.name) {
-                    fill(
-                        doc.params.entry(p.name.clone()).or_default(),
-                        inherited,
-                        &mut remaining,
-                    )?;
-                }
-            }
-            for (tp, original_tp) in s.type_params.iter().zip(&origin.type_params) {
-                let src_key = format!("<{original_tp}>");
-                if let Some(inherited) = comment.params.get(&src_key) {
-                    let dst_key = format!("<{tp}>");
-                    fill(
-                        doc.params.entry(dst_key).or_default(),
-                        inherited,
-                        &mut remaining,
-                    )?;
-                }
-            }
-            let is_abstract = parent.kind == Kind::Interface || origin.has_flag("abstract");
-            let kind = if parent.kind == Kind::Interface {
-                "interface"
-            } else {
-                "class"
-            };
-            let target = self.method_target(id, &class);
-            let entry = format!(
-                "{} in {kind} {}",
-                code_link(&s.name, &target),
-                code_link(&parent.name, &class)
-            );
-            if is_abstract && !owner_is_interface {
-                base_entries.push((parent.name.clone(), entry));
-            } else if owner_is_interface == is_abstract {
-                override_entries.push((parent.name.clone(), entry));
-            }
+        if let Some(owner) = self.db.owner_type(self.id) {
+            self.inherited(owner, &mut doc)?;
         }
-        // Also search external library / SDK super-types (`Specified by:` / `Overrides:` /
-        // inherited Javadoc from JDK `src.zip` or library source attachments).
-        if base_entries.len() + override_entries.len() < 32
-            && let Some(owner) = self.db.owner_type(self.id)
-        {
-            let external_parents = self.external_parent_fqns(owner);
-            if !external_parents.is_empty() {
-                for ext in (self.external_supers)(&external_parents, &s.name, s.params.len()) {
-                    if base_entries.len() + override_entries.len() >= 32 {
-                        break;
-                    }
-                    if !seen_owners.insert(ext.owner_fqn.clone()) {
-                        continue;
-                    }
-                    // Only fall back to implicit `java.lang.Object` when no closer concrete
-                    // superclass already overrides the method.
-                    if ext.owner_fqn == "java.lang.Object" && !override_entries.is_empty() {
-                        continue;
-                    }
-                    if let Some(raw_doc) = &ext.raw_doc {
-                        let comment = Comment::parse(raw_doc, self.db.release(self.id.file));
-                        if !has_local_desc
-                            && doc.copied_from.is_none()
-                            && !comment.text.trim().is_empty()
-                        {
-                            remaining = remaining
-                                .checked_sub(comment.text.len())
-                                .context("Inherited Javadoc exceeds 1 MiB")?;
-                            doc.copied_from = Some((
-                                if ext.owner_is_interface {
-                                    CopiedFrom::Interface
-                                } else {
-                                    CopiedFrom::Class
-                                },
-                                ext.owner_simple.clone(),
-                                ext.owner_fqn.clone(),
-                                comment.text.clone(),
-                            ));
-                        } else if has_local_desc {
-                            fill(&mut doc.text, &comment.text, &mut remaining)?;
-                        }
-                        fill(&mut doc.returns, &comment.returns, &mut remaining)?;
-                        for (p, original_name) in s.params.iter().zip(&ext.param_names) {
-                            if let Some(inherited) = comment.params.get(original_name) {
-                                fill(
-                                    doc.params.entry(p.name.clone()).or_default(),
-                                    inherited,
-                                    &mut remaining,
-                                )?;
-                            }
-                        }
-                    }
-                    let is_abstract = ext.method_is_abstract;
-                    let kind = if ext.owner_is_interface {
-                        "interface"
-                    } else {
-                        "class"
-                    };
-                    let target = format!(
-                        "{}#{}({})",
-                        ext.owner_fqn,
-                        s.name,
-                        ext.param_types.join(", ")
-                    );
-                    let entry = format!(
-                        "{} in {kind} {}",
-                        code_link(&s.name, &target),
-                        code_link(&ext.owner_simple, &ext.owner_fqn)
-                    );
-                    if is_abstract && !owner_is_interface {
-                        base_entries.push((ext.owner_simple, entry));
-                    } else if owner_is_interface == is_abstract {
-                        override_entries.push((ext.owner_simple, entry));
-                    }
-                }
-            }
-        }
-        // Mirrors `JavaDocInfoGenerator.generateDocInfoCore`: if a getter/setter has no own
-        // description and no inherited super-method description, copy Javadoc from its backing field.
         if !has_local_desc
             && doc.copied_from.is_none()
-            && let Some((field_name, field_target, field_doc)) =
-                self.getter_or_setter_field_doc()?
+            && let Some((name, target, value)) = self.getter_or_setter_field_doc()?
         {
-            doc.copied_from = Some((CopiedFrom::Field, field_name, field_target, field_doc));
+            doc.copied_from = Some((CopiedFrom::Field, name, target, value));
         }
-        base_entries.sort_by(|a, b| a.0.cmp(&b.0));
-        override_entries.sort_by(|a, b| a.0.cmp(&b.0));
-        doc.bases = base_entries.into_iter().map(|(_, e)| e).collect();
-        doc.overrides = override_entries.into_iter().map(|(_, e)| e).collect();
         Ok(doc)
     }
 

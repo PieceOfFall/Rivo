@@ -13,9 +13,7 @@ use std::{
     path::Path,
 };
 
-use crate::documentation::{ExternalSuperMethod, NBSP, code_link, inferred, type_link};
-
-pub type ExternalSuperLookup<'a> = &'a dyn Fn(&[String], &str, usize) -> Vec<ExternalSuperMethod>;
+use crate::documentation::{NBSP, code_link, inferred, type_link};
 
 struct Doc<'a> {
     db: &'a Snapshot,
@@ -27,7 +25,6 @@ struct Doc<'a> {
     budget: &'a Budget,
     library: &'a dyn crate::documentation::DocLibrary,
     is_documented: &'a dyn Fn(&Unit, &str) -> Option<bool>,
-    external_supers: ExternalSuperLookup<'a>,
     in_file_scope: &'a dyn Fn(&str) -> bool,
 }
 
@@ -41,7 +38,6 @@ impl Snapshot {
         budget: &Budget,
         library: &dyn crate::documentation::DocLibrary,
         is_documented: &dyn Fn(&Unit, &str) -> Option<bool>,
-        external_supers: ExternalSuperLookup<'_>,
         in_file_scope: &dyn Fn(&str) -> bool,
     ) -> Result<Value> {
         let source = &self.files[d.symbol.file as usize];
@@ -68,7 +64,6 @@ impl Snapshot {
             budget,
             library,
             is_documented,
-            external_supers,
             in_file_scope,
         };
         let markdown = doc.render(d.parameter)?;

@@ -76,7 +76,11 @@ impl Signature {
         }
     }
 
-    fn from_platform(sig: &generics::Signature, args: &Bindings, raw: bool) -> Option<Self> {
+    pub(super) fn from_platform(
+        sig: &generics::Signature,
+        args: &Bindings,
+        raw: bool,
+    ) -> Option<Self> {
         let bindings = with_variables(args, sig.parameters.iter().map(|p| p.name.as_str()));
         let convert = |t: &generics::Type| platform::signature_type(t, &bindings);
         let bounds = sig
@@ -90,7 +94,7 @@ impl Signature {
 
     /// JLS 8.4.2 is asymmetric. A non-generic method may also implement
     /// the erasure of a generic declaration, never the other way around.
-    fn sub_of(&self, parent: &Self, r: &Resolver<'_>, context: SymbolId) -> bool {
+    pub(super) fn sub_of(&self, parent: &Self, r: &Resolver<'_>, context: SymbolId) -> bool {
         if self.inputs.len() != parent.inputs.len()
             || self.inputs.iter().chain(&parent.inputs).any(Ty::unknown)
         {
@@ -188,6 +192,24 @@ impl Resolver<'_> {
     }
 }
 
+/// Raw class variables are substituted by their erased leftmost bounds.
+/// Preserve their origin for erasure of the enclosing signature.
+pub(super) fn raw_bindings(parameters: &[generics::Parameter]) -> Bindings {
+    let mut args = Bindings::new();
+    for variable in parameters {
+        let mut erased = variable
+            .bounds
+            .first()
+            .and_then(|bound| platform::expand(bound, &args))
+            .filter(|ty| !ty.unknown())
+            .unwrap_or_else(|| Ty::named("Object"));
+        erased.identity = Identity::Raw;
+        erased.args.clear();
+        args.insert(variable.name.clone(), erased);
+    }
+    args
+}
+
 impl platform::View {
     pub(super) fn overridden<'a>(
         &'a self,
@@ -197,21 +219,12 @@ impl platform::View {
     ) -> impl Iterator<Item = &'a generics::Method> {
         let child = resolver.db.symbol(id);
         let is_static = child.has_flag("static");
-        let mut args = Cow::Borrowed(&self.args);
         let raw = self.args.is_empty() && !self.decl.parameters.is_empty();
-        if raw {
-            for variable in &self.decl.parameters {
-                let mut erased = variable
-                    .bounds
-                    .first()
-                    .and_then(|bound| platform::expand(bound, &args))
-                    .filter(|ty| !ty.unknown())
-                    .unwrap_or_else(|| Ty::named("Object"));
-                erased.identity = Identity::Raw;
-                erased.args.clear();
-                args.to_mut().insert(variable.name.clone(), erased);
-            }
-        }
+        let args = if raw {
+            Cow::Owned(raw_bindings(&self.decl.parameters))
+        } else {
+            Cow::Borrowed(&self.args)
+        };
         self.decl.super_methods(&child.name).filter(move |m| {
             m.is_static == is_static
                 && !(is_static && self.decl.interface)

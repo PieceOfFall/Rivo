@@ -21,6 +21,7 @@ pub(super) struct Markdown {
     text: String,
     pending: bool,
     ignore_space: bool,
+    paragraph: bool,
     pre: Option<usize>,
     quotes: usize,
     lists: Vec<usize>,
@@ -29,6 +30,18 @@ pub(super) struct Markdown {
 }
 
 impl Markdown {
+    /// JavaDocInfoHtmlPrinter starts a paragraph in the value cell
+    /// except for parameter rows. The HTML parser closes any remaining
+    /// open paragraph at the end of the cell.
+    pub fn paragraph_cell() -> Self {
+        Self {
+            text: "\n".into(),
+            paragraph: true,
+            ignore_space: true,
+            ..Self::default()
+        }
+    }
+
     pub fn check(&self) -> Result<()> {
         ensure!(
             self.text.len() <= MAX_OUTPUT,
@@ -43,6 +56,9 @@ impl Markdown {
         }
         while !self.tables.is_empty() {
             self.end_table();
+        }
+        if self.paragraph {
+            self.line();
         }
         self.check()?;
         Ok(self.text)
@@ -200,6 +216,17 @@ impl Markdown {
     pub fn tag(&mut self, tag: Tag<'_>) -> Result<()> {
         let name = tag.name.as_ref();
         let end = tag.closing;
+        match name {
+            "p" => self.paragraph = !end,
+            "ul" | "ol" | "li" | "pre" | "blockquote" | "div" | "dl" | "table" | "h1" | "h2"
+            | "h3" | "h4" | "h5" | "h6" | "hr" => {
+                if self.paragraph {
+                    self.line();
+                }
+                self.paragraph = false;
+            }
+            _ => {}
+        }
         match name {
             "blockquote" | "body" | "br" | "center" | "dd" | "dir" | "div" | "dl" | "dt"
             | "form" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "head" | "hr" | "html" | "li"

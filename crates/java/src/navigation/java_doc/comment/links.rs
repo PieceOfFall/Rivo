@@ -206,12 +206,7 @@ impl Doc<'_> {
                     {
                         continue;
                     }
-                    let mut args = m.parameters.join(", ");
-                    if m.ellipsis && args.ends_with("[]") {
-                        args.truncate(args.len() - 2);
-                        args.push_str("...");
-                    }
-                    let result = Target::method(format!("{class}#{name}({args})"));
+                    let result = Target::method(m.target(&class));
                     if signature.is_some() {
                         return Ok(Some(result));
                     }

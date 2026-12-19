@@ -140,3 +140,13 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 * [文档测试](../../crates/engine/tests/analysis/documentation/markup.rs)和[链接对照](../../crates/engine/tests/analysis/documentation/markup/links.rs)来自单独构造的 IDEA 17 / 21 语言级别工程。首次回放前分组确认公共接口失败，修复后 `cargo test -p rivo-engine --test analysis documentation:: --locked` 通过 39 项，`java_inspections::usage_search::` 通过 22 项。
 
 独立对照的八组 113 次 `get_symbol_info` 请求中，111 次完整一致。两处保留差异分别是块标签中 `</p>` 之后仍有文本时表格单元末尾的换行，以及 `@snippet` 中的符号链接。两个真实工程中相对前一版新增 10 与 7 次完整一致，没有丢掉原先一致的项。这一轮后 Jackson 为 50/60，Guava 为 20/60。
+
+### 继承的内容和父方法列表
+
+* 在 Java 17 工程中分别录制 48 个继承符号、31 个签名替换和分段继承符号，另做接口顺序互换与协变返回类型实验。`JavaDocInfoGenerator.generateMethodJavaDoc` 与 `JavaSuperTypeSearchUtil.automaticSupertypeSearch`（`decc532f5e71`）按描述、参数位置、类型参数位置和返回标签分别寻找来源。先遍历父类，再按声明顺序遍历接口，最后检查 Object。找到但内容为空的参数标签也能终止搜索。嵌套的 `{@inheritDoc}` 从提供标签的声明继续，throws 的描述须在本方法相应标签中显式要求继承。
+* `generateSuperMethodsSection` 的依据是 `PsiMethod.findSuperMethods`，与描述的来源无关。按声明类的简单名排序，类实现的抽象方法列在 Specified by，具体方法列在 Overrides。接口的父方法另有筛选。`PsiSuperMethodImplUtil.buildMethodHierarchy`（`894950f4c796`）在声明类内用空替换器作为映射键，把结果传到子类时用实际替换。两种签名的参数擦除不同时会出现两组结果。SDK 与附加源码也先从编译后的签名选定具体重载，再根据描述符读取相应源码，避免只比较参数个数。
+* 初次分支合并导致 Guava 中两个原已一致的符号漏掉较早的接口。核对 `putInMap`、`mergeSupers` 和外层 flattened 遍历后，确认先合并得到代表方法，再把不属于该方法声明类继承链的直接父方法传到下一层。令 Later 扩展 Earlier 并重声明相同方法，抽象中间类先实现 Earlier 再实现 Later，子类显示两个方法。交换顺序只显示 Later。将 Later 的返回改成更具体的类型，先声明 Earlier 也只显示子接口。相同规则覆盖存在无关第三方接口、默认方法、经过中间父类的场景。
+* `JavaDocInfoHtmlPrinter` 写入表格单元时可能先打开段落。Swing 的段落在单元结束之前也可由段落标签和列表关闭。对比单独的换行、列表后跟文本和显式闭合的段落后，转换器维护每个单元的段落状态。
+* [公共接口回归](../../crates/engine/tests/analysis/documentation/inheritance.rs)覆盖描述、标签、可变类型、父类优先级、重载及渲染。初版 7 项和第二轮 1 项在各自的实现修改前都观察到失败，修复后 8 项通过。每次查找限制父类型数量、文档展开体积和二进制读取量。未对所有有编译错误的继承图、冲突默认方法及带多个桥接方法的第三方二进制完成验证。
+
+这一轮修复上述回退后，相对前一轮 Jackson 新增 9 个完全一致的符号，Guava 新增 3 个，两组实录 420 次请求中无一致项退步。Jackson 符号达到 59/60，Guava 达到 23/60。前八组 113 次文档对照达到 112 次完全一致，新增的两组 79 次中 73 次完全一致，6 处仍与修饰符和继承契约等有关。

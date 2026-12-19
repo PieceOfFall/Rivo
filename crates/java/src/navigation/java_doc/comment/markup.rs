@@ -66,6 +66,30 @@ pub(super) fn label(value: &str) -> Result<String> {
     Ok(out.finish()?.trim().to_owned())
 }
 
+pub(super) fn paragraph<'a>(
+    values: impl IntoIterator<Item = &'a str>,
+    d: &Doc<'_>,
+) -> Result<String> {
+    let mut out = Markdown::paragraph_cell();
+    for (i, value) in values.into_iter().enumerate() {
+        if i != 0 {
+            out.literal(", ");
+        }
+        generate(value, d, &mut out, 0)?;
+    }
+    out.finish()
+}
+
+pub(super) fn parameter(name: &str, raw: &str, d: &Doc<'_>) -> Result<String> {
+    let mut out = Markdown::default();
+    out.inline(&format!("`{name}`"));
+    if !raw.trim().is_empty() {
+        out.literal(" – ");
+        generate(raw, d, &mut out, 0)?;
+    }
+    out.finish()
+}
+
 pub(super) fn render(raw: &str, d: &Doc<'_>) -> Result<String> {
     let mut out = Markdown::default();
     generate(raw, d, &mut out, 0)?;

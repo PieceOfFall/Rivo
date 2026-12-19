@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 const SOURCE: &str = include_str!("../../../../../tests/fixtures/navigation/javadoc/Series.java");
 
-fn setup() -> Result<(tempfile::TempDir, Arc<Engine>)> {
+pub(super) fn setup() -> Result<(tempfile::TempDir, Arc<Engine>)> {
     let root = tempfile::tempdir()?;
     fs::create_dir_all(root.path().join("src/check"))?;
     fs::create_dir(root.path().join(".idea"))?;
