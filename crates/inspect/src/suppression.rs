@@ -67,7 +67,7 @@ impl Scopes {
                 if index.is_multiple_of(128) {
                     report.budget.check()?;
                 }
-                let mut range = symbol.extent.range();
+                let mut range = symbol.extent.start as usize..symbol.extent.end as usize;
                 if symbol.kind == Kind::Local || last == Some(range.start) {
                     continue;
                 }
