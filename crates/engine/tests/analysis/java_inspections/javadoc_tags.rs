@@ -144,7 +144,7 @@ public class Names {}"#)])?;
     let rows = findings(&e, "Names", "warning").await?;
     assert_eq!(named(&rows, UNAVAILABLE), [(3, 5)]);
     assert_eq!(named(&rows, "Wrong tag 'inline'"), [(5, 5)]);
-    assert_eq!(named(&rows, "Wrong tag 'weirdTag2'"), [(9, 4)]);
+    assert_eq!(named(&rows, "Wrong tag 'weirdTag2'"), [(8, 4)]);
     assert_eq!(at(&rows, "JavadocDeclaration").len(), 3, "{rows:?}");
     Ok(())
 }

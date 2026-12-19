@@ -105,7 +105,13 @@ async fn signatures_from_the_compiler_navigate_to_attached_methods_only_when_pre
     };
     for attached in [false, true] {
         let (_project, engine) = setup(
-            &home, attached)?;
+            &home,
+            if attached {
+                Library::Attached
+            } else {
+                Library::Detached
+            },
+        )?;
         let path = if attached {
             "deps/api-sources.jar!/foreign/Frame.java"
         } else {
@@ -155,7 +161,8 @@ async fn incoming_dispatch_visits_library_callers_without_counting_siblings_or_u
                 Library::Attached
             } else {
                 Library::Detached
-            })?;
+            },
+        )?;
         let tree = calls(&e, "local.Leaf.measure", IN, json!({"depth":1})).await?;
         assert_eq!(tree.lines().count(), if attached { 9 } else { 5 }, "{tree}");
         for name in [
