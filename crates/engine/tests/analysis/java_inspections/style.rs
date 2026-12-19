@@ -1529,3 +1529,176 @@ public final class Round8Style {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn round9_boxing_overloads_type_params_casts_hashcode_objects_equals_and_javadoc()
+-> Result<()> {
+    use rivo_engine::{Config, Engine};
+    use serde_json::json;
+
+    let legacy = r#"package tester;
+
+@Deprecated
+public class OldHelper {}
+"#;
+    let pkg_info = r#"/**
+ * Legacy type {@link tester.OldHelper} is deprecated.
+ * <pre><code>
+ * String u = "http://example.org/plain";
+ * </code></pre>
+ * Multiline anchor <a href=
+ *     "https://example.org/linked">linked</a>.
+ */
+package tester;
+"#;
+    let source = r#"package tester;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.util.function.Consumer;
+
+interface UnusedGeneric<T> {
+    int size();
+}
+
+public class Round9 {
+    private final double value;
+
+    public Round9(double value) {
+        this.value = value;
+    }
+
+    static Object[] add(Object[] arr, Object elem) { return arr; }
+    static int[] add(int[] arr, int elem) { return arr; }
+
+    static String fmt(int a, int b) { return a + ":" + b; }
+    static String fmt(Integer a, Integer b) { return a + ":" + b; }
+
+    static void varCall(String msg, Object... values) {}
+    static void closeQuietly(AutoCloseable c, Consumer<Exception> handler) {}
+
+    public static <A, R> R collect(R init) {
+        return init;
+    }
+
+    public static <T> T castLocal(Object raw) {
+        return (T) raw;
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T> T suppressedCast(Object raw) {
+        return (T) raw;
+    }
+
+    static class SubOis extends ObjectInputStream {
+        SubOis(ByteArrayInputStream in) throws IOException { super(in); }
+    }
+
+    public static <T> T castInherited(SubOis in) throws IOException, ClassNotFoundException {
+        return (T) in.readObject();
+    }
+
+    public static boolean eq(Object o1, Object o2) {
+        return o1 == null ? o2 == null : o1.equals(o2);
+    }
+
+    @Override
+    public int hashCode() {
+        final long bits = Double.doubleToLongBits(value);
+        return (int) (bits ^ bits >>> 32);
+    }
+
+    public static int longHash(long v) {
+        return (int) (v ^ v >>> 32);
+    }
+
+    public static void exercise(Object[] arr, int i, AutoCloseable c) {
+        add(arr, Integer.valueOf(i));
+        fmt(Integer.valueOf(i), null);
+        varCall("m", Integer.valueOf(i));
+        closeQuietly(c, (Consumer<Exception>) null);
+    }
+}
+"#;
+    let root = tempfile::tempdir()?;
+    let pkg = root.path().join("src/main/java/tester");
+    std::fs::create_dir_all(&pkg)?;
+    std::fs::write(pkg.join("OldHelper.java"), legacy)?;
+    std::fs::write(pkg.join("package-info.java"), pkg_info)?;
+    std::fs::write(pkg.join("Round9.java"), source)?;
+
+    let engine = Engine::new(&[root.path().into()], Config::default())?;
+
+    // 1. package-info.java: Javadoc Deprecation + plain URL inside <code> (NOT multiline <a href=\n * "...">).
+    let pkg_res = engine
+        .call(
+            "get_file_problems",
+            json!({"filePath": "src/main/java/tester/package-info.java", "errorsOnly": false}),
+            Default::default(),
+        )
+        .await?;
+    let pkg_rows = pkg_res["errors"].as_array().unwrap();
+    assert!(
+        pkg_rows
+            .iter()
+            .any(|d| d["description"] == "'tester.OldHelper' is deprecated"),
+        "{pkg_rows:?}"
+    );
+    let plain_links: Vec<_> = pkg_rows
+        .iter()
+        .filter(|d| d["description"] == "Link specified as plain text")
+        .collect();
+    assert_eq!(plain_links.len(), 1, "{pkg_rows:?}");
+    assert_eq!(plain_links[0]["line"], 4, "{plain_links:?}");
+
+    // 2. Round9.java checks.
+    let res = engine
+        .call(
+            "get_file_problems",
+            json!({"filePath": "src/main/java/tester/Round9.java", "errorsOnly": false}),
+            Default::default(),
+        )
+        .await?;
+    let rows = res["errors"].as_array().unwrap();
+    let has = |desc: &str| rows.iter().any(|d| d["description"] == desc);
+
+    // UnusedTypeParameter on interface `T` and method `A`.
+    assert!(has("Type parameter 'T' is never used"), "{rows:?}");
+    assert!(has("Type parameter 'A' is never used"), "{rows:?}");
+
+    // UnnecessaryBoxing on all 3 calls (`add`, `fmt(..., null)`, `varCall`).
+    let boxing_hits: Vec<_> = rows
+        .iter()
+        .filter(|d| d["description"] == "Unnecessary boxing")
+        .collect();
+    assert_eq!(boxing_hits.len(), 3, "{rows:?}");
+
+    // RedundantCast on `(Consumer<Exception>) null`.
+    assert!(
+        has("Casting 'null' to 'Consumer<Exception>' is redundant"),
+        "{rows:?}"
+    );
+
+    // UncheckedCast on `castLocal` (line 33) and `castInherited` (line 46), suppressed on `suppressedCast` (line 38).
+    let unchecked_lines: Vec<u64> = rows
+        .iter()
+        .filter(|d| d["description"] == "Unchecked cast: 'java.lang.Object' to 'T'")
+        .filter_map(|d| d["line"].as_u64())
+        .collect();
+    assert_eq!(unchecked_lines, vec![33, 46], "{rows:?}");
+
+    // EqualsReplaceableByObjectsCall (WeakWarning).
+    assert!(
+        has(
+            "'o1 == null ? o2 == null : o1.equals(o2)' replaceable by 'Objects.equals()' expression"
+        ),
+        "{rows:?}"
+    );
+
+    // UseHashCodeMethod: Double.hashCode() and Long.hashCode().
+    assert!(has("Can be replaced with 'Double.hashCode()'"), "{rows:?}");
+    assert!(has("Can be replaced with 'Long.hashCode()'"), "{rows:?}");
+
+    Ok(())
+}

@@ -468,6 +468,7 @@ fn surrounding_call_may_be_overloaded(
             return true;
         };
         let selected_param_ty = param_type_at(&r.db.symbol(def.symbol).params, arg_index);
+        let selected_is_prim = is_primitive_type_name(selected_param_ty);
         let conflict = r.db.unit(owner.file).symbols.iter().any(|s| {
             s.owner == Some(owner.local)
                 && s.kind == rivo_syntax::Kind::Method
@@ -475,9 +476,37 @@ fn surrounding_call_may_be_overloaded(
                 && (s.params.len() == arity
                     || (s.params.last().is_some_and(|p| p.ty.ends_with("..."))
                         && arity + 1 >= s.params.len()))
-                && param_type_at(&s.params, arg_index) != selected_param_ty
+                && is_primitive_type_name(param_type_at(&s.params, arg_index)) != selected_is_prim
+                && other_args_compatible(r, file, &args, arg_index, &s.params)
         });
         return conflict;
+    }
+    // Unresolved workspace method (e.g. varargs overload like `validIndex(..., Object...)`):
+    // inspect all compatible overloads on the receiver/enclosing class in the workspace DB.
+    if let Some(owner) = workspace_call_owner(r, file, site) {
+        let matching: Vec<_> =
+            r.db.unit(owner.file)
+                .symbols
+                .iter()
+                .filter(|s| {
+                    s.owner == Some(owner.local)
+                        && s.kind == rivo_syntax::Kind::Method
+                        && s.name == name
+                        && (s.params.len() == arity
+                            || (s.params.last().is_some_and(|p| p.ty.ends_with("..."))
+                                && arity + 1 >= s.params.len()))
+                        && other_args_compatible(r, file, &args, arg_index, &s.params)
+                })
+                .collect();
+        if !matching.is_empty() {
+            let first_prim = is_primitive_type_name(param_type_at(&matching[0].params, arg_index));
+            let all_same_kind = matching
+                .iter()
+                .all(|s| is_primitive_type_name(param_type_at(&s.params, arg_index)) == first_prim);
+            if all_same_kind {
+                return false;
+            }
+        }
     }
     // Check JDK platform methods (e.g. `DateFormat.getTimeInstance(int, Locale)` or
     // `String.format(String, Object...)`): safe unless matching overloads disagree on
@@ -564,6 +593,92 @@ fn jdk_param_is_primitive(
     } else {
         !is_array && is_primitive_type_name(&param.name)
     }
+}
+
+fn workspace_call_owner(
+    r: &mut Resolver<'_>,
+    file: u32,
+    site: rivo_java::RefId,
+) -> Option<rivo_java::SymbolId> {
+    if let Some(recv) = r.receiver_type(site) {
+        let raw_cls = recv.split('<').next().unwrap_or(&recv).trim();
+        let owner_sym = r.db.reference(site).owner();
+        let fqn = r.type_name(
+            rivo_java::SymbolId {
+                file,
+                local: owner_sym.unwrap_or(0),
+            },
+            raw_cls,
+        );
+        if let [one] = r.db.types_named(&fqn) {
+            return Some(*one);
+        }
+        if let [one] = r.db.types_named(raw_cls) {
+            return Some(*one);
+        }
+    }
+    let owner_local = r.db.reference(site).owner()?;
+    r.db.owner_type(rivo_java::SymbolId {
+        file,
+        local: owner_local,
+    })
+}
+
+/// Checks whether the other arguments (excluding `skip_idx`) of a call can even
+/// be passed to a candidate overload `params` (rejecting e.g. `null` for primitive
+/// parameters, or `Object[]` for `int[]` / `long[]` / `boolean[]` parameters).
+fn other_args_compatible(
+    r: &mut Resolver<'_>,
+    file: u32,
+    args: &[Node<'_>],
+    skip_idx: usize,
+    params: &[rivo_syntax::Parameter],
+) -> bool {
+    for (i, &arg_node) in args.iter().enumerate() {
+        if i == skip_idx {
+            continue;
+        }
+        let param_ty = param_type_at(params, i)
+            .split('<')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if param_ty.is_empty() {
+            return false;
+        }
+        let arg = unparen(arg_node);
+        if arg.kind() == "null_literal" {
+            if is_primitive_type_name(param_ty) {
+                return false;
+            }
+            continue;
+        }
+        let param_dims = param_ty.matches("[]").count();
+        let param_base = param_ty.trim_end_matches("[]");
+        if param_dims > 0 && is_primitive_type_name(param_base) {
+            // Candidate expects a primitive array (e.g. `int[]`); reject if argument is
+            // known to be a different array type (e.g. `Object[]` or `long[]`).
+            let anchor = match arg.kind() {
+                "method_invocation" => arg.child_by_field_name("name").unwrap_or(arg),
+                "field_access" => arg.child_by_field_name("field").unwrap_or(arg),
+                _ => arg,
+            };
+            if let Some(arg_ty) =
+                r.db.reference_at(file, anchor.start_byte() as u32)
+                    .and_then(|s| r.inferred_type(s))
+            {
+                let arg_base = arg_ty
+                    .split('<')
+                    .next()
+                    .unwrap_or(&arg_ty)
+                    .trim_end_matches("[]");
+                if arg_base != param_base {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 fn param_type_at(params: &[rivo_syntax::Parameter], idx: usize) -> &str {

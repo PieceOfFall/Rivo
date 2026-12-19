@@ -53,7 +53,13 @@ pub(super) fn check_comment(
         check_javadoc_blank_lines(report, node, text, raw, base)?;
     }
     if check_reference && attached {
-        check_javadoc_references(report, r, classpath, file, node, text, raw, base)?;
+        let check_dep = report
+            .profile
+            .level("Deprecation", Severity::Warning)
+            .is_some_and(|s| s >= report.minimum);
+        check_javadoc_references(
+            report, r, classpath, file, node, next, text, raw, base, check_dep,
+        )?;
     }
     if check_decl
         && let Some(decl) = next
@@ -626,6 +632,10 @@ fn is_subtype_in_db(r: &Resolver<'_>, sub_fqn: &str, sup_fqn: &str) -> bool {
             .any(|t| t == sup_fqn || sup_simple.is_some_and(|s| t == s))
 }
 
+/// Mirrors IDEA's `JavadocLinkAsPlainTextInspection`:
+/// reports `http://` / `https://` URLs in Javadoc comments unless inside `@see`,
+/// `{@code ...}` / `{@link ...}`, an HTML tag attribute (`<a href="...">`), or
+/// content of an HTML tag with attributes (`<a href="...">http://...</a>`).
 fn check_plain_links(
     report: &mut Collector<'_>,
     node: Node<'_>,
@@ -635,7 +645,16 @@ fn check_plain_links(
 ) -> Result<()> {
     let inner = &raw[3..raw.len() - 2];
     let inner_base = base + 3;
+    let mut in_see = false;
     for (line_off, line_str) in line_slices(inner) {
+        let trimmed = strip_doc_prefix(line_str);
+        if let Some(after_at) = trimmed.strip_prefix('@') {
+            let tag = after_at.split(char::is_whitespace).next().unwrap_or("");
+            in_see = tag == "see";
+        }
+        if in_see {
+            continue;
+        }
         let mut search_from = 0usize;
         while search_from < line_str.len() {
             let rest = &line_str[search_from..];
@@ -648,52 +667,102 @@ fn check_plain_links(
                 break;
             };
             let pos = search_from + rel;
-            let before = &line_str[..pos];
-            // Skip URLs already inside HTML attributes/anchors, `{@code`/`{@link`, or quotes.
-            let already_linked = before.ends_with('"')
-                || before.ends_with('\'')
-                || before.ends_with("href=")
-                || before.ends_with("href=\"")
-                || before.ends_with("href='")
-                || before.ends_with('<')
-                || inside_inline_code_or_tag(before);
+            let url_len = line_str[pos..]
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | '}')
+                })
+                .unwrap_or(line_str.len() - pos);
+            let url_start = line_off + pos;
+            let url_end = url_start + url_len;
+            let prefix = &inner[..url_start];
+            let suffix = &inner[url_end..];
+            let already_linked = inside_inline_tag(prefix)
+                || is_html_tag_attribute(prefix, suffix)
+                || is_content_of_attr_tag(prefix, suffix);
             if !already_linked {
                 warn(
                     report,
                     node,
                     text,
-                    inner_base + line_off + pos,
+                    inner_base + url_start,
                     PLAIN_LINK,
                     "Link specified as plain text".to_owned(),
                 )?;
             }
-            // Advance past this URL token.
-            let url_len = line_str[pos..]
-                .find(char::is_whitespace)
-                .unwrap_or(line_str.len() - pos);
             search_from = pos + url_len.max(7);
         }
     }
     Ok(())
 }
 
-fn inside_inline_code_or_tag(before: &str) -> bool {
-    if let Some(open) = before.rfind("{@")
-        && !before[open..].contains('}')
-    {
-        return true;
-    }
-    if let Some(open) = before.rfind("<a ")
-        && !before[open..].contains("</a>")
-    {
-        return true;
-    }
-    if let Some(open) = before.rfind("<code>")
-        && !before[open..].contains("</code>")
+fn inside_inline_tag(prefix: &str) -> bool {
+    if let Some(open) = prefix.rfind("{@")
+        && !prefix[open..].contains('}')
     {
         return true;
     }
     false
+}
+
+/// Mirrors `JavadocLinkAsPlainTextInspection.isHtmlTagAttribute`:
+/// `<tag ... attr="` before URL and `...>` after URL (with no `>` before URL),
+/// ignoring Javadoc `\n *` line-continuation prefixes just like IDEA's `WHITESPACE_STAR`.
+fn is_html_tag_attribute(prefix: &str, suffix: &str) -> bool {
+    let Some(lt) = prefix.rfind('<') else {
+        return false;
+    };
+    let tag_part = &prefix[lt + 1..];
+    if tag_part.contains('>') {
+        return false;
+    }
+    let cleaned = strip_javadoc_line_stars(tag_part);
+    let trimmed = cleaned.trim_end();
+    let trimmed = trimmed
+        .strip_suffix('"')
+        .or_else(|| trimmed.strip_suffix('\''))
+        .unwrap_or(trimmed)
+        .trim_end();
+    trimmed.ends_with('=') && suffix.contains('>')
+}
+
+fn strip_javadoc_line_stars(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut first = true;
+    for line in s.split('\n') {
+        if !first {
+            out.push(' ');
+        }
+        first = false;
+        let t = line.trim_start();
+        out.push_str(t.strip_prefix('*').unwrap_or(t));
+    }
+    out
+}
+
+/// Mirrors `JavadocLinkAsPlainTextInspection.isContentOfATag`:
+/// `<tag attr=...>...</tag>` surrounding the URL (note: bare `<code>...</code>` without
+/// attributes does NOT match IDEA's `START_TAG = <\w+\s+\w+\s*=...>`, matching IDEA 2026.3.1).
+fn is_content_of_attr_tag(prefix: &str, suffix: &str) -> bool {
+    let Some(open_lt) = prefix.rfind('<') else {
+        return false;
+    };
+    let after_lt = &prefix[open_lt + 1..];
+    if after_lt.starts_with('/') {
+        return false;
+    }
+    let Some(gt) = after_lt.find('>') else {
+        return false;
+    };
+    let tag_header = &after_lt[..gt];
+    let Some((tag_name, attrs)) = tag_header.split_once(char::is_whitespace) else {
+        return false;
+    };
+    if tag_name.is_empty() || !attrs.contains('=') {
+        return false;
+    }
+    let close_tag = format!("</{tag_name}>");
+    let lower_suffix = suffix.to_ascii_lowercase();
+    lower_suffix.contains(&close_tag.to_ascii_lowercase())
 }
 
 fn strip_doc_prefix(line: &str) -> &str {
@@ -714,11 +783,14 @@ fn check_javadoc_references(
     classpath: &CheckClasspath,
     file: u32,
     node: Node<'_>,
+    owner_decl: Option<Node<'_>>,
     text: &str,
     raw: &str,
     base: usize,
+    check_deprecation: bool,
 ) -> Result<()> {
     let unit = r.db.unit(file);
+    let inside_deprecated = owner_decl.is_some_and(|d| decl_or_enclosing_is_deprecated(d, text));
     let inner = &raw[3..raw.len() - 2];
     let inner_base = base + 3;
     let mut cursor = 0usize;
@@ -792,8 +864,8 @@ fn check_javadoc_references(
         if !last_seg.starts_with(|c: char| c.is_ascii_uppercase()) {
             continue;
         }
+        let highlight_abs = target_abs + (cls_part.len() - last_seg.len());
         if !javadoc_type_exists(r, classpath, unit, cls_part) {
-            let highlight_abs = target_abs + (cls_part.len() - last_seg.len());
             if !crate::suppression::java(node, text, highlight_abs, REFERENCE) {
                 report.add(
                     report.lines.position(highlight_abs)?,
@@ -815,6 +887,19 @@ fn check_javadoc_references(
                     );
                 }
             }
+        } else if check_deprecation
+            && !inside_deprecated
+            && member_opt.is_none()
+            && let Some(fqn) = resolve_deprecated_javadoc_type(r, file, unit, cls_part)
+        {
+            warn(
+                report,
+                node,
+                text,
+                highlight_abs,
+                "Deprecation",
+                format!("'{fqn}' is deprecated"),
+            )?;
         }
     }
     // Also check `@see <ClassName[#member]>` block tags (skipping `@see "quoted"` and `@see <a ...>`).
@@ -966,6 +1051,77 @@ fn javadoc_type_exists(
     }
     // Default package.
     exists_fqn(cls)
+}
+
+fn decl_or_enclosing_is_deprecated(decl: Node<'_>, text: &str) -> bool {
+    let mut cur = Some(decl);
+    while let Some(node) = cur {
+        if let Some(mods) = node.named_child(0).filter(|n| n.kind() == "modifiers") {
+            let mut c = mods.walk();
+            for ch in mods.named_children(&mut c) {
+                if matches!(ch.kind(), "marker_annotation" | "annotation")
+                    && ch.child_by_field_name("name").is_some_and(|n| {
+                        matches!(&text[n.byte_range()], "Deprecated" | "java.lang.Deprecated")
+                    })
+                {
+                    return true;
+                }
+            }
+        }
+        cur = node.parent();
+    }
+    false
+}
+
+/// Resolves a Javadoc `{@link ...}` type token to a workspace `@Deprecated` type FQN,
+/// excluding targets declared in the same file (`IGNORE_IN_SAME_OUTERMOST_CLASS = true`).
+fn resolve_deprecated_javadoc_type(
+    r: &Resolver<'_>,
+    file: u32,
+    unit: &rivo_syntax::Unit,
+    cls: &str,
+) -> Option<String> {
+    let mut candidates = Vec::new();
+    if cls.contains('.') {
+        candidates.push(cls.to_owned());
+        if !unit.package.is_empty() {
+            candidates.push(format!("{}.{cls}", unit.package));
+        }
+    } else {
+        for imp in &unit.imports {
+            if !imp.is_static {
+                if let Some(pkg) = imp.path.strip_suffix(".*") {
+                    candidates.push(format!("{pkg}.{cls}"));
+                } else if imp.path.rsplit('.').next() == Some(cls) {
+                    candidates.push(imp.path.clone());
+                }
+            }
+        }
+        if !unit.package.is_empty() {
+            candidates.push(format!("{}.{cls}", unit.package));
+        }
+        candidates.push(cls.to_owned());
+    }
+    for fqn in candidates {
+        if let [sym_id] = r.db.types_named(&fqn) {
+            if sym_id.file == file {
+                return None;
+            }
+            let sym = r.db.symbol(*sym_id);
+            let target_unit = r.db.unit(sym_id.file);
+            let is_dep = sym.annotated("Deprecated").is_some_and(|a| {
+                matches!(
+                    rivo_java::annotations::imported(target_unit, &a.name),
+                    "Deprecated" | "java.lang.Deprecated"
+                )
+            });
+            if is_dep {
+                return Some(r.db.fqn(*sym_id));
+            }
+            return None;
+        }
+    }
+    None
 }
 
 fn line_slices(s: &str) -> Vec<(usize, &str)> {

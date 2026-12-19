@@ -24,6 +24,21 @@ impl Doc<'_> {
         format!("{target}{suffix}")
     }
 
+    pub(super) fn is_type_param_in_scope(&self, id: SymbolId, name: &str) -> bool {
+        let mut cur = Some(id);
+        while let Some(sym_id) = cur {
+            let sym = self.db.symbol(sym_id);
+            if sym.type_params.iter().any(|tp| tp == name) {
+                return true;
+            }
+            cur = sym.owner.map(|local| SymbolId {
+                file: sym_id.file,
+                local,
+            });
+        }
+        false
+    }
+
     fn erase_type_param(&self, id: SymbolId, name: &str) -> Option<String> {
         let mut cur = Some(id);
         while let Some(sym_id) = cur {

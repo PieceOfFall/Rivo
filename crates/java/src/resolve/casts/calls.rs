@@ -77,7 +77,10 @@ impl Resolver<'_> {
             return None;
         }
         let mut args = self.arguments(file, site);
-        if args.get(position)? != to || args.iter().any(|t| t.unknown() || t.name == "<lambda>") {
+        let arg_matches = args.get(position).is_some_and(|a| {
+            a == to || (from.name == "<null>" && a.name == to.name && a.dims == to.dims)
+        });
+        if !arg_matches || args.iter().any(|t| t.unknown() || t.name == "<lambda>") {
             return None;
         }
         args[position] = from.clone();

@@ -250,6 +250,109 @@ fn label(r: &Resolver<'_>, id: SymbolId, s: &Symbol) -> String {
 impl Collector<'_> {
     /// References are sorted by byte offset. Search the actual method body,
     /// including captured reads, rather than other functions with similar names.
+    fn unused_type_parameters(
+        &mut self,
+        r: &Resolver<'_>,
+        id: SymbolId,
+        s: &Symbol,
+        root: tree_sitter::Node<'_>,
+        text: &str,
+    ) -> Result<()> {
+        if !(s.kind.is_type() || matches!(s.kind, Kind::Method | Kind::Constructor)) {
+            return Ok(());
+        }
+        if s.kind == Kind::Method
+            && (s.annotated("Override").is_some()
+                || s.has_flag("native")
+                || r.db
+                    .named(&s.name)
+                    .iter()
+                    .any(|&other| r.overrides(id, other)))
+        {
+            return Ok(());
+        }
+        let Some(decl) = root
+            .descendant_for_byte_range(s.extent.start as usize, s.extent.end as usize)
+            .and_then(|mut n| {
+                loop {
+                    if matches!(
+                        n.kind(),
+                        "class_declaration"
+                            | "interface_declaration"
+                            | "record_declaration"
+                            | "method_declaration"
+                            | "constructor_declaration"
+                    ) {
+                        return Some(n);
+                    }
+                    n = n.parent()?;
+                }
+            })
+        else {
+            return Ok(());
+        };
+        let Some(tp_list) = decl.child_by_field_name("type_parameters") else {
+            return Ok(());
+        };
+        let mut tps = Vec::new();
+        let mut cursor = tp_list.walk();
+        for ch in tp_list.named_children(&mut cursor) {
+            if ch.kind() == "type_parameter"
+                && let Some(id_node) = ch
+                    .named_children(&mut ch.walk())
+                    .find(|n| n.kind() == "type_identifier")
+            {
+                tps.push((
+                    &text[id_node.byte_range()],
+                    id_node.start_byte(),
+                    id_node.end_byte(),
+                ));
+            }
+        }
+        if tps.is_empty() {
+            return Ok(());
+        }
+        let mut used: HashSet<&str> = HashSet::new();
+        let mut stack = vec![decl];
+        while let Some(node) = stack.pop() {
+            let k = node.kind();
+            if matches!(k, "line_comment" | "block_comment") {
+                continue;
+            }
+            if k == "type_identifier" {
+                let name = &text[node.byte_range()];
+                let is_decl_itself = tps.iter().any(|(n, s, e)| {
+                    *n == name && node.start_byte() == *s && node.end_byte() == *e
+                });
+                if !is_decl_itself {
+                    used.insert(name);
+                }
+                continue;
+            }
+            if k == "method_reference"
+                && let Some(first) = node.named_child(0)
+                && first.kind() == "identifier"
+            {
+                used.insert(&text[first.byte_range()]);
+            }
+            let mut c = node.walk();
+            for ch in node.named_children(&mut c) {
+                stack.push(ch);
+            }
+        }
+        for (name, start, _) in tps {
+            if !used.contains(name) && !crate::suppression::java(root, text, start, "unused") {
+                self.add(
+                    self.lines.position(start)?,
+                    Severity::Warning,
+                    Some("unused"),
+                    format!("Type parameter '{name}' is never used"),
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn unused_parameters(
         &mut self,
         unit: &Unit,
@@ -351,6 +454,9 @@ impl Collector<'_> {
             {
                 if parameter_candidate(r, id, level) {
                     self.unused_parameters(unit, s, root)?;
+                }
+                if !s.type_params.is_empty() {
+                    self.unused_type_parameters(r, id, s, root, text)?;
                 }
                 if candidate(r, classpath, id, &active, level, self.budget)
                     && !is_deprecated_symbol(unit, s)

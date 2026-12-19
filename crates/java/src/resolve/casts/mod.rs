@@ -117,7 +117,9 @@ impl Resolver<'_> {
         }
         // The navigation resolver erases some type arguments. Do not rely
         // on that projection to prove a wildcard or unchecked conversion.
-        if !from.args.is_empty() || !to.args.is_empty() {
+        // A `null` literal has no generic arguments of its own, so `cast_argument`
+        // can still verify whether removing `(Foo<T>)` preserves overload selection.
+        if !null && (!from.args.is_empty() || !to.args.is_empty()) {
             return None;
         }
         self.conversion_at(&from, &to, self.db.release(owner.file))?;

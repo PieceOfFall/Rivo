@@ -506,9 +506,9 @@ public class Round8Doc<T extends Comparable<T>> implements Computable<T, String>
 
     public static final class Inner {
         /**
-         * Delegates to {@link #close()}.
+         * Delegates to {@link #close()} with {@link T}.
          * @see Inner#build(String)
-         * @see Round8Doc#close()
+         * @see Round8Doc#close() custom label
          */
         public Inner build(String name) {
             return this;
@@ -577,6 +577,11 @@ public class Round8Doc<T extends Comparable<T>> implements Computable<T, String>
         "{idoc}"
     );
     assert!(idoc.contains("Round8Doc.Inner"), "{idoc}");
+    assert!(idoc.contains("[`T`](psi_element://T)"), "{idoc}");
+    assert!(
+        idoc.contains("[custom label](psi_element://demo.Round8Doc#close())"),
+        "{idoc}"
+    );
     assert!(idoc.contains("),\n["), "{idoc}");
     if rivo_toolchain::jdk::java_home().is_some() {
         assert!(

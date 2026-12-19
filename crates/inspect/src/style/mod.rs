@@ -8,12 +8,14 @@ mod control;
 mod declarations;
 mod diamond;
 mod field_local;
+mod hashcode;
 mod javadoc;
 mod jumps;
 mod lambda;
 mod logging;
 mod modifiers;
 mod monitors;
+mod objects_equals;
 mod optional;
 mod rawtypes;
 pub(super) mod regexp;
@@ -40,6 +42,9 @@ const CHARACTERS: &str = "NonAsciiCharacters";
 
 pub(super) struct Checks {
     casts: bool,
+    unchecked_cast: bool,
+    use_hashcode: bool,
+    objects_equals: bool,
     sizes: bool,
     strings: bool,
     jumps: bool,
@@ -102,6 +107,12 @@ impl Checks {
         };
         Some(Self {
             casts: enabled(casts::RULE),
+            unchecked_cast: enabled(casts::UNCHECKED),
+            use_hashcode: enabled(hashcode::RULE),
+            objects_equals: report
+                .profile
+                .level(objects_equals::RULE, Severity::WeakWarning)
+                .is_some_and(|severity| severity >= report.minimum),
             strings: strings::RULES.into_iter().any(enabled),
             sizes: [sizes::RULE, sizes::EQUALITY, "ConstantValue"]
                 .into_iter()
@@ -189,6 +200,12 @@ impl Checks {
                     control::int_mul_to_long(report, resolver, file, node, text)?;
                 }
                 Ok(())
+            }
+            "ternary_expression" if self.objects_equals => {
+                objects_equals::check_ternary(report, node, text, self.level)
+            }
+            "cast_expression" if self.use_hashcode => {
+                hashcode::check_cast(report, resolver, file, node, text, self.level)
             }
             "catch_clause" if self.empty_catch => control::empty_catch(report, node, text),
             "local_variable_declaration"
@@ -437,7 +454,10 @@ fn warn(
 ) -> Result<()> {
     if !suppression::java(node, text, offset, rule) {
         let position = report.lines.position(offset)?;
-        let level = if matches!(rule, sizes::EQUALITY | control::IDENTICAL_BRANCHES) {
+        let level = if matches!(
+            rule,
+            sizes::EQUALITY | control::IDENTICAL_BRANCHES | objects_equals::RULE
+        ) {
             Severity::WeakWarning
         } else {
             Severity::Warning

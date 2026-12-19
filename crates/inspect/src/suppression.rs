@@ -8,6 +8,8 @@ pub(super) fn matches(part: &str, id: &str) -> bool {
         "EmptyStatementBody" => "StatementWithEmptyBody",
         "Deprecation" => "deprecation",
         "UnnecessaryReturn" => "UnnecessaryReturnStatement",
+        "UNCHECKED_WARNING" => "unchecked",
+        "UnusedDeclaration" => "unused",
         other => other,
     };
     part == suppression_id

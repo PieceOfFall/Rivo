@@ -691,6 +691,8 @@ fn format_link_tag(data: &str, plain: bool, d: &Doc<'_>) -> String {
         .map_or((target_raw, None), |(t, m)| (t, Some(m)));
     let resolved_fqn = if ty_part.is_empty() {
         resolve_enclosing_member_owner(d, member_part)
+    } else if member_part.is_none() && d.is_type_param_in_scope(d.id, ty_part) {
+        Some(ty_part.to_owned())
     } else {
         d.target(d.id, ty_part)
     };
@@ -719,7 +721,8 @@ fn format_see_tag(data: &str, d: &Doc<'_>) -> String {
     if data.starts_with('<') || data.starts_with('"') {
         format_inline(data, d)
     } else {
-        format_link_tag(data, false, d)
+        let (_, has_label) = split_link_target(data);
+        format_link_tag(data, has_label.is_some(), d)
     }
 }
 
