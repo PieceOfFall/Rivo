@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use memchr::memmem::Finder;
 use rivo_core::{Budget, Project};
 use rivo_java::{CallKey, ExternalCall, Resolver, Snapshot, Source, SymbolId};
-use rivo_syntax::{Lang, parse};
+use rivo_syntax::parse_call_source;
 use std::{collections::HashMap, sync::Arc};
 
 // The SDK has its own key space above bit 30, outgoing overrides use bit
@@ -96,7 +96,7 @@ impl Session {
             self.bytes <= MAX_BYTES,
             "Dependency source lookup exceeds byte limit"
         );
-        let unit = parse(Lang::Java, &doc.text, budget)?;
+        let unit = parse_call_source(&doc.text, budget)?;
         self.symbols += unit.symbols.len();
         ensure!(
             self.symbols <= MAX_SYMBOLS,

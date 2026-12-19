@@ -392,3 +392,11 @@ CalleeMethodsTreeStructure.collectCallees 对主体所有子节点递归，再�
 工作区测试 `inspection::nested_annotation_and_constructor_qualifiers_are_live_imports` 在增强模式下新报 make() 未使用，两个嵌套名称的导入均被正确保留。回查入口点变更前的 candidate，框架注解检查原先也针对直接所属类。分开严格模式的入口点与隐式使用时，增强模式仅保留了成员自身的判断。复核上面的 UnusedSymbolUtil 和 LocalRefUseInfo，严格模式不能因类上存在普通注解而将所有成员作为入口。按模式验证相同输入，限制增强模式的保守处理仅作用于未使用声明候选。
 
 IDEA 实录中 Config.make、普通自定义类注解的三个方法及一个字段，与无注解对照的三个方法及一个字段均报 unused。复测旧用例和新增的双模式反例，15 项入口相关测试通过。严格模式未改变。
+
+## SDK 源码与 5,000 次访问限制
+
+再次核对 CallHierarchyAnalyzer.namedDescendants 的栈遍历和 CallerMethodsTreeStructure.buildChildren。前者只用于[确定起始元素](navigation/call-target.md)，按访问的 PSI 元素数截断，在这一阶段必须保留空白、注释和隐式节点对应的计数。后者已知道选中的方法，用 MethodReferencesSearch 和语义验证查找调用方。没有相同的截断条件。
+
+一组入向调用树的 CPU 采样共 3,430 次，其中 411 次经过 java::visits::index。源码范围检查显示 owner_position 只供起点搜索的 descendants 读取。SDK 附件中的独立临时调用方视图通过已选中的方法、类文件描述符或源码编号定位声明，再做限定类型与引用解析，不调用该搜索入口。仅在这种视图里试验省去位置计数。项目索引与用于选起点的依赖声明仍保留计数。
+
+同一批 Java 输入包括 JDK 21 src.zip、测试夹具、临时工程和三个大项目。按文件交替执行完整提取和调用方提取，逐项校验后者的位置数组为空，前者删除此数组后比较整个序列化结果。18,308 个文件，239,651,890 字节，有 3,075 个文件原本保存位置，其他数据零差异。累计提取时间由 42,782 降至 36,755 毫秒，未计序列化，测试期间有其他编译负载，不能直接当作服务耗时。25 项语法测试通过，包括超过 5,000 次遍历限制的类。Guava 18 个分页和同一普通库的 9 个请求交替两轮，冷、热响应摘要均未变化。

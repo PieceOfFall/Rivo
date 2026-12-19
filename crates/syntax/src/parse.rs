@@ -152,19 +152,32 @@ impl<'s> Extractor<'s> {
     }
 }
 
+enum View {
+    Complete,
+    Declarations,
+    Callers,
+}
+
 pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
-    extract_unit(lang, source, budget, true)
+    extract_unit(lang, source, budget, View::Complete)
+}
+
+/// A transient Java caller view after method selection. Never put this
+/// view in a project or declaration index used to locate a search target.
+pub fn parse_call_source(source: &str, budget: &Budget) -> Result<Unit> {
+    extract_unit(Lang::Java, source, budget, View::Callers)
 }
 
 /// Equivalent to parsing a source file then calling Unit::discard_references.
-/// Use only for declaration views. Attached sources used as callers require
-/// the full reference model from [parse].
+/// Use only for declaration views. Attached sources used as callers need
+/// the reference model from [parse_call_source].
 pub fn parse_library(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
-    extract_unit(lang, source, budget, false)
+    extract_unit(lang, source, budget, View::Declarations)
 }
 
-fn extract_unit(lang: Lang, source: &str, budget: &Budget, references: bool) -> Result<Unit> {
+fn extract_unit(lang: Lang, source: &str, budget: &Budget, view: View) -> Result<Unit> {
     let tree = syntax_tree(lang, source, budget)?;
+    let references = !matches!(view, View::Declarations);
     let unit = Unit {
         lang,
         hash: *blake3::hash(source.as_bytes()).as_bytes(),
@@ -180,7 +193,7 @@ fn extract_unit(lang: Lang, source: &str, budget: &Budget, references: bool) -> 
         result_contexts: Vec::new(),
         method_arguments: Vec::new(),
         java_text: Vec::new(),
-        owner_positions: if lang == Lang::Java {
+        owner_positions: if lang == Lang::Java && !matches!(view, View::Callers) {
             crate::java::visits::index(tree.root_node(), source, budget)?
         } else {
             Box::default()
@@ -320,4 +333,30 @@ fn extract_unit(lang: Lang, source: &str, budget: &Budget, references: bool) -> 
         crate::java_identifiers::normalize(&mut extract.unit, budget)?;
     }
     Ok(extract.unit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transient_callers_keep_every_fact_except_target_search_positions() -> Result<()> {
+        let budget = Budget::seconds(10);
+        let fields = (0..800).map(|i| format!("int x{i};\n")).collect::<String>();
+        let text = format!(
+            "class Wide {{ {fields} /** See {{@link #end}} */ void end(Object x) {{
+                if (x instanceof String s) s.trim();
+                Runnable r = () -> x.toString();
+                new Object() {{ int n = x.hashCode(); }};
+            }} }}"
+        );
+        let mut full = parse(Lang::Java, &text, &budget)?;
+        let source = parse_call_source(&text, &budget)?;
+        let last = full.symbols.iter().find(|s| s.name == "end").unwrap();
+        assert!(full.owner_position(last.at.start).unwrap() >= crate::OWNER_VISIT_LIMIT);
+        assert!(source.owner_positions.is_empty());
+        full.owner_positions = Box::default();
+        assert_eq!(format!("{source:?}"), format!("{full:?}"));
+        Ok(())
+    }
 }
