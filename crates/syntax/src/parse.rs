@@ -60,6 +60,7 @@ pub(crate) fn field<'a>(node: Node<'a>, kind: &str) -> Option<Node<'a>> {
 pub(crate) struct Extractor<'s> {
     pub src: &'s str,
     pub unit: Unit,
+    pub references: bool,
 }
 impl<'s> Extractor<'s> {
     pub fn text(&self, node: Node<'_>) -> &'s str {
@@ -132,6 +133,17 @@ impl<'s> Extractor<'s> {
 }
 
 pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
+    extract_unit(lang, source, budget, true)
+}
+
+/// Equivalent to parsing a source file then calling Unit::discard_references.
+/// Use only for declaration views. Attached sources used as callers require
+/// the full reference model from [parse].
+pub fn parse_library(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
+    extract_unit(lang, source, budget, false)
+}
+
+fn extract_unit(lang: Lang, source: &str, budget: &Budget, references: bool) -> Result<Unit> {
     let tree = syntax_tree(lang, source, budget)?;
     let unit = Unit {
         lang,
@@ -164,7 +176,11 @@ pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
         refs: vec![],
         diagnostics: vec![],
     };
-    let mut extract = Extractor { src: source, unit };
+    let mut extract = Extractor {
+        src: source,
+        unit,
+        references,
+    };
     // Keep the parent alongside the declaration scope. Asking Tree-sitter
     // for Node::parent() on every visit walks from the root each time.
     struct Scope<'a> {
@@ -206,7 +222,8 @@ pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
             let at = extract.at(node);
             extract.unit.diagnostics.push(Diagnostic { at, message });
         }
-        if let Some(parent) = stack.last()
+        if references
+            && let Some(parent) = stack.last()
             && matches!(node.kind(), "identifier" | "type_identifier")
         {
             crate::uses::record(&mut extract, node, parent.node, owner);

@@ -26,7 +26,7 @@ pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Optio
         }
         "class_body" => return anonymous::declare(x, node, owner).or(owner),
         "lambda_expression" => functional::visit(x, node, owner),
-        "method_reference" => functional::reference(x, node),
+        "method_reference" if x.references => functional::reference(x, node),
         "package_declaration" => {
             if let Some(name) = node
                 .named_children(&mut node.walk())
@@ -179,12 +179,13 @@ pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Optio
                 type_annotations::record(x, node, symbol.at, !symbol.annotations.is_empty());
             }
             let id = x.add(symbol);
-            if kind == Kind::Class && effects::may_publish_instance(node) {
+            if x.references && kind == Kind::Class && effects::may_publish_instance(node) {
                 x.unit
                     .simple_bodies
                     .push((id, crate::SimpleBody::UnverifiedInitializer));
             }
-            if kind.callable()
+            if x.references
+                && kind.callable()
                 && let Some(body) = effects::classify(node)
             {
                 x.unit.simple_bodies.push((id, body));
@@ -228,7 +229,8 @@ pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Optio
             {
                 x.unit.local_types.push((id, scope_end(node)));
             }
-            if kind == Kind::Constructor
+            if x.references
+                && kind == Kind::Constructor
                 && let Some(call) = field(node, "body")
                     .and_then(|body| child(body, "explicit_constructor_invocation"))
                 && let Some(token) = field(call, "constructor")

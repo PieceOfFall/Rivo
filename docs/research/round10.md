@@ -70,3 +70,9 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 `UnusedSymbolLocalInspection.visitMethod` 将 8194（SHOW_TYPE 和 SHOW_FQ_CLASS_NAMES）传给 `HighlightMessageUtil.getSymbolName`。它以 257 显示方法名和参数表。`PsiFormatUtil.formatMethod` 的默认上限为 7 个形参，再多追加 `, ...`。形参之间为逗号空格，类型本身取 `getCanonicalText(false)`，因此类型实参之间不加空格，保留通配符、声明的类型参数、数组和可变参数。这里不能用调用点的实参推断或擦除结果。附加工程以 7 和 8 个参数、遮蔽 java.lang.String 的类型参数、嵌套泛型上下界和私有方法核对 IDEA 的原始标签。
 
 回放中 Jackson 同一位置新增 30 个匹配，Guava 新增 1 个。Jackson 另有 6 个已有的误报告警改变了显示签名，位置和数量未变。没有原先匹配而现在丢失的诊断。
+
+## 附加源码的索引成本
+
+`DefaultMethodNavigationContributor` 生成候选后仍须按父方法过滤，最后导航到源文件范围。SDK 搜索重载和同名成员的 [stdio 用例](../../tests/stdio/sdk_calls/parents.rs) 在 debug 下单独运行约 9.46 秒，竞争 CPU 时搜索达到 10 秒并返回部分结果。用相同的 JDK 21、六组类型、全限定调用和两次外部符号查询采样，初始提交 release 版 2241 个 CPU 样本中 63.0% 位于语法解析，20.5% 位于 `uses::record`。源码签名缓存对完整解析的结果无条件执行 `Unit::discard_references`，只有项目引用以及用来展开调用图的源码需要完整的使用记录。等价性边界是整个去引用后的 Unit，含匿名类、参数、局部类型、源位置、访问计数、类型注解、异常、空值推断和语法诊断。
+
+读取附加源码签名时使用同一个语法树和同一个遍历器，省去引用及反射引用记录、简单方法体判定和函数式表达式的使用信息。lambda 参数仍须创建局部声明。对 Temurin 21 的 src.zip、本地用例和两个工程共 17,167 个 UTF-8 源文件（229,918,366 字节），交替执行完整解析后 discard_references 和声明视图解析。逐文件 postcard 序列化对比 0 差异。一次运行分别耗时 47.29 秒和 41.90 秒，计时包含同机其他负载，不作为独立性能基准。420 条工程请求与 232 条合成请求的规范化响应均未改变。

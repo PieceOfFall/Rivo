@@ -7,7 +7,7 @@ use crate::archive::{Location, Set};
 use anyhow::{Context, Result};
 use rivo_core::{Budget, Project, slash};
 use rivo_java::Source;
-use rivo_syntax::{Lang, Unit, parse};
+use rivo_syntax::{Lang, Unit, parse_library};
 use std::path::Path;
 use std::{collections::HashMap, sync::Arc};
 
@@ -124,7 +124,7 @@ impl Set {
             let Some(lang) = Lang::for_path(&loc.entry) else {
                 return Ok(None);
             };
-            parse(lang, std::str::from_utf8(&data)?, budget)?
+            parse_library(lang, std::str::from_utf8(&data)?, budget)?
         };
         budget.check()?;
         // A library's internal calls must never become project usages.
