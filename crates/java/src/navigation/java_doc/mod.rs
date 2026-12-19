@@ -230,21 +230,33 @@ impl Doc<'_> {
         }
         let mut text = String::new();
         if symbol.kind != Kind::Local {
-            let (label, target) = if let Some(owner) = self.db.owner_type(self.id) {
-                let fqn = self.db.fqn(owner);
+            if let Some(owner) = self.db.owner_type(self.id) {
                 let owner_sym = self.db.symbol(owner);
-                let label = if owner_sym.type_params.is_empty() {
-                    fqn.clone()
-                } else {
-                    format!("{fqn}<{}>", owner_sym.type_params.join(", "))
-                };
-                (label, fqn)
-            } else {
-                let pkg = unit.package.clone();
-                (pkg.clone(), pkg)
-            };
-            if !target.is_empty() {
-                text.push_str(&code_link(&label, &target));
+                if !owner_sym.is_anonymous() {
+                    let fqn = self.db.fqn(owner);
+                    if !fqn.is_empty() {
+                        if owner_sym.type_params.is_empty() {
+                            text.push_str(&code_link(&fqn, &fqn));
+                        } else {
+                            let owner_unit = self.db.unit(owner.file);
+                            let has_bounds = owner_sym.type_params.iter().any(|tp| {
+                                owner_unit
+                                    .upper_bounds(owner_sym, tp)
+                                    .any(|b| b != "Object" && b != "java.lang.Object")
+                            });
+                            if has_bounds {
+                                let tp_str = self.format_type_params_in(owner.file, owner_sym);
+                                text.push_str(&format!("[\u{60}{fqn}{tp_str}\u{60}]()"));
+                            } else {
+                                let label = format!("{fqn}<{}>", owner_sym.type_params.join(", "));
+                                text.push_str(&code_link(&label, &fqn));
+                            }
+                        }
+                        text.push('\n');
+                    }
+                }
+            } else if !unit.package.is_empty() {
+                text.push_str(&code_link(&unit.package, &unit.package));
                 text.push('\n');
             }
         }
@@ -430,7 +442,11 @@ impl Doc<'_> {
     }
 
     fn format_type_params(&self, symbol: &rivo_syntax::Symbol) -> String {
-        let unit = self.db.unit(self.id.file);
+        self.format_type_params_in(self.id.file, symbol)
+    }
+
+    fn format_type_params_in(&self, file: u32, symbol: &rivo_syntax::Symbol) -> String {
+        let unit = self.db.unit(file);
         let parts: Vec<String> = symbol
             .type_params
             .iter()

@@ -1425,3 +1425,107 @@ public class Samples extends BaseInit<String, Exception> implements Appendable {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn round8_modifier_safevarargs_and_javadoc_overload_return_value_checks() -> Result<()> {
+    use rivo_engine::{Config, Engine};
+    use serde_json::json;
+
+    let source = r#"package tester;
+
+import java.util.stream.IntStream;
+
+public final class Round8Style {
+    @SuppressWarnings("rawtypes")
+    private static Object NUL = new Object();
+
+    protected Round8Style() {}
+
+    protected void helper() {}
+
+    @Override
+    protected Object clone() throws CloneNotSupportedException {
+        return super.clone();
+    }
+
+    @SafeVarargs
+    public static IntStream ofInts(final int... values) {
+        return values == null ? IntStream.empty() : IntStream.of(values);
+    }
+
+    @SafeVarargs
+    public static <T> T first(final T... values) {
+        return values.length == 0 ? null : values[0];
+    }
+
+    /**
+     * See {@link #append(String)} for details.
+     */
+    public Round8Style append(int n) {
+        return append(String.valueOf(n));
+    }
+
+    public Round8Style append(String s) {
+        return this;
+    }
+
+    public static void main(String[] args) {
+        Round8Style r = new Round8Style();
+        r.helper();
+        r.append(1);
+        r.append("a");
+        ofInts(1, 2);
+        first("x");
+        System.out.println(NUL);
+    }
+}
+"#;
+    let root = tempfile::tempdir()?;
+    let pkg = root.path().join("src/main/java/tester");
+    std::fs::create_dir_all(&pkg)?;
+    std::fs::write(pkg.join("Round8Style.java"), source)?;
+
+    let engine = Engine::new(&[root.path().into()], Config::default())?;
+    let res = engine
+        .call(
+            "get_file_problems",
+            json!({"filePath": "src/main/java/tester/Round8Style.java", "errorsOnly": false}),
+            Default::default(),
+        )
+        .await?;
+    let rows = res["errors"].as_array().unwrap();
+
+    // 1. `@SuppressWarnings`-annotated private static field is still flagged `FieldMayBeFinal`.
+    assert!(
+        rows.iter()
+            .any(|d| d["description"] == "Field 'NUL' may be 'final'"),
+        "{rows:?}"
+    );
+
+    // 2. `ProtectedMemberInFinalClass`: flags ctor (line 9) and `helper` (line 11), NOT `@Override clone` (line 14).
+    let prot_lines: Vec<u64> = rows
+        .iter()
+        .filter(|d| d["description"] == "Class member declared 'protected' in 'final' class")
+        .filter_map(|d| d["line"].as_u64())
+        .collect();
+    assert_eq!(prot_lines, vec![9, 11], "{rows:?}");
+
+    // 3. `SafeVarargsOnReifiableType`: flags `final int... values` at `int` column (42), NOT generic `T...`.
+    let varargs_hits: Vec<_> = rows
+        .iter()
+        .filter(|d| d["description"] == "@SafeVarargs is not applicable to reifiable types")
+        .collect();
+    assert_eq!(varargs_hits.len(), 1, "{rows:?}");
+    assert_eq!(varargs_hits[0]["line"], 19, "{varargs_hits:?}");
+    assert_eq!(varargs_hits[0]["column"], 42, "{varargs_hits:?}");
+
+    // 4. `UnusedReturnValue`: Javadoc `{@link #append(String)}` exempts `append(String)` (matching IDEA).
+    assert!(
+        !rows.iter().any(|d| {
+            d["description"] == "Return value of the method is never used" && d["line"] == 35
+        }),
+        "{rows:?}"
+    );
+
+    Ok(())
+}

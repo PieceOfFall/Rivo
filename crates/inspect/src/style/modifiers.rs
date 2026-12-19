@@ -11,6 +11,8 @@ pub(super) const UNNECESSARY_MODIFIER: &str = "UnnecessaryModifier";
 pub(super) const FINAL_STATIC_METHOD: &str = "FinalStaticMethod";
 pub(super) const FIELD_MAY_BE_FINAL: &str = "FieldMayBeFinal";
 pub(super) const MISSING_SERIAL: &str = "MissingSerialAnnotation";
+pub(super) const PROTECTED_IN_FINAL: &str = "ProtectedMemberInFinalClass";
+pub(super) const SAFE_VARARGS_REIFIABLE: &str = "SafeVarargsOnReifiableType";
 
 fn modifier_nodes<'a>(node: Node<'a>) -> Vec<Node<'a>> {
     let mut cursor = node.walk();
@@ -34,7 +36,7 @@ fn modifier_nodes<'a>(node: Node<'a>) -> Vec<Node<'a>> {
     out
 }
 
-fn has_any_annotation(node: Node<'_>) -> bool {
+fn has_framework_annotation(node: Node<'_>, text: &str) -> bool {
     let mut cursor = node.walk();
     let Some(mods) = node
         .named_children(&mut cursor)
@@ -43,8 +45,20 @@ fn has_any_annotation(node: Node<'_>) -> bool {
         return false;
     };
     let mut c2 = mods.walk();
-    mods.named_children(&mut c2)
-        .any(|ch| matches!(ch.kind(), "annotation" | "marker_annotation"))
+    mods.named_children(&mut c2).any(|ch| {
+        if !matches!(ch.kind(), "annotation" | "marker_annotation") {
+            return false;
+        }
+        let name = ch
+            .child_by_field_name("name")
+            .map(|id| &text[id.byte_range()])
+            .unwrap_or("");
+        let short = name.rsplit('.').next().unwrap_or(name);
+        !matches!(
+            short,
+            "SuppressWarnings" | "Deprecated" | "Nullable" | "NotNull" | "NonNull"
+        )
+    })
 }
 
 fn has_annotation_named(node: Node<'_>, text: &str, simple: &str) -> bool {
@@ -153,6 +167,7 @@ pub(super) fn check_method(
     let mut has_static = false;
     let mut has_abstract = false;
     let mut final_node = None;
+    let mut protected_node = None;
 
     for &m in &mods {
         let kw = &text[m.byte_range()];
@@ -160,6 +175,7 @@ pub(super) fn check_method(
             "static" => has_static = true,
             "abstract" => has_abstract = true,
             "final" => final_node = Some(m),
+            "protected" => protected_node = Some(m),
             _ => {}
         }
         if unnecessary {
@@ -206,7 +222,107 @@ pub(super) fn check_method(
             "'static' method declared 'final'".to_owned(),
         )?;
     }
+
+    // `ProtectedMemberInFinalClass`: `protected` constructor/non-overriding method inside a `final` class.
+    if let Some(m) = protected_node
+        && parent_kind == Some("class")
+        && enclosing_class_is_final(node, text)
+        && !has_annotation_named(node, text, "Override")
+        && report
+            .profile
+            .level(PROTECTED_IN_FINAL, crate::Severity::Warning)
+            .is_some_and(|s| s >= report.minimum)
+    {
+        warn(
+            report,
+            node,
+            text,
+            m.start_byte(),
+            PROTECTED_IN_FINAL,
+            "Class member declared 'protected' in 'final' class".to_owned(),
+        )?;
+    }
+
+    // `SafeVarargsOnReifiableType`: `@SafeVarargs` on a method/constructor whose varargs
+    // parameter has a primitive or non-parameterized reifiable element type (e.g. `int...`).
+    if has_annotation_named(node, text, "SafeVarargs")
+        && report
+            .profile
+            .level(SAFE_VARARGS_REIFIABLE, crate::Severity::Warning)
+            .is_some_and(|s| s >= report.minimum)
+        && let Some(spread) = last_spread_parameter(node)
+        && is_reifiable_spread_type(spread, text)
+    {
+        let mut c = spread.walk();
+        let at = spread
+            .named_children(&mut c)
+            .find(|n| n.kind() != "modifiers")
+            .map(|n| n.start_byte())
+            .unwrap_or_else(|| spread.start_byte());
+        warn(
+            report,
+            node,
+            text,
+            at,
+            SAFE_VARARGS_REIFIABLE,
+            "@SafeVarargs is not applicable to reifiable types".to_owned(),
+        )?;
+    }
     Ok(())
+}
+
+fn enclosing_class_is_final(node: Node<'_>, text: &str) -> bool {
+    let Some(body) = node.parent() else {
+        return false;
+    };
+    let Some(cls) = body.parent().filter(|p| p.kind() == "class_declaration") else {
+        return false;
+    };
+    modifier_nodes(cls)
+        .iter()
+        .any(|m| &text[m.byte_range()] == "final")
+}
+
+fn last_spread_parameter(node: Node<'_>) -> Option<Node<'_>> {
+    let params = node.child_by_field_name("parameters")?;
+    let mut c = params.walk();
+    params
+        .named_children(&mut c)
+        .filter(|n| n.kind() == "spread_parameter")
+        .last()
+}
+
+fn is_reifiable_spread_type(spread: Node<'_>, text: &str) -> bool {
+    let mut c = spread.walk();
+    for ch in spread.named_children(&mut c) {
+        if matches!(
+            ch.kind(),
+            "integral_type" | "floating_point_type" | "boolean_type"
+        ) {
+            return true;
+        }
+        if ch.kind() == "type_identifier" {
+            let raw = text[ch.byte_range()].trim();
+            if matches!(
+                raw,
+                "String"
+                    | "Object"
+                    | "Integer"
+                    | "Long"
+                    | "Double"
+                    | "Float"
+                    | "Boolean"
+                    | "Byte"
+                    | "Short"
+                    | "Character"
+                    | "Number"
+                    | "CharSequence"
+            ) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -316,7 +432,12 @@ pub(super) fn check_field(
     // that is either (a) initialized at declaration and never written anywhere in the class body, or
     // (b) non-static, uninitialized at declaration, unconditionally assigned exactly once in every
     // non-delegating constructor of the class, and never written outside those constructors.
-    if may_be_final && has_private && !has_final && !has_volatile && !has_any_annotation(node) {
+    if may_be_final
+        && has_private
+        && !has_final
+        && !has_volatile
+        && !has_framework_annotation(node, text)
+    {
         let Some(body) = node.parent() else {
             return Ok(());
         };

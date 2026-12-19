@@ -221,16 +221,26 @@ fn external_super_methods(
     let Some(catalog) = catalog else {
         return Vec::new();
     };
-    let mut out = Vec::new();
+    let mut out: Vec<rivo_java::documentation::ExternalSuperMethod> = Vec::new();
     let mut visited = BTreeSet::new();
     let mut queue = std::collections::VecDeque::new();
+    let mut check_object = false;
     for fqn in parent_fqns {
-        if fqn != "java.lang.Object" {
+        if fqn == "java.lang.Object" {
+            check_object = true;
+        } else {
             queue.push_back(fqn.clone());
         }
     }
+    if check_object {
+        queue.push_back("java.lang.Object".to_owned());
+    }
     while let Some(fqn) = queue.pop_front() {
         if budget.check().is_err() || visited.len() >= 64 || !visited.insert(fqn.clone()) {
+            continue;
+        }
+        // Only fall back to `java.lang.Object` when no closer concrete superclass already matched.
+        if fqn == "java.lang.Object" && out.iter().any(|e| !e.owner_is_interface) {
             continue;
         }
         let simple = fqn.rsplit('.').next().unwrap_or(fqn.as_str()).to_owned();

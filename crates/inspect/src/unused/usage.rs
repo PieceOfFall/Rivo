@@ -474,8 +474,61 @@ pub(super) fn return_value_never_used(
             return Ok(false);
         }
     }
+    // Mirrors IDEA's `UnusedReturnValueLocalInspection.checkMethod`: Javadoc `{@link #name(...)}`
+    // / `@see #name(...)` references to this overload are non-`PsiReferenceExpression` usages
+    // in `UnusedSymbolUtil.processUsages`, causing the inspection callback to return `false`.
+    let decl_text = if let Some(cached) = text_cache.get(&id.file) {
+        cached.as_str()
+    } else {
+        let loaded = db.files[id.file as usize].checked_text(project)?;
+        text_cache.insert(id.file, loaded);
+        text_cache[&id.file].as_str()
+    };
+    if has_javadoc_overload_link(decl_text, s) {
+        return Ok(false);
+    }
     // Only run the disk `isCheapEnoughToSearch` check for the rare methods whose every
     // resolved call site truly ignored the return value.
     Ok(!((s.has_flag("public") || s.has_flag("protected"))
         && word_too_many_occurrences(project, None, module_dirs, &s.name, word_expensive, budget)?))
+}
+
+fn has_javadoc_overload_link(src: &str, s: &Symbol) -> bool {
+    let needle = format!("#{}(", s.name);
+    if !src.contains(&needle) {
+        return false;
+    }
+    let expected_params: Vec<&str> = s
+        .params
+        .iter()
+        .map(|p| {
+            let raw = p.ty.split('<').next().unwrap_or(&p.ty).trim();
+            raw.rsplit('.').next().unwrap_or(raw)
+        })
+        .collect();
+    let mut cursor = 0;
+    while let Some(rel) = src[cursor..].find(&needle) {
+        let after = cursor + rel + needle.len();
+        cursor = after;
+        let Some(close) = src[after..].find(')') else {
+            break;
+        };
+        let raw_args = src[after..after + close].trim();
+        let link_params: Vec<&str> = if raw_args.is_empty() {
+            Vec::new()
+        } else {
+            raw_args
+                .split(',')
+                .map(|part| {
+                    let t = part.split_whitespace().next().unwrap_or("").trim();
+                    let t = t.split('<').next().unwrap_or(t);
+                    t.rsplit('.').next().unwrap_or(t)
+                })
+                .collect()
+        };
+        if link_params == expected_params {
+            return true;
+        }
+    }
+    false
 }

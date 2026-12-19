@@ -14,11 +14,39 @@ impl Doc<'_> {
     }
 
     pub(super) fn qualified(&self, id: SymbolId, raw: &str) -> String {
-        let ty = raw.split('<').next().unwrap_or(raw);
+        let ty = raw.split('<').next().unwrap_or(raw).trim();
         let base = ty.trim_end_matches("[]").trim_end_matches("...");
         let suffix = ty[base.len()..].replace("...", "[]");
+        if let Some(erased) = self.erase_type_param(id, base) {
+            return format!("{erased}{suffix}");
+        }
         let target = self.target(id, base).unwrap_or_else(|| base.to_owned());
         format!("{target}{suffix}")
+    }
+
+    fn erase_type_param(&self, id: SymbolId, name: &str) -> Option<String> {
+        let mut cur = Some(id);
+        while let Some(sym_id) = cur {
+            let sym = self.db.symbol(sym_id);
+            if sym.type_params.iter().any(|tp| tp == name) {
+                let unit = self.db.unit(sym_id.file);
+                if let Some(bound) = unit
+                    .upper_bounds(sym, name)
+                    .find(|b| *b != "Object" && *b != "java.lang.Object")
+                {
+                    let base = bound.split('<').next().unwrap_or(bound).trim();
+                    if base != name {
+                        return Some(self.target(sym_id, base).unwrap_or_else(|| base.to_owned()));
+                    }
+                }
+                return Some("java.lang.Object".to_owned());
+            }
+            cur = sym.owner.map(|local| SymbolId {
+                file: sym_id.file,
+                local,
+            });
+        }
+        None
     }
 
     pub(super) fn link(&self, token: &str) -> String {
@@ -26,7 +54,21 @@ impl Doc<'_> {
             return token.to_owned();
         };
         let simple = token.rsplit('.').next().unwrap_or(token);
-        let label = if token.contains('.')
+        let nested_rel = if let [one] = self.db.types_named(&fqn)
+            && self.db.symbol(*one).owner.is_some()
+        {
+            let pkg = &self.db.unit(one.file).package;
+            if pkg.is_empty() {
+                Some(fqn.as_str())
+            } else {
+                fqn.strip_prefix(&format!("{pkg}."))
+            }
+        } else {
+            None
+        };
+        let label = if let Some(rel) = nested_rel {
+            rel
+        } else if token.contains('.')
             && self.target(self.id, simple).as_deref() != Some(fqn.as_str())
         {
             fqn.as_str()

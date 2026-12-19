@@ -47,8 +47,19 @@ impl Comment {
             Other(usize),
         }
         let mut target = Target::Text;
-        for line in raw.lines().map(str::trim) {
-            if let Some(tag) = line.strip_prefix('@') {
+        let mut in_pre = false;
+        for raw_line in raw.lines() {
+            let trimmed = raw_line.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            let had_pre = in_pre;
+            if let Some(open) = lower.rfind("<pre>") {
+                let close = lower.rfind("</pre>");
+                in_pre = close.is_none_or(|c| c < open);
+            } else if lower.contains("</pre>") {
+                in_pre = false;
+            }
+            let line = if had_pre && in_pre { raw_line } else { trimmed };
+            if !had_pre && let Some(tag) = trimmed.strip_prefix('@') {
                 let (kind, body) = tag.split_once(char::is_whitespace).unwrap_or((tag, ""));
                 let body = body.trim();
                 match kind {
@@ -290,7 +301,7 @@ impl Comment {
                 .map(|s| format_see_tag(s.trim(), d))
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
-                .join(", ");
+                .join(",\n");
             if !joined.is_empty() {
                 rows.push(("See Also".to_owned(), format!("\n{joined}\n")));
             }
@@ -303,7 +314,8 @@ impl Comment {
             if i == 0 {
                 text.push('\n');
             }
-            text.push_str(&format!("\n| \n{heading}:\n | {content} |"));
+            let suffix = if heading == "Deprecated" { "" } else { ":" };
+            text.push_str(&format!("\n| \n{heading}{suffix}\n | {content} |"));
             if i == 0 {
                 text.push_str("\n| --- | --- |");
             }
@@ -313,10 +325,10 @@ impl Comment {
 }
 
 /// Format inline Javadoc HTML and `{@code}` / `{@link}` / `{@literal}` tags
-/// while collapsing soft line breaks inside paragraphs and keeping `<br>` as
-/// single hard line breaks.
+/// while collapsing soft line breaks inside paragraphs, preserving `<pre>` blocks,
+/// and keeping `<p>` / `<br>` as single line breaks matching IDEA's `HtmlToMarkdown`.
 fn format_inline(raw: &str, d: &Doc<'_>) -> String {
-    format_inline_with_para_sep(raw, d, "\n\n")
+    format_inline_with_para_sep(raw, d, "\n")
 }
 
 fn format_inline_cell(raw: &str, d: &Doc<'_>) -> String {
@@ -327,9 +339,225 @@ fn format_inline_with_para_sep(raw: &str, d: &Doc<'_>, para_sep: &str) -> String
     if raw.is_empty() {
         return String::new();
     }
+    let normalized = raw.replace("\r\n", "\n");
+    if !normalized.contains("<pre>") && !normalized.contains("<PRE>") {
+        return format_non_pre(&normalized, d, para_sep);
+    }
+    // Split `<pre>...</pre>` segments so internal newlines & spaces are preserved
+    // while surrounding HTML prose is normalized normally.
+    let mut out = String::with_capacity(normalized.len());
+    let mut rest = normalized.as_str();
+    while !rest.is_empty() {
+        let lower = rest.to_ascii_lowercase();
+        let Some(open) = lower.find("<pre>") else {
+            let chunk = format_non_pre(rest, d, para_sep);
+            if !out.is_empty() && !chunk.is_empty() && !out.ends_with(['\n', ' ']) {
+                out.push(' ');
+            }
+            out.push_str(&chunk);
+            break;
+        };
+        let before = &rest[..open];
+        let ends_with_para = before.trim_end().to_ascii_lowercase().ends_with("</p>")
+            || before.trim_end().to_ascii_lowercase().ends_with("<p>");
+        let before_fmt = format_non_pre(before, d, para_sep);
+        if !before_fmt.is_empty() {
+            if !out.is_empty() && !out.ends_with(['\n', ' ']) {
+                out.push(' ');
+            }
+            out.push_str(&before_fmt);
+        }
+        let after_open = &rest[open + 5..];
+        let after_lower = after_open.to_ascii_lowercase();
+        let (pre_body, remaining) = match after_lower.find("</pre>") {
+            Some(close) => (&after_open[..close], &after_open[close + 6..]),
+            None => (after_open, ""),
+        };
+        let had_trailing_nl = pre_body.ends_with('\n');
+        let pre_trimmed = pre_body
+            .strip_prefix('\n')
+            .unwrap_or(pre_body)
+            .trim_end_matches('\n');
+        let pre_rendered = expand_inline_tags(&decode_html_entities(pre_trimmed), d);
+        if !out.is_empty() && !pre_rendered.is_empty() {
+            if ends_with_para {
+                out.push('\n');
+            } else if !out.ends_with(['\n', ' ']) && !pre_rendered.starts_with(' ') {
+                out.push(' ');
+            }
+        }
+        out.push_str(&pre_rendered);
+        if had_trailing_nl && !pre_rendered.is_empty() && remaining.trim().is_empty() {
+            out.push_str("\n ");
+        }
+        rest = remaining;
+    }
+    out
+}
+
+fn convert_html_anchors(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(open) = find_anchor_open(rest) {
+        out.push_str(&rest[..open]);
+        let after_a = &rest[open..];
+        let Some(tag_end) = after_a.find('>') else {
+            out.push_str(after_a);
+            return out;
+        };
+        let open_tag = &after_a[..tag_end];
+        let after_tag = &after_a[tag_end + 1..];
+        let Some(close) = find_ascii_ci(after_tag, "</a>") else {
+            out.push_str(&after_a[..tag_end + 1]);
+            rest = after_tag;
+            continue;
+        };
+        let label = after_tag[..close].trim();
+        let href = extract_href(open_tag);
+        match href {
+            Some(url) if !label.is_empty() => {
+                out.push('[');
+                out.push_str(label);
+                out.push_str("](");
+                out.push_str(url);
+                out.push(')');
+            }
+            _ => {
+                out.push_str(label);
+            }
+        }
+        rest = &after_tag[close + 4..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn find_anchor_open(haystack: &str) -> Option<usize> {
+    let bytes = haystack.as_bytes();
+    if bytes.len() < 3 {
+        return None;
+    }
+    for i in 0..=bytes.len() - 3 {
+        if bytes[i] == b'<'
+            && matches!(bytes[i + 1], b'a' | b'A')
+            && bytes[i + 2].is_ascii_whitespace()
+        {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
+    let n = needle.len();
+    if n == 0 || haystack.len() < n {
+        return None;
+    }
+    for i in 0..=haystack.len() - n {
+        if haystack.is_char_boundary(i)
+            && haystack.is_char_boundary(i + n)
+            && haystack[i..i + n].eq_ignore_ascii_case(needle)
+        {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn extract_href(tag: &str) -> Option<&str> {
+    let pos = find_ascii_ci(tag, "href")?;
+    let rest = tag[pos + 4..].trim_start().strip_prefix('=')?.trim_start();
+    let quote = rest.as_bytes().first().copied()?;
+    if quote == b'"' || quote == b'\'' {
+        let inner = &rest[1..];
+        let end = inner.find(quote as char)?;
+        Some(inner[..end].trim())
+    } else {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        Some(rest[..end].trim())
+    }
+}
+
+fn resolve_enclosing_member_owner(d: &Doc<'_>, member_part: Option<&str>) -> Option<String> {
+    let start =
+        d.db.owner_type(d.id)
+            .or_else(|| d.db.symbol(d.id).kind.is_type().then_some(d.id))?;
+    let Some(member_raw) = member_part else {
+        return Some(d.db.fqn(start));
+    };
+    let member_name = member_raw.split('(').next().unwrap_or(member_raw).trim();
+    if member_name.is_empty() {
+        return Some(d.db.fqn(start));
+    }
+    let mut cur = Some(start);
+    while let Some(ty) = cur {
+        let unit = d.db.unit(ty.file);
+        if unit
+            .symbols
+            .iter()
+            .any(|s| s.owner == Some(ty.local) && s.name == member_name)
+        {
+            return Some(d.db.fqn(ty));
+        }
+        cur = d.db.symbol(ty).owner.map(|local| SymbolId {
+            file: ty.file,
+            local,
+        });
+    }
+    Some(d.db.fqn(start))
+}
+
+fn qualify_member_sig(member: &str, d: &Doc<'_>) -> String {
+    let Some(open) = member.find('(') else {
+        return member.to_owned();
+    };
+    let Some(close) = member.rfind(')') else {
+        return member.to_owned();
+    };
+    if close <= open {
+        return member.to_owned();
+    }
+    let name = &member[..open];
+    let params_raw = member[open + 1..close].trim();
+    if params_raw.is_empty() {
+        return format!("{name}()");
+    }
+    let qualified: Vec<String> = params_raw
+        .split(',')
+        .map(|part| {
+            let p = part.trim();
+            // Javadoc parameter may include an optional parameter name (`String foo`).
+            let ty_tok = p.split_whitespace().next().unwrap_or(p);
+            let is_varargs = ty_tok.ends_with("...");
+            let core = ty_tok.trim_end_matches("...");
+            let base = core.trim_end_matches("[]");
+            let arr = &core[base.len()..];
+            let fqn = d.target(d.id, base).unwrap_or_else(|| base.to_owned());
+            if is_varargs {
+                format!("{fqn}{arr}...")
+            } else {
+                format!("{fqn}{arr}")
+            }
+        })
+        .collect();
+    format!("{name}({})", qualified.join(", "))
+}
+
+fn decode_html_entities(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&nbsp;", "\u{a0}")
+}
+
+fn format_non_pre(raw: &str, d: &Doc<'_>, para_sep: &str) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
     const HARD_BREAK: char = '\u{000b}';
     const PARA_BREAK: char = '\u{000c}';
-    let mut text = raw.replace("\r\n", "\n");
+    let mut text = convert_html_anchors(raw);
     for br in ["<br>", "<br/>", "<br />", "<BR>", "<BR/>", "<BR />"] {
         text = text.replace(br, "\u{000b}");
     }
@@ -356,8 +584,6 @@ fn format_inline_with_para_sep(raw: &str, d: &Doc<'_>, para_sep: &str) -> String
     ] {
         text = text.replace(from, to);
     }
-    // Fold soft newlines and blank lines inside each paragraph per HTML/Javadoc rules,
-    // keeping explicit `<p>` paragraph breaks as `\n\n` and `<br>` as `\n`.
     let mut paragraphs = Vec::new();
     for para in text.split(PARA_BREAK) {
         let mut hard_lines = Vec::new();
@@ -464,9 +690,7 @@ fn format_link_tag(data: &str, plain: bool, d: &Doc<'_>) -> String {
         .split_once('#')
         .map_or((target_raw, None), |(t, m)| (t, Some(m)));
     let resolved_fqn = if ty_part.is_empty() {
-        d.db.owner_type(d.id)
-            .or_else(|| d.db.symbol(d.id).kind.is_type().then_some(d.id))
-            .map(|id| d.db.fqn(id))
+        resolve_enclosing_member_owner(d, member_part)
     } else {
         d.target(d.id, ty_part)
     };
@@ -481,7 +705,7 @@ fn format_link_tag(data: &str, plain: bool, d: &Doc<'_>) -> String {
         return label.to_owned();
     };
     let href = match member_part {
-        Some(m) => format!("{fqn}#{m}"),
+        Some(m) => format!("{fqn}#{}", qualify_member_sig(m, d)),
         None => fqn,
     };
     if plain {
@@ -649,6 +873,11 @@ impl Doc<'_> {
                         break;
                     }
                     if !seen_owners.insert(ext.owner_fqn.clone()) {
+                        continue;
+                    }
+                    // Only fall back to implicit `java.lang.Object` when no closer concrete
+                    // superclass already overrides the method.
+                    if ext.owner_fqn == "java.lang.Object" && !override_entries.is_empty() {
                         continue;
                     }
                     if let Some(raw_doc) = &ext.raw_doc {
@@ -826,6 +1055,12 @@ impl Doc<'_> {
                     }
                 }
             }
+        }
+        // Implicit `java.lang.Object` superclass for non-interface types.
+        if self.db.symbol(owner).kind != Kind::Interface
+            && seen_ext.insert("java.lang.Object".to_owned())
+        {
+            out.push("java.lang.Object".to_owned());
         }
         out
     }

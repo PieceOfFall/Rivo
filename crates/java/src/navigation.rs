@@ -111,11 +111,25 @@ pub(crate) fn doc_comment(src: &str, offset: usize) -> (usize, String) {
         && let Some(start) = body.rfind("/*")
         && let Some(text) = body[start..].strip_prefix("/**")
     {
-        let lines = text
-            .lines()
-            .map(|l| l.trim_start().strip_prefix('*').unwrap_or(l).trim())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let mut in_pre = false;
+        let mut out_lines = Vec::new();
+        for l in text.lines() {
+            let after_star = l.trim_start().strip_prefix('*').unwrap_or(l);
+            let lower = after_star.to_ascii_lowercase();
+            let had_pre = in_pre;
+            if let Some(open) = lower.rfind("<pre>") {
+                let close = lower.rfind("</pre>");
+                in_pre = close.is_none_or(|c| c < open);
+            } else if lower.contains("</pre>") {
+                in_pre = false;
+            }
+            if had_pre && in_pre {
+                out_lines.push(after_star.trim_end_matches('\r'));
+            } else {
+                out_lines.push(after_star.trim());
+            }
+        }
+        let lines = out_lines.join("\n");
         return (start, lines.trim().to_owned());
     }
     if head

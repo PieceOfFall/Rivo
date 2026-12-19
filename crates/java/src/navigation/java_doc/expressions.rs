@@ -308,8 +308,17 @@ impl Doc<'_> {
         let not_null_params = infer_not_null_parameters(text, &param_names, body);
 
         if mode == InferenceMode::Parameters {
+            // IDEA's `HardcodedContracts` attaches `@Contract(value = "null -> false", pure = true)`
+            // to `Object.equals(Object)` and its overrides when no explicit `@Contract` is present.
+            let is_object_equals = sym.name == "equals"
+                && sym.ty == "boolean"
+                && sym.params.len() == 1
+                && matches!(sym.params[0].ty.as_str(), "Object" | "java.lang.Object")
+                && !has_explicit_contract(&sym.annotations);
             visited.remove(&id);
             return Ok(InferredAnnotations {
+                contract: is_object_equals.then(|| "null -> false".to_owned()),
+                pure: is_object_equals,
                 not_null_params,
                 ..Default::default()
             });
@@ -320,19 +329,28 @@ impl Doc<'_> {
         let mut ret_nullability = if ret_is_prim || explicit_ret_null {
             Nullability::Unknown
         } else {
-            self.infer_return_nullability(id, text, tree, body, visited)?
+            self.infer_return_nullability(id, text, tree, body, &not_null_params, visited)?
         };
 
-        let pure = !has_explicit_contract(&sym.annotations)
-            && sym.ty != "void"
-            && self.infer_purity(id, text, body);
+        let pure = !has_explicit_contract(&sym.annotations) && self.infer_purity(id, text, body);
 
+        let is_object_equals = sym.name == "equals"
+            && sym.ty == "boolean"
+            && sym.params.len() == 1
+            && matches!(sym.params[0].ty.as_str(), "Object" | "java.lang.Object");
         let contracts = if has_explicit_contract(&sym.annotations) {
             Vec::new()
         } else {
-            let raw = self.infer_contracts(id, text, tree, body, visited)?;
+            let mut raw = self.infer_contracts(id, text, tree, body, visited)?;
+            if raw.is_empty() && is_object_equals {
+                raw.push(Contract {
+                    constraints: vec![Constraint::Null],
+                    ret: RetVal::False,
+                });
+            }
             post_process_contracts(raw, ret_is_prim, ret_nullability, &not_null_params)
         };
+        let pure = pure || (!has_explicit_contract(&sym.annotations) && is_object_equals);
 
         if ret_nullability == Nullability::Nullable && contracts.iter().any(|c| c.ret.is_null()) {
             ret_nullability = Nullability::Unknown;
@@ -456,6 +474,7 @@ impl Doc<'_> {
                 call.named_children(&mut c)
                     .any(|ch| ch.kind() == "class_body")
             }
+            Some(call) if call.kind() == "method_invocation" => is_pure_objects_call(text, call),
             Some(_) => false,
         }
     }
@@ -466,6 +485,7 @@ impl Doc<'_> {
         text: &str,
         tree: &Tree,
         body: Node<'_>,
+        not_null_params: &[bool],
         visited: &mut HashSet<SymbolId>,
     ) -> Result<Nullability> {
         let mut acc = Nullability::Top;
@@ -483,7 +503,15 @@ impl Doc<'_> {
                     saw_return = true;
                     let expr = node.named_child(0);
                     let val = match expr {
-                        Some(e) => self.expr_nullability(id, text, tree, body, e, visited)?,
+                        Some(e) => self.expr_nullability(
+                            id,
+                            text,
+                            tree,
+                            body,
+                            e,
+                            not_null_params,
+                            visited,
+                        )?,
                         None => Nullability::Unknown,
                     };
                     acc = acc.merge(val);
@@ -506,6 +534,7 @@ impl Doc<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn expr_nullability(
         &self,
         id: SymbolId,
@@ -513,6 +542,7 @@ impl Doc<'_> {
         tree: &Tree,
         body: Node<'_>,
         mut expr: Node<'_>,
+        not_null_params: &[bool],
         visited: &mut HashSet<SymbolId>,
     ) -> Result<Nullability> {
         expr = skip_parens_and_casts(expr);
@@ -538,6 +568,12 @@ impl Doc<'_> {
             | "binary_expression" => Ok(Nullability::NotNull),
             "identifier" => {
                 let name = &text[expr.byte_range()];
+                let sym = self.db.symbol(id);
+                if let Some(pidx) = sym.params.iter().position(|p| p.name == name)
+                    && not_null_params.get(pidx).copied().unwrap_or(false)
+                {
+                    return Ok(Nullability::NotNull);
+                }
                 self.local_variable_nullability(id, text, tree, body, expr, name, visited)
             }
             "ternary_expression" => {
@@ -547,8 +583,10 @@ impl Doc<'_> {
                 let Some(else_e) = expr.child_by_field_name("alternative") else {
                     return Ok(Nullability::Unknown);
                 };
-                let a = self.expr_nullability(id, text, tree, body, then_e, visited)?;
-                let b = self.expr_nullability(id, text, tree, body, else_e, visited)?;
+                let a =
+                    self.expr_nullability(id, text, tree, body, then_e, not_null_params, visited)?;
+                let b =
+                    self.expr_nullability(id, text, tree, body, else_e, not_null_params, visited)?;
                 Ok(a.merge(b))
             }
             "method_invocation" => {
@@ -627,9 +665,15 @@ impl Doc<'_> {
                             if let Some(val) = ch.child_by_field_name("value") {
                                 // Avoid infinite recursion if self-referential.
                                 if val.kind() != "identifier" || &text[val.byte_range()] != name {
-                                    init_val = Some(
-                                        self.expr_nullability(id, text, tree, body, val, visited)?,
-                                    );
+                                    init_val = Some(self.expr_nullability(
+                                        id,
+                                        text,
+                                        tree,
+                                        body,
+                                        val,
+                                        &[],
+                                        visited,
+                                    )?);
                                 }
                             } else {
                                 init_val = Some(Nullability::Unknown);
@@ -643,8 +687,15 @@ impl Doc<'_> {
                         && &text[lhs.byte_range()] == name
                     {
                         if let Some(rhs) = node.child_by_field_name("right") {
-                            assigned_vals
-                                .push(self.expr_nullability(id, text, tree, body, rhs, visited)?);
+                            assigned_vals.push(self.expr_nullability(
+                                id,
+                                text,
+                                tree,
+                                body,
+                                rhs,
+                                &[],
+                                visited,
+                            )?);
                         } else {
                             assigned_vals.push(Nullability::Unknown);
                         }
@@ -678,8 +729,33 @@ impl Doc<'_> {
             return false;
         };
         let argc = named_children_vec(args).len();
+        let mname = &text[name.byte_range()];
+        let rec = skip_parens_and_casts(receiver);
+        let rec_raw = text[rec.byte_range()].trim();
+        // Well-known JDK `@NotNull` static factories & collection/string helpers
+        // (`jdkAnnotations.jar`).
+        if matches!(
+            (rec_raw, mname, argc),
+            ("Pattern" | "java.util.regex.Pattern", "compile", 1 | 2)
+                | (
+                    "Integer" | "java.lang.Integer" | "Long" | "java.lang.Long",
+                    "toHexString" | "toOctalString" | "toBinaryString" | "toString",
+                    1 | 2
+                )
+                | (
+                    "String" | "java.lang.String",
+                    "valueOf" | "format" | "join",
+                    _
+                )
+                | ("Objects" | "java.util.Objects", "requireNonNull", 1 | 2)
+        ) {
+            return true;
+        }
+        if mname == "toArray" && argc <= 1 {
+            return true;
+        }
         let method_ok = matches!(
-            (&text[name.byte_range()], argc),
+            (mname, argc),
             (
                 "trim" | "toString" | "intern" | "strip" | "stripLeading" | "stripTrailing",
                 0
@@ -691,7 +767,6 @@ impl Doc<'_> {
         if !method_ok {
             return false;
         }
-        let rec = skip_parens_and_casts(receiver);
         if rec.kind() == "string_literal" || rec.kind() == "text_block" {
             return true;
         }
@@ -734,6 +809,30 @@ impl Doc<'_> {
             .map(|p| p.ty.trim() == "boolean")
             .collect();
 
+        // Single-statement `Objects.requireNonNull(param, ...)` in void methods -> `null -> fail`.
+        if statements.len() == 1
+            && statements[0].kind() == "expression_statement"
+            && let Some(expr) = statements[0].named_child(0).map(skip_parens_and_casts)
+            && expr.kind() == "method_invocation"
+            && is_objects_require_non_null(text, expr)
+            && let Some(first_arg) = expr
+                .child_by_field_name("arguments")
+                .and_then(|a| named_children_vec(a).into_iter().next())
+                .map(skip_parens_and_casts)
+            && first_arg.kind() == "identifier"
+            && let Some(pidx) = params
+                .iter()
+                .position(|&p| p == &text[first_arg.byte_range()])
+            && !prim_params[pidx]
+        {
+            let mut constraints = vec![Constraint::Any; params.len()];
+            constraints[pidx] = Constraint::Null;
+            return Ok(vec![Contract {
+                constraints,
+                ret: RetVal::Fail,
+            }]);
+        }
+
         // Single-statement delegation (`ContractInferenceInterpreter.handleSingleStatement`).
         if statements.len() == 1
             && statements[0].kind() == "return_statement"
@@ -741,6 +840,14 @@ impl Doc<'_> {
         {
             if literal_constraint(text, returned).is_some() {
                 return Ok(Vec::new());
+            }
+            // Known JDK factory returning a fresh object (`Pattern.compile(...)` -> `-> new`).
+            let ret_expr = skip_parens_and_casts(returned);
+            if ret_expr.kind() == "method_invocation" && is_jdk_new_factory(text, ret_expr) {
+                return Ok(vec![Contract {
+                    constraints: vec![Constraint::Any; params.len()],
+                    ret: RetVal::New,
+                }]);
             }
             if let Some(delegated) =
                 self.try_delegation(id, text, tree, returned, false, &params, visited)?
@@ -915,6 +1022,7 @@ impl Doc<'_> {
                             .find(|p| p.name == ident)
                             .map(|p| self.qualified(caller, &p.ty))
                     }
+                    "method_invocation" => wrapper_value_of_type(text, a),
                     _ => None,
                 }
             })
@@ -1605,6 +1713,13 @@ fn visit_expr(
                 ret: RetVal::This,
             })
             .collect(),
+        "method_invocation" if is_jdk_nonnull_static_call(text, expr) => states
+            .iter()
+            .map(|s| Contract {
+                constraints: s.clone(),
+                ret: RetVal::NotNull,
+            })
+            .collect(),
         _ => {
             if let Some(lit) = literal_constraint(text, expr) {
                 return states
@@ -1720,6 +1835,53 @@ fn post_process_contracts(
         for c in &mut contracts {
             if c.ret.is_boolean() {
                 c.ret = RetVal::NotNull;
+            }
+        }
+    }
+    // Collapse complementary clauses differing at a single position (e.g. `null -> !null` +
+    // `!null -> !null` => `_ -> !null`), mirroring IDEA's contract simplification.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        'outer: for i in 0..contracts.len() {
+            for j in (i + 1)..contracts.len() {
+                if contracts[i].ret != contracts[j].ret
+                    || contracts[i].constraints.len() != contracts[j].constraints.len()
+                {
+                    continue;
+                }
+                let mut diff_pos = None;
+                let mut can_merge = true;
+                for (k, (&a, &b)) in contracts[i]
+                    .constraints
+                    .iter()
+                    .zip(&contracts[j].constraints)
+                    .enumerate()
+                {
+                    if a == b {
+                        continue;
+                    }
+                    if diff_pos.is_none()
+                        && matches!(
+                            (a, b),
+                            (Constraint::Null, Constraint::NotNull)
+                                | (Constraint::NotNull, Constraint::Null)
+                                | (Constraint::True, Constraint::False)
+                                | (Constraint::False, Constraint::True)
+                        )
+                    {
+                        diff_pos = Some(k);
+                    } else {
+                        can_merge = false;
+                        break;
+                    }
+                }
+                if can_merge && let Some(pos) = diff_pos {
+                    contracts[i].constraints[pos] = Constraint::Any;
+                    contracts.remove(j);
+                    changed = true;
+                    break 'outer;
+                }
             }
         }
     }
@@ -1845,10 +2007,24 @@ fn enclosing_guard_guarantees_nonnull(
 ) -> bool {
     let mut cur = expr;
     while let Some(parent) = cur.parent() {
-        if parent.id() == body.id() {
-            break;
-        }
         match parent.kind() {
+            "block" => {
+                if !is_reassigned_in_range(parent, expr.start_byte(), name, text) {
+                    let mut c = parent.walk();
+                    for stmt in parent.named_children(&mut c) {
+                        if stmt.start_byte() >= cur.start_byte() {
+                            break;
+                        }
+                        if stmt.kind() == "expression_statement"
+                            && let Some(e) = stmt.named_child(0).map(skip_parens_and_casts)
+                            && (stmt_requires_nonnull(e, name, text)
+                                || expr_always_dereferences(e, name, text))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
             "if_statement" => {
                 if let Some(cond) = parent.child_by_field_name("condition") {
                     let in_then = parent
@@ -1900,6 +2076,9 @@ fn enclosing_guard_guarantees_nonnull(
                 }
             }
             _ => {}
+        }
+        if parent.id() == body.id() {
+            break;
         }
         cur = parent;
     }
@@ -2081,4 +2260,120 @@ fn expr_always_dereferences(expr: Node<'_>, name: &str, text: &str) -> bool {
         }
         _ => false,
     }
+}
+
+fn is_objects_require_non_null(text: &str, call: Node<'_>) -> bool {
+    let Some(name) = call.child_by_field_name("name") else {
+        return false;
+    };
+    if &text[name.byte_range()] != "requireNonNull" {
+        return false;
+    }
+    match call.child_by_field_name("object") {
+        None => true,
+        Some(obj) => matches!(
+            text[obj.byte_range()].trim(),
+            "Objects" | "java.util.Objects"
+        ),
+    }
+}
+
+fn is_pure_objects_call(text: &str, call: Node<'_>) -> bool {
+    let Some(name) = call.child_by_field_name("name") else {
+        return false;
+    };
+    let mname = &text[name.byte_range()];
+    if !matches!(
+        mname,
+        "requireNonNull" | "equals" | "hashCode" | "isNull" | "nonNull"
+    ) {
+        return false;
+    }
+    match call.child_by_field_name("object") {
+        None => mname == "requireNonNull",
+        Some(obj) => matches!(
+            text[obj.byte_range()].trim(),
+            "Objects" | "java.util.Objects"
+        ),
+    }
+}
+
+fn stmt_requires_nonnull(expr: Node<'_>, name: &str, text: &str) -> bool {
+    if expr.kind() != "method_invocation" || !is_objects_require_non_null(text, expr) {
+        return false;
+    }
+    expr.child_by_field_name("arguments")
+        .and_then(|a| named_children_vec(a).into_iter().next())
+        .map(skip_parens_and_casts)
+        .is_some_and(|arg| arg.kind() == "identifier" && &text[arg.byte_range()] == name)
+}
+
+fn is_jdk_nonnull_static_call(text: &str, call: Node<'_>) -> bool {
+    let Some(name) = call.child_by_field_name("name") else {
+        return false;
+    };
+    let Some(obj) = call.child_by_field_name("object") else {
+        return false;
+    };
+    matches!(
+        (text[obj.byte_range()].trim(), &text[name.byte_range()]),
+        (
+            "IntStream"
+                | "java.util.stream.IntStream"
+                | "LongStream"
+                | "java.util.stream.LongStream"
+                | "DoubleStream"
+                | "java.util.stream.DoubleStream"
+                | "Stream"
+                | "java.util.stream.Stream",
+            "empty"
+                | "of"
+                | "ofNullable"
+                | "concat"
+                | "generate"
+                | "iterate"
+                | "range"
+                | "rangeClosed"
+                | "builder"
+        ) | (
+            "Optional" | "java.util.Optional" | "OptionalInt" | "OptionalLong" | "OptionalDouble",
+            "empty" | "of" | "ofNullable"
+        ) | (
+            "Collections" | "java.util.Collections",
+            "emptyList" | "emptySet" | "emptyMap" | "singleton" | "singletonList" | "singletonMap"
+        )
+    )
+}
+
+fn is_jdk_new_factory(text: &str, call: Node<'_>) -> bool {
+    let Some(name) = call.child_by_field_name("name") else {
+        return false;
+    };
+    let Some(obj) = call.child_by_field_name("object") else {
+        return false;
+    };
+    matches!(
+        (text[obj.byte_range()].trim(), &text[name.byte_range()]),
+        ("Pattern" | "java.util.regex.Pattern", "compile")
+    )
+}
+
+fn wrapper_value_of_type(text: &str, call: Node<'_>) -> Option<String> {
+    let name = call.child_by_field_name("name")?;
+    if &text[name.byte_range()] != "valueOf" {
+        return None;
+    }
+    let obj = call.child_by_field_name("object")?;
+    let cls = match text[obj.byte_range()].trim() {
+        "Boolean" | "java.lang.Boolean" => "java.lang.Boolean",
+        "Byte" | "java.lang.Byte" => "java.lang.Byte",
+        "Short" | "java.lang.Short" => "java.lang.Short",
+        "Character" | "java.lang.Character" => "java.lang.Character",
+        "Integer" | "java.lang.Integer" => "java.lang.Integer",
+        "Long" | "java.lang.Long" => "java.lang.Long",
+        "Float" | "java.lang.Float" => "java.lang.Float",
+        "Double" | "java.lang.Double" => "java.lang.Double",
+        _ => return None,
+    };
+    Some(cls.to_owned())
 }

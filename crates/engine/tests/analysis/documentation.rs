@@ -479,3 +479,167 @@ public final class Purity {
     assert_eq!(fdoc.matches("_@NotNull_").count(), 2, "{fdoc}");
     Ok(())
 }
+
+#[tokio::test]
+async fn round8_quick_docs_align_pre_anchors_see_nested_erasure_object_overrides_and_contracts()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    fs::create_dir(root.path().join(".idea"))?;
+    fs::write(
+        root.path().join(".idea/misc.xml"),
+        r#"<project><component name="ProjectRootManager" languageLevel="JDK_17" project-jdk-name="jdk17" project-jdk-type="JavaSDK"/></project>"#,
+    )?;
+    fs::write(
+        root.path().join("Round8Doc.java"),
+        r#"package demo;
+import java.util.Objects;
+import java.util.stream.IntStream;
+
+interface Computable<I, O> {
+    O compute(I input);
+}
+
+public class Round8Doc<T extends Comparable<T>> implements Computable<T, String> {
+    private final Object value = new Object() {
+        public final void ping() {}
+    };
+
+    public static final class Inner {
+        /**
+         * Delegates to {@link #close()}.
+         * @see Inner#build(String)
+         * @see Round8Doc#close()
+         */
+        public Inner build(String name) {
+            return this;
+        }
+    }
+
+    /**
+     * Example:
+     * <pre>
+     *   a   = 1
+     *   b   = 2
+     * </pre>
+     * Similar to <a
+     * href="https://example.org/docs"> Example Docs</a>.
+     *
+     * @deprecated Use {@link #buildStream(int[])} instead.
+     */
+    @Deprecated
+    public void close() {}
+
+    @Override
+    public String compute(T input) {
+        return String.valueOf(input);
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+        return this == obj;
+    }
+
+    public static <E extends Enum<E>> Class<E> asEnum(Class<E> enumClass) {
+        Objects.requireNonNull(enumClass, "enumClass");
+        return enumClass;
+    }
+
+    public static void checkNotNull(Object target) {
+        Objects.requireNonNull(target, "target");
+    }
+
+    public static IntStream buildStream(final int... values) {
+        return values == null ? IntStream.empty() : IntStream.of(values);
+    }
+}
+"#,
+    )?;
+    let engine = Engine::new(&[root.path().into()], Config::default())?;
+    let call_doc = |line, column| {
+        engine.call(
+            "get_symbol_info",
+            json!({"filePath":"Round8Doc.java","line":line,"column":column}),
+            Default::default(),
+        )
+    };
+
+    // 1. Anonymous class member omits owner header line; void empty method is pure.
+    let anon = call_doc(11, 27).await?;
+    let adoc = anon["documentation"].as_str().unwrap();
+    assert!(!adoc.starts_with("[`demo.Round8Doc"), "{adoc}");
+    assert!(adoc.contains("_@Contract(pure = true)_"), "{adoc}");
+
+    // 2. Inner class doc: enclosing `#close()`, `@see` joined with `,\n`, nested `Round8Doc.Inner` link.
+    let inner = call_doc(20, 22).await?;
+    let idoc = inner["documentation"].as_str().unwrap();
+    assert!(
+        idoc.contains("psi_element://demo.Round8Doc#close()"),
+        "{idoc}"
+    );
+    assert!(idoc.contains("Round8Doc.Inner"), "{idoc}");
+    assert!(idoc.contains("),\n["), "{idoc}");
+    if rivo_toolchain::jdk::java_home().is_some() {
+        assert!(
+            idoc.contains("psi_element://demo.Round8Doc.Inner#build(java.lang.String)"),
+            "{idoc}"
+        );
+    }
+
+    // 3. Bounded generic owner header, `<pre>` spacing + trailing `\n `, multiline `<a href>`, `Deprecated` without `:`.
+    let close = call_doc(37, 17).await?;
+    let cdoc = close["documentation"].as_str().unwrap();
+    assert!(cdoc.starts_with("[`demo.Round8Doc<T extends ["), "{cdoc}");
+    assert!(cdoc.contains("   a   = 1\n   b   = 2"), "{cdoc}");
+    assert!(
+        cdoc.contains("[Example Docs](https://example.org/docs)"),
+        "{cdoc}"
+    );
+    assert!(cdoc.contains("| \nDeprecated\n |"), "{cdoc}");
+    assert!(!cdoc.contains("Deprecated:"), "{cdoc}");
+
+    // 4. Erased type parameter in `Specified by:` URL (`#compute(java.lang.Object)`).
+    let comp = call_doc(40, 19).await?;
+    let comp_doc = comp["documentation"].as_str().unwrap();
+    assert!(
+        comp_doc.contains("psi_element://demo.Computable#compute(java.lang.Object)"),
+        "{comp_doc}"
+    );
+
+    // 5. `equals(Object)`: contract `null -> false`, `pure = true`, and implicit `Overrides: equals in class Object`.
+    let eq = call_doc(45, 20).await?;
+    let eq_doc = eq["documentation"].as_str().unwrap();
+    assert!(
+        eq_doc.contains("_@Contract(value = \"null -> false\",\u{a0}pure = true)_"),
+        "{eq_doc}"
+    );
+    if rivo_toolchain::jdk::java_home().is_some() {
+        assert!(
+            eq_doc.contains("psi_element://java.lang.Object#equals(java.lang.Object)"),
+            "{eq_doc}"
+        );
+    }
+
+    // 6. `Objects.requireNonNull(enumClass, ...); return enumClass;` -> `_@NotNull_` return, NOT on param.
+    let as_enum = call_doc(49, 48).await?;
+    let ae_doc = as_enum["documentation"].as_str().unwrap();
+    assert_eq!(ae_doc.matches("_@NotNull_").count(), 1, "{ae_doc}");
+    assert!(
+        ae_doc.contains("_@Contract(value = \"_ -> param1\",\u{a0}pure = true)_"),
+        "{ae_doc}"
+    );
+
+    // 7. Single-statement `Objects.requireNonNull(target, ...)` in void method -> `null -> fail, pure = true`.
+    let check = call_doc(54, 24).await?;
+    let chk_doc = check["documentation"].as_str().unwrap();
+    assert!(
+        chk_doc.contains("_@Contract(value = \"null -> fail\",\u{a0}pure = true)_"),
+        "{chk_doc}"
+    );
+
+    // 8. Complementary ternary branches collapse to `_@Contract("_ -> !null")_`.
+    let stream = call_doc(58, 29).await?;
+    let st_doc = stream["documentation"].as_str().unwrap();
+    assert!(st_doc.contains("_@Contract(\"_ -> !null\")_"), "{st_doc}");
+
+    Ok(())
+}
