@@ -49,7 +49,7 @@ impl<'a> Link<'a> {
             .split_once('#')
             .map_or((target, None), |(q, t)| (q, Some(t)));
         let (member, parameters) = match tail {
-            Some(t) if t.is_empty() => return None,
+            Some("") => return None,
             Some(t) => match t.split_once('(') {
                 Some((m, p)) => (Some(m), Some(p.strip_suffix(')')?.trim())),
                 None => (Some(t), None),

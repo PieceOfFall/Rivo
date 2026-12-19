@@ -12,8 +12,10 @@ use std::{collections::HashMap, sync::Arc};
 const MAX_EXAMPLES: usize = 512;
 const MAX_TARGETS: usize = 128;
 
+type ResolvedExamples = HashMap<(u32, u32), Arc<[SymbolId]>>;
+
 #[derive(Default)]
-pub(super) struct InjectedCache(Mutex<HashMap<(u32, u32), Arc<[SymbolId]>>>);
+pub(super) struct InjectedCache(Mutex<ResolvedExamples>);
 
 /// The shell parser commits whole top-level entries. A recovered expression
 /// is still an entry, while an invalid declaration rolls back as a unit.
