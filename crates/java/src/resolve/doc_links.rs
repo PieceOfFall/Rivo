@@ -49,7 +49,7 @@ impl Resolver<'_> {
                     Some(class)
                 }
             }
-            _ => self.class(&self.ty(file, context, qualifier, &Bindings::new()))
+            _ => self.referenced_class(file, context, qualifier),
         }
     }
 

@@ -4,6 +4,18 @@ use rivo_core::{Budget, Project};
 use roxmltree::{Document, ParsingOptions};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) struct VisibilityOptions {
+    pub module_api: bool,
+    pub public_api: bool,
+    pub package_local: bool,
+}
+
+impl Default for VisibilityOptions {
+    fn default() -> Self {
+        Self { module_api: true, public_api: true, package_local: false }
+    }
+}
+
 #[derive(Default)]
 pub struct Profile {
     rules: BTreeMap<String, Option<Severity>>,
@@ -11,6 +23,7 @@ pub struct Profile {
     pub(crate) entry_annotations: BTreeSet<String>,
     pub(crate) entry_prefixes: BTreeSet<String>,
     pub(crate) ignore_module_entries: bool,
+    pub(crate) visibility: VisibilityOptions,
 }
 impl Profile {
     pub fn read(p: &Project, budget: &Budget) -> Result<Self> {
@@ -101,6 +114,19 @@ impl Profile {
                                 == Some("ADD_EXPORTED_PACKAGES_AND_SERVICES_TO_ENTRIES")
                                 && n.attribute("value") == Some("false")
                         });
+                    }
+                    if id == "ClassEscapesItsScope" {
+                        for option in tool.children().filter(|n| n.has_tag_name("option")) {
+                            let flag = match option.attribute("name") {
+                                Some("checkModuleApi") => &mut profile.visibility.module_api,
+                                Some("checkPublicApi") => &mut profile.visibility.public_api,
+                                Some("checkPackageLocal") => &mut profile.visibility.package_local,
+                                _ => continue,
+                            };
+                            if let Some(value) = option.attribute("value") {
+                                *flag = value.eq_ignore_ascii_case("true");
+                            }
+                        }
                     }
                     if id == "JavadocDeclaration" {
                         for option in tool

@@ -358,9 +358,7 @@ impl Collector<'_> {
         let unit = r.db.unit(file);
         let results = self.result_check_enabled();
         let containers = crate::containers::enabled(self);
-        let mut style = crate::style::Checks::new(self, text, level, !unit
-            .doc_references
-            .is_empty());
+        let mut style = crate::style::Checks::new(self, text, level, r, classpath, file);
         let level = level.filter(|&v| v < crate::language::LATEST_FEATURE);
         let console = crate::console::enabled(self) && text.contains("print");
         let mut stack = vec![(root, None)];

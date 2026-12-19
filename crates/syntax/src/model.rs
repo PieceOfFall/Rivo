@@ -291,6 +291,7 @@ pub enum JavaText {
 /// of project classes and the imports of this descriptor.
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct JavaModule {
+    pub name: String,
     pub exports: std::collections::BTreeSet<String>,
     pub services: Vec<String>,
 }

@@ -76,7 +76,7 @@ pub(super) struct Checks {
     string_repeat: bool,
     identical_branches: bool,
     rawtypes: bool,
-    class_escapes: bool,
+    class_escapes: Option<visibility::Inspection>,
     lambda_block: bool,
     lambda_mref: bool,
     unnecessary_boxing: bool,
@@ -97,7 +97,9 @@ impl Checks {
         report: &Collector<'_>,
         text: &str,
         level: Option<u16>,
-        has_doc_refs: bool
+        resolver: &Resolver<'_>,
+        classpath: &CheckClasspath,
+        file: u32,
     ) -> Option<Self> {
         let javadoc_ref = report
             .profile
@@ -105,7 +107,8 @@ impl Checks {
             .is_some_and(|severity| severity >= report.minimum);
         if report.minimum == Severity::Error && !report
             .profile
-            .promotes_warnings() && !javadoc_ref && !has_doc_refs
+            .promotes_warnings() && !javadoc_ref
+            && resolver.db.unit(file).doc_references.is_empty()
         {
             return None;
         }
@@ -159,7 +162,8 @@ impl Checks {
                 .level(control::IDENTICAL_BRANCHES, Severity::WeakWarning)
                 .is_some_and(|severity| severity >= report.minimum),
             rawtypes: enabled(rawtypes::RULE),
-            class_escapes: enabled(visibility::RULE),
+            class_escapes: enabled(visibility::RULE)
+                .then(|| visibility::Inspection::new(report, resolver, classpath, file, level)),
             lambda_block: enabled(lambda::BLOCK_TO_EXPR),
             lambda_mref: enabled(lambda::TO_METHOD_REF),
             unnecessary_boxing: enabled(boxing::BOXING),
@@ -291,14 +295,14 @@ impl Checks {
                 if self.unnecessary_modifier
                     || self.method_modifiers
                     || self.wrapper_primitive
-                    || self.class_escapes =>
+                    || self.class_escapes.is_some() =>
             {
                 if self.unnecessary_modifier || self.method_modifiers {
                     modifiers::check_method(report, resolver, file, node, text, self,
                     )?;
                 }
-                if self.class_escapes && kind != "annotation_type_element_declaration" {
-                    visibility::check_member(report, resolver, file, node, kind, text)?;
+                if let Some(check) = &self.class_escapes {
+                    check.member(report, resolver, classpath, node, text)?;
                 }
                 if self.wrapper_primitive
                     && kind != "annotation_type_element_declaration"
@@ -318,7 +322,7 @@ impl Checks {
                 if self.unnecessary_modifier
                     || self.field_may_be_final
                     || self.missing_serial
-                    || self.class_escapes
+                    || self.class_escapes.is_some()
                     || self.static_init_subclass =>
             {
                 if self.unnecessary_modifier || self.protected_member
@@ -336,8 +340,8 @@ impl Checks {
                         self.missing_serial,
                     )?;
                 }
-                if self.class_escapes && kind == "field_declaration" {
-                    visibility::check_member(report, resolver, file, node, kind, text)?;
+                if let Some(check) = &self.class_escapes {
+                    check.member(report, resolver, classpath, node, text)?;
                 }
                 if self.static_init_subclass && kind == "field_declaration" {
                     static_init::check_static_scope(report, resolver, file, node, text)?;

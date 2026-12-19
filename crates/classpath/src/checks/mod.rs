@@ -62,6 +62,40 @@ impl CheckClasspath {
         &self.model
     }
 
+    /// A single module-info.java in the selected production or test
+    /// roots. Do not mix descriptors from the two source sets.
+    pub fn module_descriptor(&self, db: &Snapshot, file: u32) -> Option<u32> {
+        let path = Path::new(db.path(file));
+        let module = self.model().module_for(path)?;
+        let roots = if module.is_test_path(path) {
+            &module.tests
+        } else {
+            &module.sources
+        };
+        let mut candidates = roots.iter().filter_map(|root| {
+            let path = match root.as_str() {
+                "" | "." => "module-info.java".to_owned(),
+                _ => format!("{}/module-info.java", root.trim_end_matches('/')),
+            };
+            db.file(&path).ok()
+        });
+        let first = candidates.next()?;
+        candidates.all(|id| id == first).then_some(first)
+    }
+
+    /// A library ABI attached to the snapshot is outside module content,
+    /// even when the module owns the whole project directory.
+    pub fn in_module_source(&self, db: &Snapshot, file: u32, other: u32) -> bool {
+        if db.unit(other).binary_version.is_some() {
+            return false;
+        }
+        let path = Path::new(db.path(other));
+        let Some(owner) = self.model.module_for(path) else { return false };
+        self.model.module_for(Path::new(db.path(file))).is_some_and(|m| std::ptr::eq(m, owner))
+            && owner.sources.iter().chain(&owner.tests)
+                .any(|root| root == "." || path.starts_with(root))
+    }
+
     pub fn contains_class(&self, fqn: &str) -> bool {
         self.active().is_some_and(|idx| idx.locate(fqn).is_some())
     }

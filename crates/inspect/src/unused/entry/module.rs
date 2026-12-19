@@ -5,26 +5,6 @@ use anyhow::Result;
 use rivo_classpath::CheckClasspath;
 use rivo_core::Budget;
 use rivo_syntax::Kind;
-use std::path::Path;
-
-fn descriptor(r: &Resolver<'_>, cp: &CheckClasspath, file: u32) -> Option<u32> {
-    let path = Path::new(r.db.path(file));
-    let module = cp.model().module_for(path)?;
-    let roots = if module.is_test_path(path) {
-        &module.tests
-    } else {
-        &module.sources
-    };
-    let mut candidates = roots.iter().filter_map(|root| {
-        let path = match root.as_str() {
-            "" | "." => "module-info.java".to_owned(),
-            _ => format!("{}/module-info.java", root.trim_end_matches('/')),
-        };
-        r.db.file(&path).ok()
-    });
-    let first = candidates.next()?;
-    candidates.all(|id| id == first).then_some(first)
-}
 
 pub(super) fn mark(
     r: &Resolver<'_>,
@@ -33,7 +13,7 @@ pub(super) fn mark(
     roles: &mut [Role],
     budget: &Budget,
 ) -> Result<()> {
-    let Some(descriptor) = descriptor(r, cp, file) else {
+    let Some(descriptor) = cp.module_descriptor(r.db, file) else {
         return Ok(());
     };
     let Some(module) = &r.db.unit(descriptor).module else {

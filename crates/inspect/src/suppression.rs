@@ -4,6 +4,7 @@ use tree_sitter::Node;
 pub(super) fn matches(part: &str, id: &str) -> bool {
     // IDEA registers this profile key with a different suppression ID.
     let suppression_id = match id {
+        "ClassEscapesItsScope" => "ClassEscapesDefinedScope",
         "IgnoreResultOfCall" => "ResultOfMethodCallIgnored",
         "EmptyStatementBody" => "StatementWithEmptyBody",
         "Deprecation" => "deprecation",
@@ -73,11 +74,14 @@ pub(super) fn java(scope: Node<'_>, text: &str, byte: usize, id: &str) -> bool {
                 | "class_declaration"
                 | "enum_declaration"
                 | "interface_declaration"
+                | "annotation_type_declaration"
+                | "annotation_type_element_declaration"
                 | "record_declaration"
                 | "local_variable_declaration"
                 | "field_declaration"
                 | "constant_declaration"
                 | "formal_parameter"
+                | "spread_parameter"
         ) && let Some(modifiers) = node.named_child(0).filter(|n| n.kind() == "modifiers")
             && modifiers
                 .named_children(&mut modifiers.walk())
@@ -91,7 +95,7 @@ pub(super) fn java(scope: Node<'_>, text: &str, byte: usize, id: &str) -> bool {
 }
 
 /// A generated declaration covers its body. A Java suppression comment
-/// belongs to the following syntactic construct.
+/// belongs to the following statement (SuppressionUtil).
 /// Several statements can share a physical line, or one can span many lines.
 #[derive(Default)]
 pub(super) struct Scopes(Vec<(std::ops::Range<usize>, String)>);
@@ -117,6 +121,19 @@ impl Scopes {
             let Some(target) = comment.next_named_sibling() else {
                 continue;
             };
+            if resolver.db.unit(file).lang == rivo_syntax::Lang::Java
+                && !target.kind().ends_with("_statement")
+                && !matches!(
+                    target.kind(),
+                    "explicit_constructor_invocation" | "local_variable_declaration"
+                    | "block" | "switch_expression")
+                && !matches!(
+                    target.parent().map(|p| p.kind()),
+                    Some("block" | "constructor_body" | "switch_block_statement_group")
+                )
+            {
+                continue;
+            }
             scopes.push((
                 target.byte_range(),
                 text[offset + PREFIX.len()..comment.end_byte()].to_owned(),
