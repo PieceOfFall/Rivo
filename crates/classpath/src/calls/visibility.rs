@@ -209,10 +209,11 @@ impl rivo_java::CallProvider for Visibility<'_> {
                             && candidate != id
                             && r.overrides(id, candidate)
                         {
+                            // A deepest super method can have references in
+                            // any library, including when declared in the SDK.
+                            run_sources = true;
                             if sdk(candidate) {
                                 contracts.push(candidate);
-                            } else {
-                                run_sources = true;
                             }
                         }
                     }
@@ -222,8 +223,8 @@ impl rivo_java::CallProvider for Visibility<'_> {
                         query = Query::Contracts(id, contracts);
                     }
                 }
-            } else if self.sdk.is_none() {
-                run_platform = false;
+            } else {
+                run_sources = direction == Direction::Incoming;
             }
         }
         let mut out = if run_platform {

@@ -23,6 +23,9 @@ impl<'a> Declarations<'a> {
         let owner = db.owner_type(root).unwrap_or(root);
         let mut pending = vec![owner];
         let resolver = Resolver::new(db);
+        // Include implicit method ancestors (also on interfaces), then
+        // follow explicit edges even past the signature traversal bound.
+        pending.extend(resolver.call_ancestors(owner).into_iter().map(|(id, _)| id));
         let mut seen = HashSet::new();
         let mut added = HashSet::new();
         let mut files = Vec::new();

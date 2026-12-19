@@ -227,16 +227,30 @@ fn inherited_class_methods_and_refined_interfaces_resolve_before_searching_sdk_r
 
 #[test]
 fn implicit_object_contracts_include_interface_redeclarations_but_skip_overloads() -> Result<()> {
+    check_object_contracts(false)
+}
+
+#[test]
+fn object_contracts_reach_the_same_qualifiers_in_attached_library_sources() -> Result<()> {
+    check_object_contracts(true)
+}
+
+fn check_object_contracts(dependency: bool) -> Result<()> {
     let Some(home) = std::env::var_os("JAVA_HOME") else {
         return Ok(());
     };
     let dir = tempfile::tempdir()?;
     let sdk = fixture::Sdk::new(Path::new(&home), dir.path())?;
-    sdk.install_object()?;
     let app = dir.path().join("app");
-    fs::create_dir(&app)?;
+    sdk.install_object(dependency.then_some(app.as_path()))?;
+    let source = if dependency {
+        app.join("src")
+    } else {
+        app.clone()
+    };
+    fs::create_dir_all(&source)?;
     fs::write(
-        app.join("Client.java"),
+        source.join("Client.java"),
         include_str!("../../fixtures/navigation/call-sdk-object/Client.java"),
     )?;
     let mut client = sdk.start(&app)?;
@@ -262,6 +276,12 @@ fn implicit_object_contracts_include_interface_redeclarations_but_skip_overloads
             .filter_map(|l| l.split_once('(')?.0.split_whitespace().last())
             .collect();
         assert_eq!(&actual.join(" "), expected, "{name}: {tree}");
+        if dependency && !expected.is_empty() {
+            assert!(
+                tree.contains("deps/api-sources.jar!/sample/Aaa.java"),
+                "{tree}"
+            );
+        }
         assert_eq!(
             tree.matches("usages").count(),
             usize::from(*expected == equals),

@@ -356,3 +356,11 @@ CalleeMethodsTreeStructure.collectCallees 对主体所有子节点递归，再�
 另录[字段引用](../../tests/fixtures/navigation/pattern-inspections/Fields.java)与[初始化](../../tests/fixtures/navigation/pattern-inspections/More.java)。checkCodeBlock 对方法、构造器、类初始化块和 lambda 处理各自的控制流。读取发生在确定写入之前时，通常要求字段是不可变类型、常量表达式初始化且当前块没有写入。当前类构造器中已初始化的实例字段有例外。读写交叠的更新、来自其他对象的限定访问和多方法使用会排除。两个分支都写入的字段在汇合后可读，仅一个分支写入的不能保证。第一份复测前 6 条建议中只有 3 条与 IDEA 相同，还缺 5 条。
 
 复测五项公开用例通过，同组 20 项测试通过。三个工程的 16 次检查中，模式变量使用、遮蔽、未使用的初始值和字段可局部化与 IDEA 相同，批量检查按 ID、位置和描述新增 9 条命中、减少 3 条误报。其他检查仍有差异。Jackson、Guava 和 Commons Lang 的 659 个请求无归一化变化。当前对不确定的初始化常量、带注解的字段、嵌套 lambda 和控制流模型无法处理的读写仍保守排除，不声称实现完整的常量求值和闭包分析。
+
+## SDK 父方法与普通库的引用
+
+把[同一调用方](../../tests/fixtures/navigation/call-sdk-object/Aaa.java)从 SDK 放入普通二进制库并附源码。IDEA 对 Bare.equals、Child.equals、ReDeclare.equals 和 ViaInterface.equals 都在该库返回 7 个调用方，其中 aaaRepeated 有两次使用。hashCode 与 toString 各一个，三个重载均为零。两个布局的公开用例修改前一绿一红，普通依赖的结果为空。
+
+复核 CallerMethodsTreeStructure.buildChildren 第 99、114、119 行。用包含起始成员的类求一次搜索范围；原方法与每个最深父方法都在这一范围中用严格签名搜索，再交给 JavaCallReferenceProcessor 处理限定类型。父方法属于 SDK 不能推出其调用方也属于 SDK。Rivo 原先只在选中库成员或覆写普通库成员时搜索普通库，且重建单个库源码的视图时只带上显式父类，漏掉签名模型中的隐式父类。查找范围与签名父链两处都须修正。
+
+六项 SDK 分派测试通过。使用真实 JDK 21 的两个对照工程各发 9 个请求。附源码的普通库分别返回 7、1、1、0、0、0、7、7、7 行，去掉源码关联后均为零。过滤普通库路径后整行与 IDEA 一致，SDK 自身仍有前述限定表达式和初始化器差异。85 个小工程的 1,763 个共同请求只有附源码库的六项变化，三个真实工程的 659 项无变化。Guava 两棵大树分页面复查，size 仍命中全部 371 个调用方，equals 仍多出 5 个 SDK 调用方、缺 2 个。
