@@ -85,7 +85,7 @@ impl<'a, F: FnMut(&Location, Origin, Source) -> Result<()>> Batch<'a, F> {
             for _ in 1..threads {
                 let Ok(worker) = std::thread::Builder::new()
                     .name("rivo-sdk-parse".into())
-                    .spawn_scoped(scope, &parse)
+                    .spawn_scoped(scope, parse)
                 else {
                     // Existing workers and this thread drain the same queue.
                     break;
