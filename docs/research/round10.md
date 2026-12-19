@@ -490,3 +490,11 @@ LocalRefUseInfo.visitReferenceElement 第 773 行起独立注册嵌套的类引�
 复测 13 组，54 个文件各请求 get_file_problems、lint_files，另作 17 次 get_symbol_info。581 条 JavadocReference 的完整对象、次数和同检查器内顺序均相同，17 份快速文档完整相同。合并所有检查器后，lint_files 中 1,013 条相同，无额外项，仍缺 53 条。未命中项包括 11 条冗余重写、9 条未使用、7 条 JavadocDeclaration、5 条除零和 2 条继承签名冲突。缺失的第三条 ERROR 是标记移除的 finalize()。47 项相关公共接口测试通过。绑定最短类型名需要与实录一致的项目 SDK 配置；未配置的普通目录仍按原有模式处理。
 
 在 91bd1a8 的发布版上，与改动前的相同请求逐项比较，Jackson 和 Guava 的文件检查各多命中 2、6 条。Commons Lang 及其补充文件有 10 条由找不到符号改为不可访问。原先命中的诊断、符号查询与调用查询均保持。更完整的汇总见[兼容基线](../MCP_COMPATIBILITY.md)。
+
+### 主源码与依赖闭包
+
+全量回归中两个 Maven 工程误报本模块正式源码不可访问。用相同的源码目录、同一组主源码和测试源码、项目 SDK 和 pom.xml 另作三文件录制。IDEA 的 package-info、普通类和测试类共六个 JavadocReference，Rivo 多了 17 个本模块正式源码的不可访问错误。
+
+JavaResolveScopeProvider 第 63–68 行以当前模块及 includeTests 创建查找范围，ModuleWithDependenciesScope.RootCalculator 第 181–222 行对 ModuleSourceOrderEntry 和 ModuleOrderEntry 都取 SOURCES。ModuleScopeUtil.getOrderEnumeratorForOptions 第 48–70 行从当前模块的 orderEntries 开始，按选项限制 productionOnly。Rivo 的 IDEA 模型以当前模块为队首，其他构建模型使用的 ProjectModel.transitive 在返回前移除起点。应在构造编译范围时加入起点，保留通用依赖查询的原有含义。主源码和测试源码必须各自覆盖同模块、私有成员和缺失声明。
+
+补齐编译范围后新增的 Maven、Gradle、普通目录对照均通过。连同引出问题的两项旧测试及依赖层次与文档检查，40 项通过。新增实录中的 17 条误报全部消失，保留 6 条正确错误。14 组共 57 个文件的 587 条 JavadocReference 内容和次序相同，快速文档 17/17 完全一致。

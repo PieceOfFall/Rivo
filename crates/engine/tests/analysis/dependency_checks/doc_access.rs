@@ -215,3 +215,69 @@ class Example {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn compile_scope_includes_production_in_the_requesting_module() -> Result<()> {
+    for build in ["pom.xml", "build.gradle", "plain"] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        match build {
+            "pom.xml" => fs::write(
+                root.join(build),
+                r#"<project><modelVersion>4.0.0</modelVersion>
+            <groupId>local</groupId><artifactId>app</artifactId><version>1</version></project>"#,
+            )?,
+            "build.gradle" => fs::write(root.join(build), "plugins { id 'java' }")?,
+            _ => (),
+        }
+        let main = "src/main/java/demo";
+        let test = "src/test/java/demo";
+        fs::create_dir_all(root.join(main))?;
+        fs::create_dir_all(root.join(test))?;
+        fs::write(
+            root.join(main).join("Api.java"),
+            r#"package demo;
+public class Api {
+    public static int read(int n){return n;}
+    private int hidden;
+}"#,
+        )?;
+        fs::write(
+            root.join(main).join("Use.java"),
+            r#"package demo;
+/** {@link Api} {@link Api#read(int)} {@link Api#hidden} {@link TestOnly}
+ * {@link Use} {@link #process()} {@link Local} {@link #absent()}
+ */
+public class Use {
+    /** @throws Problem when bad */
+    public void process(){}
+}
+class Local {}
+class Problem extends RuntimeException {}"#,
+        )?;
+        fs::write(
+            root.join(test).join("TestOnly.java"),
+            r#"package demo;
+/** {@link Api} {@link Api#read(int)} {@link Api#hidden} {@link TestOnly}
+ * {@link Use} {@link Use#process()} {@link Local} {@link #absent()}
+ */
+public class TestOnly {}"#,
+        )?;
+        let engine = open(root)?;
+        assert_eq!(
+            errors(&engine, &format!("{main}/Use.java")).await?,
+            [
+                inaccessible(2, "hidden"),
+                inaccessible(2, "TestOnly"),
+                missing(3, "absent()")
+            ],
+            "{build}"
+        );
+        assert_eq!(
+            errors(&engine, &format!("{test}/TestOnly.java")).await?,
+            [inaccessible(2, "hidden"), missing(3, "absent()")],
+            "{build}"
+        );
+    }
+    Ok(())
+}

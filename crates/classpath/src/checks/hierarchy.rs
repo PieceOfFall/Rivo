@@ -101,11 +101,14 @@ impl CheckClasspath {
         tests: bool,
         budget: &Budget,
     ) -> Result<SourceScope<'a>> {
-        let modules = if self.model.system == BuildSystem::Idea {
+        let mut modules = if self.model.system == BuildSystem::Idea {
             idea::compile_modules(&self.model, &module.name, tests, budget)?
         } else {
             self.model.transitive(&module.name, false)?
         };
+        // The dependency query excludes its starting module. Resolution
+        // also includes that module's own production roots, even in tests.
+        modules.insert(module.name.clone());
         Ok(SourceScope {
             module,
             tests,
