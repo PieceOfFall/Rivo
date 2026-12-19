@@ -25,6 +25,7 @@ mod style;
 mod type_use;
 mod unused_signatures;
 mod usage_cost;
+mod usage_search;
 mod varargs;
 
 fn workspace(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, Arc<Engine>)> {

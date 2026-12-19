@@ -29,6 +29,7 @@ impl Snapshot {
             paths: self.paths.clone(),
             by_name: self.by_name.clone(),
             refs: self.refs.clone(),
+            source_refs: self.source_refs.clone(),
             types: self.types.clone(),
         };
         for source in extra {
@@ -78,6 +79,7 @@ impl Snapshot {
         if changed.len() > 64
             || self.by_name.needs_rebuild()
             || self.refs.needs_rebuild()
+            || self.source_refs.needs_rebuild()
             || self.types.needs_rebuild()
         {
             let mut next = Self::build(files, stats, budget)?;
@@ -102,6 +104,7 @@ impl Snapshot {
             paths: self.paths.clone(),
             by_name: self.by_name.clone(),
             refs: self.refs.clone(),
+            source_refs: self.source_refs.clone(),
             types: self.types.clone(),
         };
         for file in changed {
@@ -168,6 +171,10 @@ impl Snapshot {
             .apply(file, |id| id.file, declarations, budget)?;
         self.types.apply(file, |id| id.file, types, budget)?;
         self.refs.apply(file, |id| id.file, references, budget)?;
+        // Appended library declarations do not contribute project usages.
+        if let Some(old) = old {
+            self.replace_source_refs(file, &old.unit, budget)?;
+        }
         Ok(())
     }
 }

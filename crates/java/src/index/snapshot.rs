@@ -1,3 +1,4 @@
+use super::source_refs::{Sites, SourceRef};
 use super::{postings::Postings, search::Declarations};
 use anyhow::{Context, Result};
 use rivo_core::{Budget, Project};
@@ -59,6 +60,7 @@ pub struct Snapshot {
     pub(super) paths: Arc<HashMap<String, u32>>,
     pub(super) by_name: Postings<SymbolId, Declarations>,
     pub(super) refs: Postings<RefId>,
+    pub(super) source_refs: Postings<SourceRef>,
     pub(super) types: Postings<SymbolId>,
 }
 impl Snapshot {
@@ -77,6 +79,7 @@ impl Snapshot {
         let mut by_name: HashMap<String, Declarations> = HashMap::new();
         let mut types: HashMap<String, Vec<SymbolId>> = HashMap::new();
         let mut refs: HashMap<String, Vec<RefId>> = HashMap::new();
+        let mut sites = Sites::default();
         stats.files = files.len();
         for (file, source) in files.iter().enumerate() {
             budget.check()?;
@@ -105,6 +108,7 @@ impl Snapshot {
                     types.entry(unit.fqn(n)).or_default().push(id);
                 }
             }
+            sites.collect(file, unit, false, budget)?;
             stats.references += unit.refs.len();
             for (n, r) in unit.refs.iter().enumerate() {
                 let id = RefId {
@@ -126,6 +130,7 @@ impl Snapshot {
             paths: Arc::new(paths),
             by_name: by_name.into(),
             refs: refs.into(),
+            source_refs: sites.finish(),
             types: types.into(),
         })
     }

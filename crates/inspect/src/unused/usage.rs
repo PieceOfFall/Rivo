@@ -236,6 +236,9 @@ pub(super) fn unreferenced(
             return Ok(false);
         }
     }
+    if r.has_non_call_usage(id, true, member_scope, budget)? {
+        return Ok(false);
+    }
     match s.kind {
         Kind::Method => {
             // Mirrors `UnusedSymbolUtil.processUsages`: `containingFile.getUseScope()`
@@ -395,7 +398,7 @@ pub(super) fn return_value_never_used(
             unresolved_sites.push(site);
         }
     }
-    if call_sites.is_empty() {
+    if call_sites.is_empty() || r.has_non_call_usage(id, false, module_dirs, budget)? {
         return Ok(false);
     }
     // Verify EVERY resolved (and potentially matching unresolved) call site is in a void

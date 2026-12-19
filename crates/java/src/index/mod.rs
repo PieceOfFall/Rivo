@@ -7,6 +7,8 @@ mod search;
 pub(crate) use search::MAX_HITS;
 pub use search::{CallPattern, LocalRank, SymbolPage, SymbolRank, SymbolSearch};
 mod snapshot;
+mod source_refs;
+pub(crate) use source_refs::SourceRefKind;
 mod update;
 mod watch;
 mod words;

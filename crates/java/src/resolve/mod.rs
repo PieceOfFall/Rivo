@@ -22,6 +22,7 @@ mod members;
 mod qualified;
 mod references;
 mod reflection;
+mod source_refs;
 mod specificity;
 mod standalone;
 mod super_methods;
