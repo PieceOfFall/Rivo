@@ -3,8 +3,8 @@
 use super::{DECLARATION, REFERENCE, warn};
 use crate::{Collector, Severity};
 use anyhow::Result;
+use rivo_syntax::javadoc::snippet_file;
 use rivo_syntax::javadoc::{InlineTag, block_tags, inline_tags};
-use std::path::Path;
 use tree_sitter::Node;
 
 // Language levels from JavadocManagerImpl's standard tag infos.
@@ -156,7 +156,15 @@ fn check_files(
             "file" => value.to_owned(),
             _ => continue,
         };
-        if !snippet_file(report, file, &relative, key == "class")? {
+        if snippet_file(
+            report.project,
+            file,
+            &relative,
+            key == "class",
+            report.budget,
+        )?
+        .is_none()
+        {
             let position = report.lines.position(at)?;
             report.add(
                 position,
@@ -167,42 +175,4 @@ fn check_files(
         }
     }
     Ok(())
-}
-
-fn snippet_file(
-    report: &Collector<'_>,
-    file: &str,
-    relative: &str,
-    by_class: bool,
-) -> Result<bool> {
-    // Interpret segments as children of snippet-files, including on Windows.
-    if relative.len() > 4096
-        || relative.contains(['\\', ':', '\0'])
-        || relative
-            .split('/')
-            .any(|piece| matches!(piece, "" | "." | ".."))
-    {
-        return Ok(false);
-    }
-    let Some(parent) = Path::new(file).parent() else {
-        return Ok(false);
-    };
-    let path = parent.join("snippet-files").join(relative);
-    if report.project.require_file(&path).is_ok() {
-        return Ok(true);
-    }
-    if by_class && let Some(dir) = path.parent() {
-        // Class references permit a case-insensitive extension, while an
-        // explicit file reference uses the file system's name comparison.
-        if let Ok(siblings) = report.project.direct_files(dir, report.budget) {
-            return Ok(siblings.iter().any(|other| {
-                other.file_stem() == path.file_stem()
-                    && other
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("java"))
-            }));
-        }
-        report.budget.check()?;
-    }
-    Ok(false)
 }

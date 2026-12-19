@@ -30,6 +30,12 @@ pub(super) struct Markdown {
 }
 
 impl Markdown {
+    pub(super) fn preformatted() -> Self {
+        Self {
+            pre: Some(0),
+            ..Default::default()
+        }
+    }
     /// JavaDocInfoHtmlPrinter starts a paragraph in the value cell
     /// except for parameter rows. The HTML parser closes any remaining
     /// open paragraph at the end of the cell.

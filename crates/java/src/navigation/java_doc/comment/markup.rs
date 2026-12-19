@@ -3,6 +3,7 @@
 mod entities;
 mod html;
 mod markdown;
+mod snippet;
 
 use super::{Doc, format_link_tag};
 use anyhow::{Result, ensure};
@@ -142,6 +143,7 @@ fn generate(raw: &str, d: &Doc<'_>, out: &mut Markdown, depth: u8) -> Result<()>
                 tag.body.trim_start()
             }),
             "summary" => out.html(tag.body.trim_start())?,
+            "snippet" => snippet::render(d, tag, &raw[tag.start..tag.end], out)?,
             "index" => out.literal(index_label(value)),
             "return" => {
                 out.literal("Returns ");

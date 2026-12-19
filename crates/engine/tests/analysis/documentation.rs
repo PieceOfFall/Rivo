@@ -3,6 +3,7 @@ mod declarations;
 mod inheritance;
 mod markup;
 mod sdk;
+mod snippets;
 
 use anyhow::Result;
 use rivo_engine::{Config, Engine};

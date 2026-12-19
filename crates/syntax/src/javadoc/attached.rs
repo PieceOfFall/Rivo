@@ -47,17 +47,18 @@ pub fn attached(unit: &Unit, src: &str, start: usize, release: Option<u16>) -> O
     let text = src.get(range)?;
     if let Some(comment) = text.strip_prefix("/**") {
         let body = comment.strip_suffix("*/")?;
-        let mut lines = body.lines();
-        let mut out = lines.next().unwrap_or_default().to_owned();
-        for line in lines {
-            let trimmed = line.trim_start();
-            out.push('\n');
-            out.push_str(if trimmed.starts_with('*') {
-                trimmed.trim_start_matches('*')
-            } else {
-                line
-            });
+        let mut out = String::with_capacity(body.len());
+        let mut pos = 0;
+        if body.contains("{@snippet") {
+            for tag in super::inline_tags(body).filter(|t| t.name == "snippet") {
+                if let Some((start, code)) = tag.snippet().body() {
+                    strip_leaders(&mut out, &body[pos..start]);
+                    out.push_str(&super::snippet::injected_text(code));
+                    pos = start + code.len();
+                }
+            }
         }
+        strip_leaders(&mut out, &body[pos..]);
         Some(out)
     } else {
         Some(
@@ -66,5 +67,19 @@ pub fn attached(unit: &Unit, src: &str, start: usize, release: Option<u16>) -> O
                 .collect::<Vec<_>>()
                 .join("\n"),
         )
+    }
+}
+
+fn strip_leaders(out: &mut String, part: &str) {
+    let mut lines = part.lines();
+    out.push_str(lines.next().unwrap_or_default());
+    for line in lines {
+        let trimmed = line.trim_start();
+        out.push('\n');
+        out.push_str(if trimmed.starts_with('*') {
+            trimmed.trim_start_matches('*')
+        } else {
+            line
+        });
     }
 }

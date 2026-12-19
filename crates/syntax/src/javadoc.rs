@@ -6,7 +6,7 @@ mod links;
 mod snippet;
 pub(crate) use links::collect;
 pub use links::{DocReference, Link};
-pub use snippet::Snippet;
+pub use snippet::{Snippet, snippet_file};
 
 #[derive(Clone, Copy, Debug)]
 pub struct InlineTag<'a> {

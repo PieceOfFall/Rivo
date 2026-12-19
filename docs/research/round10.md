@@ -157,3 +157,11 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 * `PsiFormatUtil.formatModifiers` 的文档选项为 16384。按显式可见性、static、abstract、密封修饰符、final 和字段修饰符依次输出。default、native、synchronized、strictfp 不在这个列表内。`AnnotationDocGenerator.getAnnotationsToShow`（`decc532f5e71`）和 `AnnotationTargetUtil.isTypeAnnotation`（`7c83ea6712c7`）依据解析出的 Documented、Repeatable 和 Target 判断展示位置。方法和 TYPE_USE 均可用的注解出现在类型上。匹配签名时的无注解类型保持独立，展示层从原始声明和 class 文件属性取注解。
 * `CodeStyle.getIndentSize`（`46cbaf65ff24`）委托文件设置。`DetectableIndentOptionsProvider`（`8ee1686e0fbe`）先返回当前设置并调度后台检测。对相同文件先请求带界类型再请求方法，以及交换顺序并重复请求，发现首个请求可能用 4，随后稳定为 2。保留首次实录，另存重复请求结果。Rivo 对没有显式项目缩进的文档取检测完成时的值，不模拟后台线程时间。`IndentOptionsDetectorImpl` 仅处理至少 3 行且不超过 1 MiB 的文件。`FormatterBasedLineIndentInfoBuilder` 考察起始于行首的至多 500 个非注释块。`IndentUsageStatisticsImpl` 在缩进减少时退栈，同层复用上一个相对缩进。`IndentOptionsAdjusterImpl` 要求空格行占比和选定缩进的使用占比均严格大于 80%，最大宽度为 8。Rust 用 Java 语法树上的常规声明和语句块区分换行，尚未覆盖 IDEA 格式化器的全部块类型或所有 IDE 设置。
 * [声明测试](../../crates/engine/tests/analysis/documentation/declarations.rs)中新增四组公共接口对照，修改之前均观察到失败，修复后文档测试 51 项通过。Jackson 60/60，Guava 39/60。Guava 比前一阶段增加 18 个完全一致项，原来一致的两个方法实录缩进为 4，当前为 2。
+* 补做一次独立的 IDEA 会话。原顺序 120 次文件检查后连续重复 3 轮同一批 Guava 符号。第一轮与最初记录逐个相同，第二轮和第三轮完全相同，有四处缩进从 4 变成 2。以最初记录计分仍为 39/60。另对稳定值计分是 42/60，包括上述两个方法。
+
+### 代码片段与类签名
+
+* 在 Java 21 工程对照内嵌、外部文件、外部类、区域、替换、链接、无效路径和非 Java 内容。`PsiSnippetDocTagImpl.getContentRanges`（`894950f4c796`）在去星号之前计算共同缩进，包括内部空行。首行紧接冒号时可以让共同缩进为零。引用搜索中的注入和文档渲染共享取值，保留原文位置。`JavaDocInfoGenerator.generateSnippetValue`（`decc532f5e71`）优先内嵌体，外部属性中 class 先于 file。文件来自宿主旁边的 `snippet-files`，检查和文档共用受工程根及目录限制的解析。
+* `SnippetMarkup` 和 `generateSnippetBody` 区分带标记的选区、普通 Java 和其他语言。末尾冒号将操作推迟至本行之后，行内结束标记包括当前行，独立结束标记不产生一行。先选区，再按适用的标记去缩进、替换和生成链接。普通 Java 通过注入上下文或外部文件解析成员，只链接另一个文件里的声明，链接参数取自实际重载。Rust 正则只支持 Java 正则的一部分，限制单个片段的模式数量、展开长度、区域深度和处理量，未覆盖全部无效语法或复杂泛型表达式。
+* `PsiClassImplUtil.getExtendsListTypes`、`JavaDocInfoGenerator.generateClassSignature` 和 `JavaDocUtil.getLabelText` 分别决定隐含的父类型、哪些类型要展示、嵌套类的显示名称。对照 record、枚举、注解、显式和推断的 permits 列表，以及内部类的包链接。
+* 新增[片段测试](../../crates/engine/tests/analysis/documentation/snippets.rs)与[声明测试](../../crates/engine/tests/analysis/documentation/declarations.rs)，包含模式上限反例。各组先确认失败，修复后 57 项文档测试与 22 项用法测试通过。三个新增对照组的符号请求分别为 27/27、23/23、15/15。真实工程中没有已经完全一致的请求回退，两组完整命中总数不变。Guava 的一处链式调用链接仍不完整。

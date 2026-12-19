@@ -3222,6 +3222,7 @@ dependencies = [
  "postcard",
  "rayon",
  "redb",
+ "regex",
  "rivo-core",
  "rivo-java-se",
  "rivo-project",

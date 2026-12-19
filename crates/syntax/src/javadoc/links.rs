@@ -82,13 +82,7 @@ pub(crate) fn collect(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>)
         let trimmed = trim_doc_lines(body);
         let leading = body.len() - trimmed.len();
         if snippet {
-            let mut lines = trimmed.lines();
-            let mut text = lines.next().unwrap_or_default().to_owned();
-            for line in lines {
-                text.push('\n');
-                let rest = line.trim_start();
-                text.push_str(rest.strip_prefix('*').unwrap_or(line));
-            }
+            let text = super::snippet::injected_text(body);
             if !text.is_empty() {
                 x.unit.doc_references.push(DocReference {
                     context: owner,

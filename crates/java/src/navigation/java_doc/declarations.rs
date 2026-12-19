@@ -230,6 +230,26 @@ impl Doc<'_> {
         Ok(result)
     }
 
+    pub(super) fn explicit_permits(&self, symbol: &Symbol) -> Result<Vec<String>> {
+        if !symbol.has_flag("sealed") && !self.text.contains("permits") {
+            return Ok(Vec::new());
+        }
+        let Some(list) = self
+            .declaring_node(symbol.at)?
+            .and_then(|node| node.child_by_field_name("permits"))
+            .and_then(|node| {
+                node.named_children(&mut node.walk())
+                    .find(|child| child.kind() == "type_list")
+            })
+        else {
+            return Ok(Vec::new());
+        };
+        list.named_children(&mut list.walk())
+            .filter(meaningful)
+            .map(|ty| self.source_type(ty, 0))
+            .collect()
+    }
+
     pub(super) fn format_type_params(&self, symbol: &Symbol, in_link: bool) -> Result<String> {
         let unit = self.db.unit(self.id.file);
         let multi = symbol.type_params.len() > 1

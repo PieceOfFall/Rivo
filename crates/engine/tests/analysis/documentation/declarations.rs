@@ -183,3 +183,46 @@ async fn indent_uses_normal_relative_blocks_when_detection_is_stable() -> Result
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn javadoc_type_headers_include_synthetic_bases_explicit_permits_and_outer_names()
+-> Result<()> {
+    if rivo_toolchain::jdk::java_home().is_none() {
+        return Ok(());
+    }
+    let (root, engine) = setup()?;
+    const SOURCE: &str =
+        include_str!("../../../../../tests/fixtures/navigation/javadoc/Kinds.java");
+    fs::write(root.path().join("src/check/Kinds.java"), SOURCE)?;
+    for (name, expected, absent) in [
+        (
+            "Flag",
+            "@interface Flag\nextends [\n```\njava.lang.annotation.Annotation",
+            "implements",
+        ),
+        (
+            "RecordPair<",
+            "record RecordPair<X>\nextends [\n```\nRecord",
+            "java.lang.Enum",
+        ),
+        ("Level", "enum Level\nimplements", "extends"),
+        (
+            "Parent permits",
+            "sealed class Parent\npermits [\n```\nAlpha",
+            "extends",
+        ),
+        ("Numbers", "sealed interface Numbers", "permits"),
+        (
+            "Shape",
+            "static final class Owner.Shape",
+            "psi_element://check.Owner",
+        ),
+    ] {
+        let doc = at(&engine, "Kinds", SOURCE, name).await?;
+        assert!(
+            doc.contains(expected) && !doc.contains(absent),
+            "{name}: {doc}"
+        );
+    }
+    Ok(())
+}

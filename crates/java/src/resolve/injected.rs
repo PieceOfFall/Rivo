@@ -2,12 +2,12 @@
 //! source view with the package, imports and lexical class of their host.
 //! Do not publish example declarations or calls to the project index.
 use super::Resolver;
-use crate::{RefId, SymbolId};
+use crate::{RefId, Snapshot, SymbolId};
 use anyhow::Result;
 use parking_lot::Mutex;
 use rivo_core::Budget;
 use rivo_syntax::{Expr, Kind, Lang, UseKind, javadoc::DocReference};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 const MAX_EXAMPLES: usize = 512;
 const MAX_TARGETS: usize = 128;
@@ -49,22 +49,48 @@ fn accepted_entry(entry: tree_sitter::Node<'_>, budget: &Budget) -> Result<bool>
     }
 }
 
+/// Disjoint source intervals. Imports precede the synthetic class in
+/// the parser, while documentation must use their original positions.
+#[derive(Default)]
+pub(crate) struct Offsets(Vec<(Range<usize>, usize)>);
+
+impl Offsets {
+    fn add(&mut self, start: usize, original: Range<usize>) {
+        if !original.is_empty() {
+            self.0.push((start..start + original.len(), original.start));
+        }
+    }
+
+    pub(crate) fn original(&self, at: Range<usize>) -> Option<Range<usize>> {
+        let i = self.0.partition_point(|(range, _)| range.end <= at.start);
+        let (segment, offset) = self.0.get(i)?;
+        if at.start < segment.start || at.end > segment.end {
+            return None;
+        }
+        Some(offset + at.start - segment.start..offset + at.end - segment.start)
+    }
+}
+
+const PREFIX: &str = "\nclass Fragment { void example() {\n";
 /// Keep the common, well-formed statement list on a single grammar pass.
 /// On recovery the method wrapper can hide a broken top-level declaration
 /// or an import, so classify entries in the original unwrapped program.
-fn shell_unit(text: &str, budget: &Budget) -> Result<rivo_syntax::Unit> {
+fn shell_unit(text: &str, budget: &Budget) -> Result<(rivo_syntax::Unit, Offsets)> {
     let wrap = |imports: &str, body: &str| {
-        let source = format!("{imports}\nclass Fragment {{ void example() {{\n{body}\n}} }}");
+        let source = format!("{imports}{PREFIX}{body}\n}} }}");
         rivo_syntax::parse(Lang::Java, &source, budget)
     };
     let unit = wrap("", text)?;
+    let original = || Offsets(vec![(PREFIX.len()..PREFIX.len() + text.len(), 0)]);
     if unit.diagnostics.is_empty() {
-        return Ok(unit);
+        return Ok((unit, original()));
     }
     let program = rivo_syntax::syntax_tree(Lang::Java, text, budget)?;
     let mut end = text.len();
     let mut imports = String::new();
     let mut statements = String::new();
+    let mut offsets = Offsets::default();
+    let mut body_offsets = Offsets::default();
     let mut start = 0;
     for (i, entry) in program
         .root_node()
@@ -79,6 +105,8 @@ fn shell_unit(text: &str, budget: &Budget) -> Result<rivo_syntax::Unit> {
             break;
         }
         if entry.kind() == "import_declaration" {
+            offsets.add(imports.len(), entry.byte_range());
+            body_offsets.add(statements.len(), start..entry.start_byte());
             statements.push_str(&text[start..entry.start_byte()]);
             statements.push('\n');
             imports.push_str(&text[entry.byte_range()]);
@@ -87,10 +115,15 @@ fn shell_unit(text: &str, budget: &Budget) -> Result<rivo_syntax::Unit> {
         }
     }
     if imports.is_empty() && end == text.len() {
-        return Ok(unit);
+        return Ok((unit, original()));
     }
+    body_offsets.add(statements.len(), start..end);
     statements.push_str(&text[start..end]);
-    wrap(&imports, &statements)
+    let prefix = imports.len() + PREFIX.len();
+    for (range, offset) in body_offsets.0 {
+        offsets.add(prefix + range.start, offset..offset + range.len());
+    }
+    Ok((wrap(&imports, &statements)?, offsets))
 }
 
 impl Resolver<'_> {
@@ -119,22 +152,29 @@ impl Resolver<'_> {
         Ok(used)
     }
 
-    fn snippet_targets(
+    pub(crate) fn snippet_view(
         &self,
         file: u32,
-        reference: &DocReference,
+        context: Option<u32>,
+        text: &str,
+        external: bool,
         budget: &Budget,
-    ) -> Result<Vec<SymbolId>> {
+    ) -> Result<Option<(Snapshot, u32, Offsets)>> {
+        if external {
+            let unit = rivo_syntax::parse(Lang::Java, text, budget)?;
+            let (view, fragment) = self.db.with_injection(file, unit, budget)?;
+            return Ok(Some((view, fragment, Offsets(vec![(0..text.len(), 0)]))));
+        }
         let host = self.db.unit(file);
-        let mut unit = shell_unit(&reference.text, budget)?;
+        let (mut unit, offsets) = shell_unit(text, budget)?;
         if unit.symbols.first().is_none_or(|s| s.kind != Kind::Class) {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         unit.package = host.package.clone();
         let mut imports = host.imports.clone();
         imports.append(&mut unit.imports);
         unit.imports = imports;
-        if let Some(scope) = host.enclosing_type(reference.context) {
+        if let Some(scope) = host.enclosing_type(context) {
             let fqn = host.fqn(scope);
             unit.symbols[0].name = fqn
                 .strip_prefix(&format!("{}.", host.package))
@@ -143,9 +183,34 @@ impl Resolver<'_> {
             unit.symbols[0].type_params = host.symbols[scope].type_params.clone();
         }
         let (view, fragment) = self.db.with_injection(file, unit, budget)?;
+        Ok(Some((view, fragment, offsets)))
+    }
+
+    pub(crate) fn snippet_definition(&mut self, site: RefId) -> Option<SymbolId> {
+        let binding = self.resolve(site);
+        if let Some(def) = binding.def {
+            return Some(def.symbol);
+        }
+        if self.db.reference(site).kind == UseKind::Call && binding.ambiguous.is_empty() {
+            return self.unique_method(site);
+        }
+        None
+    }
+
+    fn snippet_targets(
+        &self,
+        file: u32,
+        reference: &DocReference,
+        budget: &Budget,
+    ) -> Result<Vec<SymbolId>> {
+        let Some((view, fragment, _)) =
+            self.snippet_view(file, reference.context, &reference.text, false, budget)?
+        else {
+            return Ok(Vec::new());
+        };
         let mut resolver = Resolver::new(&view);
         let mut targets = Vec::new();
-        for (index, reference) in view.unit(fragment).refs.iter().enumerate() {
+        for index in 0..view.unit(fragment).refs.len() {
             if index.is_multiple_of(64) {
                 budget.check()?;
             }
@@ -153,15 +218,7 @@ impl Resolver<'_> {
                 file: fragment,
                 local: index as u32,
             };
-            let binding = resolver.resolve(site);
-            let id = if let Some(def) = binding.def {
-                def.symbol
-            } else if reference.kind == UseKind::Call
-                && binding.ambiguous.is_empty()
-                && let Some(id) = resolver.unique_method(site)
-            {
-                id
-            } else {
+            let Some(id) = resolver.snippet_definition(site) else {
                 continue;
             };
             if id.file != fragment {

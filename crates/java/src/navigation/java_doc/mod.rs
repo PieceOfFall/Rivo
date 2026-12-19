@@ -237,7 +237,11 @@ impl Doc<'_> {
         }
         let mut text = String::new();
         if symbol.kind != Kind::Local {
-            if let Some(owner) = self.db.owner_type(self.id) {
+            if let Some(owner) = self
+                .db
+                .owner_type(self.id)
+                .filter(|_| !symbol.kind.is_type())
+            {
                 let owner_sym = self.db.symbol(owner);
                 if !owner_sym.is_anonymous() {
                     let fqn = self.db.fqn(owner);
@@ -275,12 +279,25 @@ impl Doc<'_> {
                 Kind::Annotation => "@interface",
                 _ => "class",
             };
-            text.push_str(&format!("{kind} {}", symbol.name));
+            let name = if self.db.owner_type(self.id).is_some() {
+                self.short_name(&self.db.fqn(self.id))
+            } else {
+                symbol.name.clone()
+            };
+            text.push_str(&format!("{kind} {name}"));
             if !symbol.type_params.is_empty() {
                 text.push_str(&self.format_type_params(symbol, false)?);
             }
             let mut extends = vec![];
             let mut implements = vec![];
+            // PsiClassImplUtil provides these supertypes even when the
+            // source has no extends clause. The provider omits Enum<E>.
+            match symbol.kind {
+                Kind::Record => extends.push(self.ty("java.lang.Record")),
+                Kind::Annotation => extends.push(self.ty("java.lang.annotation.Annotation")),
+                _ => {}
+            }
+            let permits = self.explicit_permits(symbol)?;
             for parent in &symbol.parents {
                 let fqn = self.resolver.type_name(self.id, parent);
                 let is_interface = self
@@ -301,7 +318,11 @@ impl Doc<'_> {
                     extends.push(self.ty(parent));
                 }
             }
-            for (name, parents) in [("extends", extends), ("implements", implements)] {
+            for (name, parents) in [
+                ("extends", extends),
+                ("implements", implements),
+                ("permits", permits),
+            ] {
                 if !parents.is_empty() {
                     let sep = if parents.len() <= 3 {
                         format!(",{NBSP}")
