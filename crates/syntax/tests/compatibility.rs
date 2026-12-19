@@ -152,3 +152,49 @@ class 𠀀查询
     assert_eq!(unit.hash, *blake3::hash(src.as_bytes()).as_bytes());
     Ok(())
 }
+
+#[test]
+fn java_parenthesized_assignment_preserves_variable_ranges_and_invalid_targets() -> Result<()> {
+    let budget = Budget::seconds(3);
+    for expression in [
+        "(δ) = null",
+        "((δ)) = null",
+        "(this.δ) = null",
+        "(a[0]) = null",
+    ] {
+        let src = format!("class A {{void f() {{String s = \"(v) = null\";\n {expression}; }} }}");
+        let tree = syntax_tree(Lang::Java, &src, &budget)?;
+        assert!(
+            !tree.root_node().has_error(),
+            "{expression} {}",
+            tree.root_node().to_sexp()
+        );
+        let pos = src.rfind('=').unwrap();
+        let op = tree
+            .root_node()
+            .descendant_for_byte_range(pos, pos + 1)
+            .unwrap();
+        let assign = op.parent().unwrap();
+        assert_eq!(assign.kind(), "assignment_expression");
+        let lhs = assign.child_by_field_name("left").unwrap();
+        assert_eq!(lhs.start_position().row, 1);
+        assert_eq!(
+            &src[lhs.byte_range()],
+            expression
+                .split_once(" =")
+                .unwrap()
+                .0
+                .trim_matches(['(', ')'])
+        );
+    }
+    for expr in ["(a,b) = x", "(a+b) = null", "(f()) = null", "(a) = "] {
+        let src = format!("class A {{void f() {{ {expr}; }} }}");
+        assert!(
+            syntax_tree(Lang::Java, &src, &budget)?
+                .root_node()
+                .has_error(),
+            "{expr}"
+        );
+    }
+    Ok(())
+}

@@ -12,7 +12,7 @@ pub fn syntax_tree(lang: Lang, src: &str, budget: &Budget) -> Result<Tree> {
     );
     let first = parse_once(lang, src, budget)?;
     if first.root_node().has_error()
-        && let Some(adjusted) = crate::recovery::retry(lang, src, &first)
+        && let Some(adjusted) = crate::recovery::retry(lang, src, &first, budget)?
         && let recovered = parse_once(lang, &adjusted, budget)?
         && !recovered.root_node().has_error()
     {
