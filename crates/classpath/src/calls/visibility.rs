@@ -1,22 +1,26 @@
 //! Project-wide declarations can be searched without making their methods
 //! visible everywhere. Verify the selected archive at each module boundary.
-use crate::{CheckClasspath, Libraries, declarations::relative};
-use anyhow::Result;
+use crate::{CheckClasspath, Libraries, declarations::relative, source_signature::Mirror};
+use anyhow::{Result, ensure};
 use rivo_core::{Budget, Project};
 use rivo_java::{CallKey, Direction, ExternalCall, Snapshot, SymbolId};
 use rivo_project::BuildSystem;
 use rivo_syntax::Kind;
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 pub(super) struct Visibility<'a> {
     libraries: &'a Libraries,
+    catalog: Option<Arc<super::Catalog>>,
     project: &'a Project,
     budget: &'a Budget,
     files: u32,
     sdk: Option<String>,
     platform: Option<super::platform::Session>,
+    sources: Option<super::dependencies::Session>,
     compiler: Option<CheckClasspath>,
     decisions: HashMap<(u32, u32), bool>,
+    mirrors: HashMap<u32, Option<Mirror>>,
+    mirror_bytes: u64,
     lib_targets: Vec<super::library_overrides::LibMethod>,
 }
 
@@ -29,6 +33,7 @@ impl<'a> Visibility<'a> {
     ) -> Self {
         Self {
             libraries,
+            catalog: None,
             project,
             budget,
             files: db.files.len() as u32,
@@ -36,7 +41,10 @@ impl<'a> Visibility<'a> {
                 .map(|sdk| format!("{}/", relative(project.root(), &sdk))),
             compiler: None,
             platform: None,
+            sources: None,
             decisions: HashMap::new(),
+            mirrors: HashMap::new(),
+            mirror_bytes: 0,
             lib_targets: Vec::new(),
         }
     }
@@ -47,9 +55,80 @@ impl<'a> Visibility<'a> {
         }
         Ok(self.compiler.as_mut().unwrap())
     }
+
+    pub fn catalog(&mut self) -> Result<Arc<super::Catalog>> {
+        if let Some(catalog) = &self.catalog {
+            return Ok(catalog.clone());
+        }
+        let catalog = self.libraries.index(self.project, self.budget)?;
+        self.catalog = Some(catalog.clone());
+        Ok(catalog)
+    }
 }
 
 impl rivo_java::CallProvider for Visibility<'_> {
+    fn external_key(&self, key: u32) -> CallKey {
+        self.sources
+            .as_ref()
+            .map_or(CallKey::External(key), |s| s.key(key))
+    }
+
+    fn navigation_path(&mut self, db: &Snapshot, id: SymbolId) -> Result<Option<String>> {
+        if id.file < self.files || !db.path(id.file).ends_with(".class") {
+            return Ok(None);
+        }
+        let binary = db.unit(id.file);
+        let (Some(primary), Some(method)) = (
+            binary.binary_source.as_deref(),
+            binary.binary_method(id.local),
+        ) else {
+            return Ok(None);
+        };
+        let catalog = self.catalog()?;
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.mirrors.entry(id.file) {
+            let owner = binary.fqn(0);
+            let matched = catalog
+                .location(&owner)
+                .filter(|loc| !catalog.archives.roots[loc.root].sdk())
+                .and_then(|loc| catalog.indexed_binary(&owner, &loc))
+                .is_some_and(|loc| {
+                    let root = &catalog.archives.roots[loc.root];
+                    db.path(id.file)
+                        == format!(
+                            "{}!/{}",
+                            relative(self.project.root(), &root.path),
+                            loc.entry
+                        )
+                });
+            let mirror = if matched {
+                Mirror::lookup(
+                    self.project,
+                    &catalog,
+                    Some(primary),
+                    binary.binary_version,
+                    &owner,
+                    self.budget,
+                )?
+            } else {
+                None
+            };
+            if let Some(hit) = &mirror {
+                self.mirror_bytes += hit.file.bytes;
+                ensure!(
+                    self.mirror_bytes <= 48 << 20,
+                    "Call hierarchy attachment read limit exceeded"
+                );
+            }
+            slot.insert(mirror);
+        }
+        let member = db.symbol(id);
+        Ok(self.mirrors[&id.file].as_ref().and_then(|mirror| {
+            mirror
+                .method(&catalog, &member.name, member.kind, &method.descriptor)
+                .map(|_| mirror.file.path.clone())
+        }))
+    }
+
     fn related(
         &mut self,
         db: &Snapshot,
@@ -67,7 +146,7 @@ impl rivo_java::CallProvider for Visibility<'_> {
             let Some(target) = self.lib_targets.get(idx).cloned() else {
                 return Ok(vec![]);
             };
-            let catalog = self.libraries.index(self.project, self.budget)?;
+            let catalog = self.catalog()?;
             return library_overrides::search(
                 &catalog,
                 self.project,
@@ -77,7 +156,9 @@ impl rivo_java::CallProvider for Visibility<'_> {
             );
         }
         let mut query = Query::Member(key);
-        let mut run_platform = true;
+        let mut run_sources =
+            matches!(key, CallKey::External(k) if super::dependencies::Session::owns(k));
+        let mut run_platform = !run_sources;
         let mut lib_target = None;
         if let CallKey::Symbol(id) = key {
             let method = db.symbol(id);
@@ -94,21 +175,21 @@ impl rivo_java::CallProvider for Visibility<'_> {
             if is_non_overridable {
                 return Ok(vec![]);
             }
+            if direction == Direction::Outgoing {
+                let catalog = self.catalog()?;
+                lib_target = library_overrides::target_from_symbol(db, &catalog, id);
+            }
             let sdk = |m: SymbolId| {
                 self.sdk.as_ref().is_some_and(|prefix| {
                     m.file >= self.files && db.path(m.file).starts_with(prefix)
                 })
             };
-            if direction == Direction::Outgoing {
-                let catalog = self.libraries.index(self.project, self.budget)?;
-                lib_target = library_overrides::target_from_symbol(db, &catalog, id);
-            }
             if !sdk(id) {
+                run_sources = direction == Direction::Incoming && id.file >= self.files;
                 if direction != Direction::Incoming
                     || method.has_flag("static")
                     || method.has_flag("private")
                     || db.files.len() <= self.files as usize
-                    || self.sdk.is_none()
                 {
                     run_platform = false;
                 } else {
@@ -118,8 +199,15 @@ impl rivo_java::CallProvider for Visibility<'_> {
                         if i % 256 == 0 {
                             self.budget.check()?;
                         }
-                        if sdk(candidate) && r.overrides(id, candidate) {
-                            contracts.push(candidate);
+                        if candidate.file >= self.files
+                            && candidate != id
+                            && r.overrides(id, candidate)
+                        {
+                            if sdk(candidate) {
+                                contracts.push(candidate);
+                            } else {
+                                run_sources = true;
+                            }
                         }
                     }
                     if contracts.is_empty() {
@@ -151,8 +239,22 @@ impl rivo_java::CallProvider for Visibility<'_> {
         } else {
             Vec::new()
         };
+        if run_sources {
+            if self.sources.is_none() {
+                self.sources = Some(super::dependencies::Session::new(
+                    self.catalog()?,
+                    self.budget,
+                )?);
+            }
+            out.extend(self.sources.as_mut().unwrap().callers(
+                db,
+                key,
+                self.project,
+                self.budget,
+            )?);
+        }
         if let Some(target) = lib_target {
-            let catalog = self.libraries.index(self.project, self.budget)?;
+            let catalog = self.catalog()?;
             let lib_calls = library_overrides::search(
                 &catalog,
                 self.project,

@@ -3,7 +3,7 @@
 use super::index::Index;
 use crate::{
     archive::Location,
-    declarations::{MAX_BYTES, MAX_CLASSES, MAX_SYMBOLS},
+    declarations::{MAX_BYTES, MAX_CLASSES, MAX_SYMBOLS, View},
 };
 use anyhow::Result;
 use rivo_core::{Budget, Project};
@@ -236,11 +236,19 @@ impl<'a> Needed<'a> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Purpose {
+    Diagnostics,
+    CallSite,
+    Override,
+}
+
 pub(super) fn overlay(
     index: &Index,
     project: &Project,
     db: &Arc<Snapshot>,
     file: u32,
+    purpose: Purpose,
     budget: &Budget,
 ) -> Result<Arc<Snapshot>> {
     let unit = db.unit(file);
@@ -252,7 +260,9 @@ pub(super) fn overlay(
         lookups: 0,
     };
     needed.super_types(file, budget)?;
-    needed.imports(file, budget)?;
+    if purpose != Purpose::Override {
+        needed.imports(file, budget)?;
+    }
     if needed.pending.is_empty() {
         return Ok(db.clone());
     }
@@ -269,9 +279,17 @@ pub(super) fn overlay(
         .collect();
     let mut extra = Vec::new();
     let (mut bytes, mut symbols) = (0, 0);
+    let view = if purpose == Purpose::Diagnostics {
+        View::Binding
+    } else {
+        View::CallBinding
+    };
     while let Some((name, loc)) = needed.pending.pop_front() {
         budget.check()?;
-        let Some(decl) = index.archives.declaration(project, &name, loc, budget)? else {
+        let Some(decl) = index
+            .archives
+            .declaration_in(project, &name, loc, view, budget)?
+        else {
             continue;
         };
         bytes += decl.bytes;

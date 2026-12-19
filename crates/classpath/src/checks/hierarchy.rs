@@ -143,7 +143,14 @@ impl CheckClasspath {
             } else {
                 origin = self.compile_scope(decl, tests, budget)?;
                 overlay = match self.catalog_for(project, decl, tests, budget)? {
-                    Some(index) => scope::overlay(&index, project, source, id.file, budget)?,
+                    Some(index) => scope::overlay(
+                        &index,
+                        project,
+                        source,
+                        id.file,
+                        scope::Purpose::Diagnostics,
+                        budget,
+                    )?,
                     None => source.clone(),
                 };
                 (&origin, overlay.as_ref())

@@ -291,6 +291,33 @@ impl CheckClasspath {
         budget: &Budget,
     ) -> Result<Arc<Snapshot>> {
         self.ancestors = hierarchy::Ancestors::new(&self.model, db);
+        self.overlay(project, db, file, scope::Purpose::Diagnostics, budget)
+    }
+
+    pub(crate) fn for_calls(
+        &mut self,
+        project: &Project,
+        db: &Arc<Snapshot>,
+        file: u32,
+        parents_only: bool,
+        budget: &Budget,
+    ) -> Result<Arc<Snapshot>> {
+        let purpose = if parents_only {
+            scope::Purpose::Override
+        } else {
+            scope::Purpose::CallSite
+        };
+        self.overlay(project, db, file, purpose, budget)
+    }
+
+    fn overlay(
+        &mut self,
+        project: &Project,
+        db: &Arc<Snapshot>,
+        file: u32,
+        purpose: scope::Purpose,
+        budget: &Budget,
+    ) -> Result<Arc<Snapshot>> {
         let unit = db.unit(file);
         if unit.lang != Lang::Java || !unit.diagnostics.is_empty() {
             return Ok(db.clone());
@@ -298,7 +325,7 @@ impl CheckClasspath {
         let Some(index) = self.for_path(project, Path::new(db.path(file)), budget)? else {
             return Ok(db.clone());
         };
-        scope::overlay(&index, project, db, file, budget)
+        scope::overlay(&index, project, db, file, purpose, budget)
     }
 
     fn catalog_for(

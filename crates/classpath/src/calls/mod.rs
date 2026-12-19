@@ -2,6 +2,7 @@
 //! lifetime is one query. The archive catalog caches only declaration units.
 
 mod attachment;
+mod dependencies;
 mod library_overrides;
 mod platform;
 mod scope;
@@ -43,6 +44,11 @@ impl Catalog {
         let Some(loc) = self.location(name) else {
             return Ok(None);
         };
+        let loc = if self.archives.roots[loc.root].sdk() {
+            loc
+        } else {
+            self.indexed_binary(name, &loc).unwrap_or(loc)
+        };
         self.call_declaration(project, name, loc, None, budget)
     }
 }
@@ -76,7 +82,7 @@ impl Libraries {
         if seed.is_empty() {
             return Ok(project);
         }
-        let catalog = self.index(p, budget)?;
+        let catalog = visible.catalog()?;
         let mut seen = BTreeSet::new();
         let project_files = project.files.len();
         let mut db = project;
@@ -85,9 +91,9 @@ impl Libraries {
         let mut callers = seed.callers().peekable();
         if callers.peek().is_some() {
             let classpath = visible.compiler()?;
-            for file in callers {
+            for (file, parents_only) in callers {
                 budget.check()?;
-                let next = classpath.for_file(p, &db, file, budget)?;
+                let next = classpath.for_calls(p, &db, file, parents_only, budget)?;
                 let extra = &next.files[db.files.len()..];
                 let size = extra.iter().map(|s| s.bytes).sum::<u64>();
                 let count = extra.iter().map(|s| s.unit.symbols.len()).sum::<usize>();

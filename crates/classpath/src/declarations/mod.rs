@@ -21,6 +21,9 @@ pub(super) const MAX_ENTRY: u64 = 2 << 20;
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum View {
     Binding,
+    /// Keep the same access boundary as Binding, with enough JVM
+    /// information to find the matching navigation element afterwards.
+    CallBinding,
     CallTarget,
 }
 
@@ -117,7 +120,7 @@ impl Set {
         }
         let mut unit = if loc.binary() {
             match view {
-                View::Binding => binary::unit(name, &data, budget)?,
+                View::Binding | View::CallBinding => binary::unit(name, &data, view, budget)?,
                 View::CallTarget => binary::call_unit(name, &data, budget)?,
             }
         } else {

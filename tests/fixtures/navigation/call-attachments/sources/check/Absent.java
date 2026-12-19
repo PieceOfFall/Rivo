@@ -1,0 +1,1 @@
+package check; public class Absent { static void onlyInSource(){Library.hit("absent");} }

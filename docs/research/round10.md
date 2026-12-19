@@ -216,3 +216,17 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 投影之前还要核对实参的声明类型。一个单独的[导入对照组](../../tests/fixtures/navigation/call-inference/stars)分别用单个、重复、反序与不同持有者的按需导入，另设显式导入优先的对照。旧实现从第二个匹配的按需导入开始就认为简单名有歧义，包括普通和静态导入同一嵌套类的情形。对应构建的 ClassResolverProcessor.dominates 首先比较新旧候选的全限定名，相同时保留已有候选。不同声明仍需比较可访问性和导入优先级，同级冲突保持歧义。
 
 复测中，保留两种导入的 21 条调用请求由 1 条相同升至 21 条。去掉其中一种导入的独立对照从 7 条升至 21 条。另一个导入对照从 5/11 到 11/11。调用与菱形语法相关的 9 个接口测试通过。三组真实工程逐条对比只影响 Guava 的 equals 调用树，移除 1 个多出的工程调用方。将这棵树分页展开后，仍多 212 个 SDK 调用方，少 6 个 SDK 和 26 个工程调用方。
+
+## 调用层次中的依赖声明和导航
+
+用[同一组小工程](../../tests/fixtures/navigation/call-attachments)在 IDEA 中录制有、无源码附件的 40 对查询，再用不同版本的附件录制 30 条。旧实现会在调用方路径展示 class，有时在选择库根后又直接用 Java 源码中的签名替换字节码声明。异版附件包含改过形参类型的重载、只改了泛型实参的同名方法、源码独有的方法及不同的调用关系。另一个对照让工程类通过库中的泛型基类实现库接口，同时引入兄弟实现和同名无关类。
+
+* 反查同一构建的 ClsClassImpl.getSourceMirrorClass 和 ClsMethodImpl.getSourceMirrorMethod。先确定源码所属的顶层类及嵌套类，在同名方法中取首个参数擦除一致的声明。CallHierarchyAnalyzer 取文件时调用 getNavigationElement。无匹配时仍指向二进制。选择根、签名与调用绑定继续用编译产物。
+* CallerMethodsTreeStructure 对所选方法及 findDeepestSuperMethods 返回的目标分别做 MethodReferencesSearch。JavaCallReferenceProcessor 排除在派生类中的 super 委托，按原始类、接收者类型及继承到的同签名方法过滤兄弟实现。依赖源码的引用可成为调用方，包括来自没有对应编译方法的函数体。
+* CalleeMethodsTreeStructure 将当前声明体的调用与重写项合并。库中的已编译根可展示源码路径，但附件的方法体不会成为该根的直接出边。反向查询和正向查询不能简单地取同一张图的逆。
+
+另核对 PsiScopesUtil.processTypeDeclarations、ClsClassImpl.processDeclarations 与 getInnerClasses。限定符绑定到外部类时，其成员查找包括具名嵌套类。Rivo 已能沿工程源码的成员符号解析，但二进制嵌套类各在单独的文件里。只沿所属类的 InnerClasses 表加载匹配的成员，继续保留变量和字段的作用域优先级。
+
+把同一个调用表达式放到附件内另一个文件又得到 37 条对照。JavaFileManagerImpl.doFindClasses 调用 JavaFullClassNameIndex.getClasses，在 JavaSourceFilterScope 中查询。默认包含类文件和工程源码，只有显式允许或强制搜索时才包含库源码。LibSrcExcludingScope 用于 findModules。PsiJavaFileBaseImpl.processDeclarations 在按需导入前处理当前文件的显式声明，findEnumeratedDeclarations 包括 getClasses。这解释了异版附件的差异。若当前源文件声明了 long 重载，文件中的整数实参选 long。另一文件中的相同调用查到已编译的 int。同理，附件中新出现的函数可以作为调用方，其方法体在同一文件内可继续被引用，但不能补入其他文件见到的 API。新增的二级接口用例初始仅返回工程的 3 行，实录有 5 行。普通类还要经 CallerMethodsTreeStructure.areClassesRelated 检查限定符类，类型参数另有沿上界递归的分支。
+
+复测 4 组调用，40 + 40 + 30 + 37 条响应均与 IDEA 相同，包括两版源码中 8 条选择不存在的编译方法时的错误响应。5 个新增接口测试通过，121 个调用相关测试串行通过。Jackson 的 30 个调用请求从 27 条相同升至 30 条，分页展开 getIntValue 从 1 个调用方恢复到工程内 26 个、依赖中 8 个。该轮未改变 Guava 或 Commons Lang 的盲测响应。源码查询按请求限 4096 个文件、48 MiB 原文，按方法名初筛后最多解析 12 MiB 和 65536 个符号。单次查找的声明层和父类数量另有限额。此轮未验证所有构建工具的附件关联和异版多模块的搜索范围。

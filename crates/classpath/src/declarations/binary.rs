@@ -1,5 +1,6 @@
 //! Turn actual field and method descriptors into a read-only declaration unit.
 //! No class loading, bytecode execution, javap or source generation.
+use super::View;
 use crate::classfile;
 use anyhow::{Result, ensure};
 use rivo_core::Budget;
@@ -144,14 +145,14 @@ fn member_with_descriptor(
     })
 }
 
-pub(super) fn unit(fqn: &str, bytes: &[u8], budget: &Budget) -> Result<Unit> {
-    parse_unit(fqn, bytes, budget, false, None)
+pub(super) fn unit(fqn: &str, bytes: &[u8], view: View, budget: &Budget) -> Result<Unit> {
+    parse_unit(fqn, bytes, budget, view, None)
 }
 
 /// Private methods and generated enum constructors can be navigation
 /// targets. They remain outside the binding and completion view.
 pub(crate) fn call_unit(fqn: &str, bytes: &[u8], budget: &Budget) -> Result<Unit> {
-    parse_unit(fqn, bytes, budget, true, None)
+    parse_unit(fqn, bytes, budget, View::CallTarget, None)
 }
 
 /// Only signatures competing for a slot enter the temporary name index.
@@ -161,14 +162,14 @@ pub(crate) fn call_index(
     budget: &Budget,
     pattern: &CallPattern<'_>,
 ) -> Result<Unit> {
-    parse_unit(fqn, bytes, budget, true, Some(pattern))
+    parse_unit(fqn, bytes, budget, View::CallTarget, Some(pattern))
 }
 
 fn parse_unit(
     fqn: &str,
     bytes: &[u8],
     budget: &Budget,
-    call_scope: bool,
+    view: View,
     pattern: Option<&CallPattern<'_>>,
 ) -> Result<Unit> {
     let (header, fields, details) = classfile::view::parse(bytes)?;
@@ -176,6 +177,7 @@ fn parse_unit(
         header.name.replace(['/', '$'], ".") == fqn,
         "Class and archive entry disagree"
     );
+    let call_scope = view != View::Binding;
     let source = if call_scope {
         header.source_class()
     } else {
@@ -230,7 +232,8 @@ fn parse_unit(
         }
         if item.flags & 2 != 0 {
             unit.hidden_instance_members |= item.flags & 8 == 0 && item.name != "<init>";
-            if !call_scope || (pattern.is_none() && !item.descriptor.starts_with('(')) {
+            if view != View::CallTarget || (pattern.is_none() && !item.descriptor.starts_with('('))
+            {
                 continue;
             }
         }

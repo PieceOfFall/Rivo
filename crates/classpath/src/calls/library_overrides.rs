@@ -33,6 +33,8 @@ pub(super) fn target_from_symbol(
     let owner_fqn = db.fqn(owner);
     let owner_jvm = catalog
         .get(&owner_fqn)
+        .and_then(|loc| catalog.indexed_binary(&owner_fqn, loc))
+        .as_ref()
         .and_then(|loc| {
             let entry = loc.entry.strip_suffix(".class")?;
             let stripped = entry.strip_prefix("classes/").unwrap_or(entry);
@@ -133,7 +135,7 @@ pub(super) fn search(
             }) else {
                 continue;
             };
-            let Some((_desc, cand_params)) = matched_desc else {
+            let Some((descriptor, cand_params)) = matched_desc else {
                 continue;
             };
             if header.name == target.owner_jvm {
@@ -162,24 +164,29 @@ pub(super) fn search(
                 false,
             );
             let signature = format!("{owner_display}.{}({params_display})", target.name);
-            let top_fqn = header
-                .name
-                .split('$')
-                .next()
-                .unwrap_or(header.name)
-                .replace('/', ".");
-            let file_path = catalog
-                .get(&top_fqn)
-                .filter(|loc| !loc.binary())
-                .map(|loc| {
-                    let src_root = &catalog.archives.roots[loc.root];
-                    format!(
-                        "{}!/{}",
-                        relative(project.root(), &src_root.path),
-                        loc.entry
-                    )
-                })
-                .unwrap_or_else(|| format!("{}!/{entry}", relative(project.root(), &root.path)));
+            let mirror = crate::source_signature::Mirror::lookup(
+                project,
+                catalog,
+                header.source_class().as_deref(),
+                Some(header.version),
+                &owner_display,
+                budget,
+            )?;
+            let file_path = match mirror {
+                Some(mirror) => {
+                    expanded += mirror.file.bytes as usize;
+                    mirror
+                        .method(
+                            catalog,
+                            &target.name,
+                            rivo_syntax::Kind::Method,
+                            &descriptor,
+                        )
+                        .map(|_| mirror.file.path)
+                }
+                None => None,
+            }
+            .unwrap_or_else(|| format!("{}!/{entry}", relative(project.root(), &root.path)));
             let next_target = LibMethod {
                 owner_jvm: header.name.to_owned(),
                 name: target.name.clone(),

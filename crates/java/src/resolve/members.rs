@@ -73,6 +73,18 @@ impl Resolver<'_> {
                     candidates.push(Candidate { id, level, call });
                 }
             }
+            // Named member types in binary libraries have their own
+            // class files. The enclosing class lists their ownership.
+            if r.kind == UseKind::Value
+                && let Some(name) = unit
+                    .binary_inners
+                    .iter()
+                    .find(|n| n.rsplit('.').next() == Some(r.name.as_str()))
+                && let [inner] = self.db.types_named(name)
+                && (level == 0 || !self.db.symbol(*inner).has_flag("private"))
+            {
+                return Resolved::bound(*inner, Ty::named(name));
+            }
             let s = self.db.symbol(class);
             if r.kind == UseKind::Call
                 && args.is_empty()

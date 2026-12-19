@@ -14,6 +14,7 @@ const MAX_REFERENCES: usize = 8192;
 #[derive(Default)]
 pub(super) struct Seed {
     primary: Option<u32>,
+    parents: BTreeSet<u32>,
     constructors: BTreeSet<SymbolId>,
     refs: BTreeSet<RefId>,
     // SDK receivers do not require scanning a project compiler classpath.
@@ -23,7 +24,8 @@ pub(super) struct Seed {
 
 impl Seed {
     pub fn is_empty(&self) -> bool {
-        self.constructors.is_empty()
+        self.parents.is_empty()
+            && self.constructors.is_empty()
             && self.refs.is_empty()
             && self.platform_refs.is_empty()
             && self.classes.is_empty()
@@ -31,13 +33,20 @@ impl Seed {
 
     /// Start in the caller's compile scope. An external query has no
     /// project file of its own, so select files that actually call its name.
-    pub fn callers(&self) -> impl Iterator<Item = u32> + '_ {
+    pub fn callers(&self) -> impl Iterator<Item = (u32, bool)> + '_ {
         let mut seen = BTreeSet::new();
         self.primary
             .into_iter()
+            .chain(self.parents.iter().copied())
             .chain(self.refs.iter().map(|id| id.file))
             .filter(move |id| seen.insert(*id))
             .take(6)
+            .map(move |id| {
+                (
+                    id,
+                    self.parents.contains(&id) && !self.refs.iter().any(|r| r.file == id),
+                )
+            })
     }
 
     pub fn from_target(
@@ -54,6 +63,51 @@ impl Seed {
         let levels = options.depth.saturating_add(options.tree_path.len()).min(7);
         if levels == 0 {
             return Ok(seed);
+        }
+        let method = db.symbol(root);
+        if idea_compat
+            && method.kind == Kind::Method
+            && !method.has_flag("static")
+            && !method.has_flag("private")
+        {
+            // Override search needs the full hierarchy even when no
+            // project reference names the method (e.g. an abstract hook
+            // called only in a library's template method).
+            let resolver = Resolver::new(db);
+            let needs_parents = |id| {
+                db.owner_type(id)
+                    .is_some_and(|owner| !resolver.hierarchy_resolved(owner))
+            };
+            if direction == Direction::Incoming
+                && (root.file as usize) < project_files
+                && needs_parents(root)
+            {
+                seed.parents.insert(root.file);
+            }
+            if direction == Direction::Outgoing
+                && root.file as usize >= project_files
+                && !method.has_flag("final")
+                && db
+                    .owner_type(root)
+                    .is_some_and(|owner| !rivo_java_se::is_platform_type(&db.fqn(owner)))
+            {
+                for &candidate in db.named(&method.name).iter().take(MAX_REFERENCES) {
+                    budget.check()?;
+                    let item = db.symbol(candidate);
+                    if (candidate.file as usize) < project_files
+                        && item.kind == Kind::Method
+                        && item.params.len() == method.params.len()
+                        && !item.has_flag("private")
+                        && !item.has_flag("static")
+                        && needs_parents(candidate)
+                    {
+                        seed.parents.insert(candidate.file);
+                        if seed.parents.len() == 6 {
+                            break;
+                        }
+                    }
+                }
+            }
         }
         if idea_compat && direction == Direction::Incoming && root.file as usize >= project_files {
             incoming::contracts(db, root, &mut seed.classes, budget)?;
@@ -256,6 +310,17 @@ impl Seed {
                     if site.kind == UseKind::New {
                         constructors.insert(owner);
                     } else if r.definition(id).is_none() {
+                        if site.kind == UseKind::Value {
+                            result.extend(
+                                db.unit(owner.file)
+                                    .binary_inners
+                                    .iter()
+                                    .filter(|name| {
+                                        name.rsplit('.').next() == Some(site.name.as_str())
+                                    })
+                                    .cloned(),
+                            );
+                        }
                         // A library type loaded by CheckClasspath (e.g. Spring's
                         // Page -> Slice -> Streamable) can inherit from a JDK
                         // supertype (java.lang.Iterable) omitted from the

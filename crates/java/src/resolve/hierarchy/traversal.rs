@@ -22,6 +22,16 @@ pub struct ExternalCall {
 /// Implemented by a classpath adapter. Both filtering and merging happen
 /// before resolving a path or taking a page, including on repeated requests.
 pub trait CallProvider {
+    /// Matched source callers share their compiled declaration's identity,
+    /// including for recursion checks and subsequent project references.
+    fn external_key(&self, key: u32) -> CallKey {
+        CallKey::External(key)
+    }
+    /// Resolve a declaration's navigation element after binding and paging.
+    /// This does not replace the symbol used to traverse the hierarchy.
+    fn navigation_path(&mut self, _db: &Snapshot, _id: SymbolId) -> Result<Option<String>> {
+        Ok(None)
+    }
     fn visible(&mut self, _db: &Snapshot, _a: SymbolId, _b: SymbolId) -> Result<bool> {
         Ok(true)
     }
@@ -220,7 +230,7 @@ impl Builder<'_, '_> {
                 for call in external {
                     if !names.contains(&call.signature) {
                         steps.push(Step {
-                            key: CallKey::External(call.key),
+                            key: self.provider.external_key(call.key),
                             signature: call.signature,
                             usages: call.usages,
                             external_path: Some(call.file_path),
@@ -260,6 +270,11 @@ impl Builder<'_, '_> {
             CallKey::External(_) => (step.external_path.context("Missing library location")?, 0),
         };
         if self.options.idea_compat {
+            if let CallKey::Symbol(id) = step.key
+                && let Some(path) = self.provider.navigation_path(db, id)?
+            {
+                file_path = path;
+            }
             outer_file(&mut file_path);
         }
         self.bytes += self.path.iter().map(String::len).sum::<usize>()

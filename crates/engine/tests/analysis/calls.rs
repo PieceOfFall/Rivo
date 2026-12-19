@@ -1,5 +1,6 @@
 //! Compare Java 8 dispatch, constructor and JDK edges at the public MCP boundary.
 mod anonymous;
+mod attachments;
 mod candidates;
 mod chains;
 mod constructors;
