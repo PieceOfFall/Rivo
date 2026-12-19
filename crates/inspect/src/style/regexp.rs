@@ -156,8 +156,6 @@ fn check_regex_literal(report: &mut Collector<'_>, lit: Node<'_>, text: &str) ->
                 let raw_escape = &text[off..end_next];
                 warn(
                     report,
-                    lit,
-                    text,
                     off,
                     RULE,
                     format!("Redundant character escape '{raw_escape}' in RegExp"),

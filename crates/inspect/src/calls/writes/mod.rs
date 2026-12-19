@@ -5,7 +5,7 @@ pub(super) mod local;
 mod source;
 
 use crate::{
-    Collector, Severity, containers::Family, flow::children, source::unparen, suppression,
+    Collector, Severity, containers::Family, flow::children, source::unparen,
 };
 use anyhow::Result;
 use rivo_java::{ApiMethod, Resolver};
@@ -148,11 +148,10 @@ pub(super) fn check(
     resolver: &mut Resolver<'_>,
     file: u32,
     call: Node<'_>,
-    text: &str,
 ) -> Result<()> {
     if let Some(origin) = mutation_chain(resolver, file, call)
         && let Some(ty) = origin.child_by_field_name("type")
-        && !suppression::java(call, text, ty.start_byte(), RULE)
+        && !report.suppressed(ty.start_byte(), RULE)
     {
         report.add(
             report.lines.position(ty.start_byte())?,

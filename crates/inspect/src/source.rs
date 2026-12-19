@@ -81,6 +81,20 @@ impl Collector<'_> {
         if !unit.diagnostics.is_empty() {
             return Ok(());
         }
+        let tree = (unit.lang == Lang::Java)
+            .then(|| syntax_tree(unit.lang, text, self.budget))
+            .transpose()?;
+        let mut resolver = Resolver::new(db);
+        if let Some(tree) = &tree {
+            self.suppressions = Some(crate::suppression::Scopes::collect(
+                tree,
+                text,
+                &mut resolver,
+                file,
+                classpath,
+                self,
+            )?);
+        }
         for (index, description) in unnecessary_imports(unit, text) {
             let import = &unit.imports[index];
             let mut at = position(import.at);
@@ -95,19 +109,6 @@ impl Collector<'_> {
                 Some("UnusedImport"),
                 description.into(),
             );
-        }
-        let tree = (unit.lang == Lang::Java)
-            .then(|| syntax_tree(unit.lang, text, self.budget))
-            .transpose()?;
-        let mut resolver = Resolver::new(db);
-        if let Some(tree) = &tree {
-            self.suppressions = Some(crate::suppression::Scopes::collect(
-                tree.root_node(),
-                text,
-                &resolver,
-                file,
-                self.budget,
-            )?);
         }
         let mut defined = crate::declarations::Declarations::default();
         let refs = unit
@@ -126,7 +127,7 @@ impl Collector<'_> {
             let at = position(s.at);
             if s.kind == Kind::Local && unit.is_pattern_variable(id.local) {
                 if let Some(tree) = &tree {
-                    crate::variables::pattern(self, &mut resolver, id, tree.root_node(), text)?;
+                    crate::variables::pattern(self, &mut resolver, id, tree.root_node())?;
                 }
                 continue;
             }
@@ -153,13 +154,7 @@ impl Collector<'_> {
                 && s.kind == Kind::Method
                 && s.name == "main"
                 && !rivo_syntax::is_main(s, Lang::Java, level)
-                && let Some(tree) = &tree
-                && !crate::suppression::java(
-                    tree.root_node(),
-                    text,
-                    s.at.start as usize,
-                    "ConfusingMainMethod",
-                )
+                && !self.suppressed(s.at.start as usize, "ConfusingMainMethod")
             {
                 self.add(
                     at,
@@ -214,7 +209,7 @@ impl Collector<'_> {
                     .is_some_and(|d| {
                         d.kind() == "catch_formal_parameter"
                             || crate::declarations::flow_local(d)
-                            || crate::suppression::java(d, text, s.at.start as usize, "unused")
+                            || self.suppressed(s.at.start as usize, "unused")
                     })
                 && s.name != "_"
                 && !s.name.starts_with("ignored")
@@ -266,7 +261,7 @@ impl Collector<'_> {
             }
         }
         if let Some(tree) = tree {
-            self.library_usage(&mut resolver, file, text, tree.root_node(), project_files)?;
+            self.library_usage(&mut resolver, file, tree.root_node(), project_files)?;
             self.check_tree(
                 &mut resolver,
                 classpath,
@@ -297,7 +292,7 @@ impl Collector<'_> {
                     .level(crate::style::unicode::RULE, Severity::Warning)
                     .is_some_and(|s| s >= self.minimum)
             {
-                crate::style::unicode::check_file(self, tree.root_node(), text)?;
+                crate::style::unicode::check_file(self, text)?;
             }
             self.unused_declarations(
                 &mut resolver,

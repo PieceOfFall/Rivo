@@ -12,7 +12,11 @@ pub(crate) struct VisibilityOptions {
 
 impl Default for VisibilityOptions {
     fn default() -> Self {
-        Self { module_api: true, public_api: true, package_local: false }
+        Self {
+            module_api: true,
+            public_api: true,
+            package_local: false,
+        }
     }
 }
 

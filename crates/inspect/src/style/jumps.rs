@@ -29,7 +29,6 @@ fn ends_block(node: Node<'_>) -> bool {
 pub(super) fn terminal_return(
     report: &mut Collector<'_>,
     node: Node<'_>,
-    text: &str,
 ) -> Result<()> {
     let mut tail = !children(node).any(|n| n.is_named());
     let mut child = node;
@@ -50,8 +49,6 @@ pub(super) fn terminal_return(
             "finally_clause" => {
                 return warn(
                     report,
-                    node,
-                    text,
                     node.start_byte(),
                     FINALLY,
                     "'return' inside 'finally' block".into(),
@@ -76,8 +73,6 @@ pub(super) fn terminal_return(
             if tail {
                 return warn(
                     report,
-                    node,
-                    text,
                     node.start_byte(),
                     RETURN,
                     format!("'return' is unnecessary as the last statement in {target}"),
@@ -129,8 +124,6 @@ pub(super) fn check(report: &mut Collector<'_>, node: Node<'_>, text: &str) -> R
                     };
                     warn(
                         report,
-                        name,
-                        text,
                         name.start_byte(),
                         id,
                         format!("Unnecessary label '{raw}' on {keyword} statement"),
@@ -139,8 +132,6 @@ pub(super) fn check(report: &mut Collector<'_>, node: Node<'_>, text: &str) -> R
                 if continuing && tail {
                     warn(
                         report,
-                        node,
-                        text,
                         node.start_byte(),
                         NEXT,
                         "'continue' is unnecessary as the last statement in a loop".into(),
@@ -156,8 +147,6 @@ pub(super) fn check(report: &mut Collector<'_>, node: Node<'_>, text: &str) -> R
                     if tail {
                         warn(
                             report,
-                            node,
-                            text,
                             node.start_byte(),
                             BREAK,
                             "'break' statement is unnecessary".into(),

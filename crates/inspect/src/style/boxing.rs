@@ -43,8 +43,6 @@ pub(super) fn check_invocation(
     {
         warn(
             report,
-            node,
-            text,
             name_node.start_byte(),
             BOXING,
             "Unnecessary boxing".to_owned(),
@@ -61,8 +59,6 @@ pub(super) fn check_invocation(
     {
         warn(
             report,
-            node,
-            text,
             name_node.start_byte(),
             UNBOXING,
             "Unnecessary unboxing".to_owned(),

@@ -97,8 +97,6 @@ pub(super) fn check_static_scope(
     if let Some((offset, sub_simple)) = found {
         warn(
             report,
-            node,
-            text,
             offset,
             RULE,
             format!(

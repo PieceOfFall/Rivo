@@ -6,7 +6,7 @@ use super::{
     origin::{Origin, Seed},
     warn,
 };
-use crate::{Collector, Severity, suppression};
+use crate::{Collector, Severity};
 use anyhow::Result;
 use tree_sitter::Node;
 
@@ -47,7 +47,7 @@ pub(super) fn empty(
     let object = usage.object;
     let call = usage.call().unwrap_or(object);
     if usage.redundant(origin.family, text) {
-        warn(report, text, usage.family(origin.family), object, call)?;
+        warn(report, text, usage.family(origin.family), object)?;
     }
     let Action::Method {
         name,
@@ -60,7 +60,7 @@ pub(super) fn empty(
     };
     let method = &text[name.byte_range()];
     let mut issue = |rule, anchor: Node<'_>, message| -> Result<()> {
-        if !suppression::java(call, text, anchor.start_byte(), rule) {
+        if !report.suppressed(anchor.start_byte(), rule) {
             report.add(
                 report.lines.position(anchor.start_byte())?,
                 Severity::Warning,

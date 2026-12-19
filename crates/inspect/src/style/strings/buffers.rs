@@ -48,8 +48,6 @@ pub(in crate::style) fn check_local_buffer(
         if check_may_be_builder && short_ty == "StringBuffer" && !analysis.escapes {
             warn(
                 report,
-                decl,
-                text,
                 name_node.start_byte(),
                 BUFFER_MAY_BE_BUILDER,
                 format!("'StringBuffer {var_name}' may be declared as 'StringBuilder'"),
@@ -63,8 +61,6 @@ pub(in crate::style) fn check_local_buffer(
         {
             warn(
                 report,
-                decl,
-                text,
                 name_node.start_byte(),
                 BUFFER_REPLACEABLE_BY_STRING,
                 format!("'{short_ty} {var_name}' can be replaced with 'String'"),

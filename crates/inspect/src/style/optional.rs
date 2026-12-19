@@ -62,8 +62,6 @@ pub(super) fn check(
     let short_type = expected_type.rsplit('.').next().unwrap_or("Optional");
     warn(
         report,
-        node,
-        text,
         name_node.start_byte(),
         RULE,
         format!("'{short_type}.{method}()' without 'isPresent()' check"),

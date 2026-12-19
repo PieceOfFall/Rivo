@@ -97,12 +97,12 @@ pub(super) fn check(
     if !flow.incomplete
         && let Some(checks) = flow.checks
     {
-        checks.publish(report, declaration, text)?;
+        checks.publish(report)?;
     }
     if !flow.incomplete
         && let Some(usage) = flow.usage
     {
-        usage.publish(report, declaration, text)?;
+        usage.publish(report, text)?;
     }
     Ok(flow.abrupt_finally)
 }

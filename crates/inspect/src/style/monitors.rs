@@ -60,8 +60,6 @@ pub(super) fn check(
     let name = &text[lock.byte_range()];
     warn(
         report,
-        lock,
-        text,
         lock.start_byte(),
         MONITOR,
         format!("Synchronization on {description} '{name}'"),

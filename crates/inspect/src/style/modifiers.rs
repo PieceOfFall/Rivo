@@ -147,8 +147,6 @@ pub(super) fn check_type(
         if let Some(description) = msg {
             warn(
                 report,
-                node,
-                text,
                 m.start_byte(),
                 UNNECESSARY_MODIFIER,
                 description.to_owned(),
@@ -195,8 +193,6 @@ pub(super) fn check_method(
             if let Some(description) = msg {
                 warn(
                     report,
-                    node,
-                    text,
                     m.start_byte(),
                     UNNECESSARY_MODIFIER,
                     description.to_owned(),
@@ -253,8 +249,6 @@ pub(super) fn check_field(
             if let Some(description) = msg {
                 warn(
                     report,
-                    node,
-                    text,
                     m.start_byte(),
                     UNNECESSARY_MODIFIER,
                     description.to_owned(),
@@ -270,8 +264,6 @@ pub(super) fn check_field(
     {
         warn(
             report,
-            node,
-            text,
             m.start_byte(),
             UNNECESSARY_MODIFIER,
             "Modifier 'transient' is redundant for static fields".to_owned(),
@@ -305,8 +297,6 @@ pub(super) fn check_field(
             {
                 warn(
                     report,
-                    node,
-                    text,
                     id.start_byte(),
                     MISSING_SERIAL,
                     "'serialVersionUID' can be annotated with '@Serial' annotation".to_owned(),
@@ -347,8 +337,6 @@ pub(super) fn check_field(
             if can_be_final {
                 warn(
                     report,
-                    node,
-                    text,
                     id.start_byte(),
                     FIELD_MAY_BE_FINAL,
                     format!("Field '{name}' may be 'final'"),

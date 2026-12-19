@@ -4,7 +4,7 @@ mod handlers;
 mod initialization;
 mod sites;
 
-use crate::{Collector, Severity, flow::children, suppression};
+use crate::{Collector, Severity, flow::children};
 use anyhow::Result;
 use rivo_core::Budget;
 use rivo_java::{Resolver, SymbolId};
@@ -130,7 +130,7 @@ pub(super) fn check(
         report.add(report.lines.position(at)?, Severity::Error, None, message);
     }
     for (at, rule, message) in analysis.warnings {
-        if !suppression::java(node, text, at, rule) {
+        if !report.suppressed(at, rule) {
             report.add(
                 report.lines.position(at)?,
                 Severity::Warning,

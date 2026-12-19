@@ -291,7 +291,7 @@ impl Collector<'_> {
             }
         }
         for (name, start, _) in tps {
-            if !used.contains(name) && !crate::suppression::java(root, text, start, "unused") {
+            if !used.contains(name) && !self.suppressed(start, "unused") {
                 self.add(
                     self.lines.position(start)?,
                     Severity::Warning,
@@ -308,7 +308,6 @@ impl Collector<'_> {
         r: &mut Resolver<'_>,
         id: SymbolId,
         root: tree_sitter::Node<'_>,
-        text: &str,
         entries: &entry::Entries,
     ) -> Result<()> {
         let unit = r.db.unit(id.file);
@@ -350,7 +349,7 @@ impl Collector<'_> {
                 || present.contains(param.name.as_str())
                 || entries.parameters.contains(&param.at.start)
                 || !unit.parameter_annotations(param).is_empty()
-                    && crate::suppression::java(root, text, param.at.start as usize, "unused")
+                    && self.suppressed(param.at.start as usize, "unused")
             {
                 continue;
             }
@@ -423,10 +422,10 @@ impl Collector<'_> {
             };
             let eligible = candidate(r, id, role, level, overrides, self.enhanced)
                 && !(s.kind == Kind::Method && r.has_sibling_super(id, self.budget)?);
-            if check_unused && !crate::suppression::java(root, text, s.at.start as usize, "unused")
+            if check_unused && !self.suppressed(s.at.start as usize, "unused")
             {
                 if !role.injected && parameter_candidate(r, id, level, overrides) {
-                    self.unused_parameters(r, id, root, text, &entries)?;
+                    self.unused_parameters(r, id, root, &entries)?;
                 }
                 if !s.type_params.is_empty() {
                     self.unused_type_parameters(r, id, s, root, text)?;
@@ -463,12 +462,7 @@ impl Collector<'_> {
                 && (s.kind.is_type()
                     || matches!(s.kind, Kind::Method | Kind::Field | Kind::Constant))
                 && is_deprecated_symbol(r, id)
-                && !crate::suppression::java(
-                    root,
-                    text,
-                    s.at.start as usize,
-                    "DeprecatedIsStillUsed",
-                )
+                && !self.suppressed(s.at.start as usize, "DeprecatedIsStillUsed")
                 && has_non_deprecated_usage(
                     r,
                     id,
@@ -489,7 +483,7 @@ impl Collector<'_> {
                 && s.kind == Kind::Method
                 && !overrides
                 && role.check_return()
-                && !crate::suppression::java(root, text, s.at.start as usize, "UnusedReturnValue")
+                && !self.suppressed(s.at.start as usize, "UnusedReturnValue")
                 && usage::return_value_never_used(
                     r,
                     id,

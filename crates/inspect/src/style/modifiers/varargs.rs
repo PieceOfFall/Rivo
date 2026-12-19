@@ -61,7 +61,7 @@ pub(in crate::style) fn check(
         let eligible = sym.kind == Kind::Constructor || sym.has_flag("final")
             || sym.has_flag("static") || (sym.has_flag("private") && level.is_none_or(|l| l >= 9));
         if concrete && eligible && sym.kind != Kind::Record {
-            warn(report, decl, text, element.start_byte(), REIFIABLE,
+            warn(report, element.start_byte(), REIFIABLE,
                 "@SafeVarargs is not applicable to reifiable types".into())?;
         }
     } else if !concrete && let Some(name) = anchor.child_by_field_name("name") {
@@ -71,7 +71,7 @@ pub(in crate::style) fn check(
             && assigned(report, r, body, param, &last.name)? {
             return Ok(());
         }
-        warn(report, anchor, text, name.start_byte(), DETECTOR,
+        warn(report, name.start_byte(), DETECTOR,
             "Possible heap pollution from parameterized vararg type".into())?;
     }
     Ok(())

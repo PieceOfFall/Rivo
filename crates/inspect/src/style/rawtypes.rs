@@ -1,7 +1,7 @@
 //! Mirrors IDEA's `RawUseOfParameterizedTypeInspection` (`rawtypes`): flags raw
 //! references to generic classes/interfaces without type arguments.
 use super::warn;
-use crate::{Collector, suppression};
+use crate::Collector;
 use anyhow::Result;
 use rivo_java::Resolver;
 use tree_sitter::Node;
@@ -48,16 +48,14 @@ pub(super) fn check(
         return Ok(());
     }
     let offset = node.start_byte();
-    if suppression::java(node, text, offset, "RawUseOfParameterized")
-        || suppression::java(node, text, offset, "RawUseOfParameterizedType")
+    if report.suppressed(offset, "RawUseOfParameterized")
+        || report.suppressed(offset, "RawUseOfParameterizedType")
     {
         return Ok(());
     }
     let simple = raw_name.rsplit('.').next().unwrap_or(raw_name);
     warn(
         report,
-        node,
-        text,
         offset,
         RULE,
         format!("Raw use of parameterized class '{simple}'"),

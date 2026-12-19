@@ -93,8 +93,6 @@ pub(super) fn check(
     {
         warn(
             report,
-            expr,
-            text,
             expr.start_byte(),
             RULE,
             format!("'{raw}' can be replaced with '{negation}{receiver}.isEmpty()'"),
@@ -119,8 +117,6 @@ pub(super) fn check(
         if op == "<=" {
             warn(
                 report,
-                expr,
-                text,
                 operator.start_byte(),
                 EQUALITY,
                 "Can be replaced with equality".into(),
@@ -128,8 +124,6 @@ pub(super) fn check(
         } else {
             warn(
                 report,
-                expr,
-                text,
                 expr.start_byte(),
                 "ConstantValue",
                 format!("Condition '{raw}' is always '{}'", op == ">="),

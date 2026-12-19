@@ -1,6 +1,6 @@
 //! ClassEscapesItsScopeInspection visits Java references in signatures.
 //! Module API and ordinary Java visibility are separate, ordered checks.
-use crate::{Collector, Severity, suppression};
+use crate::{Collector, Severity};
 use anyhow::Result;
 use rivo_classpath::CheckClasspath;
 use rivo_java::{Resolver, SymbolId};
@@ -48,7 +48,8 @@ fn final_class(r: &Resolver<'_>, id: SymbolId) -> bool {
             let unit = r.db.unit(id.file);
             let name = unit.fqn(id.local as usize);
             !unit.symbols.iter().any(|child| {
-                child.is_anonymous() && child.parents.first() == Some(&name)
+                child.is_anonymous()
+                    && child.parents.first() == Some(&name)
                     && child.owner.is_some_and(|i| {
                         let constant = &unit.symbols[i as usize];
                         constant.kind == Kind::Constant && constant.owner == Some(id.local)
@@ -90,8 +91,10 @@ impl Inspection {
     ) -> Self {
         let descriptor = if report.profile.visibility.module_api && level.is_none_or(|v| v >= 9) {
             cp.module_descriptor(r.db, file).filter(|&f| {
-                r.db.unit(f).module.as_ref().is_some_and(|m|
-                    m.exports.contains(&r.db.unit(file).package))
+                r.db.unit(f)
+                    .module
+                    .as_ref()
+                    .is_some_and(|m| m.exports.contains(&r.db.unit(file).package))
             })
         } else {
             None
@@ -107,14 +110,19 @@ impl Inspection {
         node: Node<'_>,
         text: &str,
     ) -> Result<()> {
-        let Some(id) = declaration(r, self.file, node, text) else { return Ok(()) };
-        let Some(owner) = r.db.owner_type(id) else { return Ok(()) };
+        let Some(id) = declaration(r, self.file, node, text) else {
+            return Ok(());
+        };
+        let Some(owner) = r.db.owner_type(id) else {
+            return Ok(());
+        };
         // Private ancestors disqualify the member. Local and anonymous
         // containers have no qualified name and cannot form a module API.
         let mut parent = Some(owner);
         while let Some(p) = parent {
             if r.db.unit(self.file).is_local_type(p.local)
-                || visibility(r, p) == Visibility::Private {
+                || visibility(r, p) == Visibility::Private
+            {
                 return Ok(());
             }
             parent = r.db.owner_type(p);
@@ -126,7 +134,9 @@ impl Inspection {
             Visibility::PackageLocal => options.package_local,
             Visibility::Private => return Ok(()),
         };
-        let module = self.descriptor.and_then(|f| r.db.unit(f).module.as_deref())
+        let module = self
+            .descriptor
+            .and_then(|f| r.db.unit(f).module.as_deref())
             .filter(|m| module_api(r, id, m));
         if !ordinary && module.is_none() {
             return Ok(());
@@ -164,11 +174,9 @@ impl Inspection {
                     _ => continue,
                 }
                 let name = class_name(child, text);
-                let Some(target) = r.referenced_class(
-                    self.file,
-                    Some(id.local),
-                    &name
-                ) else { continue };
+                let Some(target) = r.referenced_class(self.file, Some(id.local), &name) else {
+                    continue;
+                };
                 let issue = if let Some(m) = module
                     && !module_api(r, target, m)
                     && cp.in_module_source(r.db, self.file, target.file)
@@ -179,14 +187,14 @@ impl Inspection {
                 } else {
                     continue;
                 };
-                if !suppression::java(node, text, child.start_byte(), RULE) {
-                    let reference = highlighted(&text[child.byte_range()]);
-                    report.add_through(
-                        report.lines.position(child.start_byte())?,
-                        report.lines.position(child.end_byte())?,
-                        Severity::Warning, Some(RULE), format!("Class '{reference}' {issue}"),
-                    );
-                }
+                let reference = highlighted(&text[child.byte_range()]);
+                report.add_through(
+                    report.lines.position(child.start_byte())?,
+                    report.lines.position(child.end_byte())?,
+                    Severity::Warning,
+                    Some(RULE),
+                    format!("Class '{reference}' {issue}"),
+                );
             }
         }
         Ok(())
@@ -194,9 +202,14 @@ impl Inspection {
 }
 
 fn declaration(r: &Resolver<'_>, file: u32, node: Node<'_>, text: &str) -> Option<SymbolId> {
-    let name = node.child_by_field_name("declarator").unwrap_or(node).child_by_field_name("name")?;
+    let name = node
+        .child_by_field_name("declarator")
+        .unwrap_or(node)
+        .child_by_field_name("name")?;
     let named = r.db.named(&text[name.byte_range()]);
-    named[named.partition_point(|id| id.file < file)..].iter().copied()
+    named[named.partition_point(|id| id.file < file)..]
+        .iter()
+        .copied()
         .take_while(|id| id.file == file)
         .find(|&id| r.db.symbol(id).at.start as usize == name.start_byte())
 }
@@ -230,5 +243,9 @@ fn highlighted(text: &str) -> String {
     if units.next().is_some() {
         label.push_str("...");
     }
-    label.split([' ', '\t', '\n']).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+    label
+        .split([' ', '\t', '\n'])
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }

@@ -2,7 +2,7 @@
 use super::{
     FINAL_METHOD_IN_FINAL, FINAL_PRIVATE_METHOD, FINAL_STATIC_METHOD, PROTECTED_IN_FINAL,
     modifier_nodes, warn};
-use crate::{Collector, Severity, suppression};
+use crate::{Collector, Severity};
 use anyhow::Result;
 use rivo_java::{Resolver, SymbolId};
 use tree_sitter::Node;
@@ -61,7 +61,6 @@ pub(in crate::style) fn protected(
     r: &Resolver<'_>,
     file: u32,
     node: Node<'_>,
-    text: &str,
     classpath: &rivo_classpath::CheckClasspath,
 ) -> Result<()> {
     let mut cursor = node.walk();
@@ -75,7 +74,7 @@ pub(in crate::style) fn protected(
     let mods = modifier_nodes(class);
     if !is_final(class, &mods)
         || has(&mods, "protected")
-        || suppression::java(node, text, token.start_byte(), PROTECTED_IN_FINAL)
+        || report.suppressed(token.start_byte(), PROTECTED_IN_FINAL)
         || !report
             .profile
             .level(PROTECTED_IN_FINAL, Severity::Warning)
@@ -140,12 +139,11 @@ pub(super) fn method(
     if legal(mods) {
         if is_static {
             warn(
-                report, node, text, token.start_byte(), FINAL_STATIC_METHOD,
+                report, token.start_byte(), FINAL_STATIC_METHOD,
                 "'static' method declared 'final'".into())?;
         }
         if has(mods, "private") && (!safe || level.is_none_or(|v| v >= 9)) {
-            warn(report, node, text,
-                token.start_byte(),
+            warn(report, token.start_byte(),
                 FINAL_PRIVATE_METHOD,
                 "'private' method declared 'final'".into())?;
         }
@@ -158,8 +156,6 @@ pub(super) fn method(
         for token in mods.iter().filter(|m| m.kind() == "final") {
             warn(
                 report,
-                node,
-                text,
                 token.start_byte(),
                 FINAL_METHOD_IN_FINAL,
                 "Method declared 'final' in 'final' class".into())?;

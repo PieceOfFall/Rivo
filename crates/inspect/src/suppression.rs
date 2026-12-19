@@ -1,5 +1,14 @@
 //! Java inspection IDs can have aliases that differ from the configured rule.
-use tree_sitter::Node;
+mod annotations;
+mod statements;
+
+use crate::Collector;
+use rivo_classpath::CheckClasspath;
+use rivo_syntax::{Kind, javadoc};
+use std::sync::Arc;
+use tree_sitter::Tree;
+
+type Ranges = Vec<(std::ops::Range<usize>, Arc<str>)>;
 
 pub(super) fn matches(part: &str, id: &str) -> bool {
     // IDEA registers this profile key with a different suppression ID.
@@ -19,171 +28,73 @@ pub(super) fn matches(part: &str, id: &str) -> bool {
         || (part == "unused" && matches!(id, "UnusedReturnValue" | "FieldCanBeLocal"))
 }
 
-fn suppresses(annotation: Node<'_>, text: &str, id: &str) -> bool {
-    if annotation.kind() != "annotation"
-        || annotation.child_by_field_name("name").is_none_or(|n| {
-            !matches!(
-                &text[n.byte_range()],
-                "SuppressWarnings" | "java.lang.SuppressWarnings"
-            )
-        })
-    {
-        return false;
+impl Collector<'_> {
+    /// Early gate for checks that can avoid work, or that have a Java
+    /// alias. The final diagnostic filter uses this same set of scopes.
+    pub(super) fn suppressed(&self, byte: usize, id: &str) -> bool {
+        self.suppressions
+            .as_ref()
+            .is_some_and(|scopes| scopes.covers_byte(byte, id))
     }
-    let Some(args) = annotation.child_by_field_name("arguments") else {
-        return false;
-    };
-    let mut cursor = args.walk();
-    // Accept literal annotation elements, including value={...}. Do not
-    // interpret expressions, comments or annotations on another declaration.
-    for _ in 0..1024 {
-        let node = cursor.node();
-        if node.kind() == "string_literal" {
-            if let Some(raw) = text[node.byte_range()]
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                && matches(raw, id)
-            {
-                return true;
-            }
-        } else if matches!(
-            node.kind(),
-            "annotation_argument_list" | "element_value_pair" | "element_value_array_initializer"
-        ) && cursor.goto_first_child()
-        {
-            continue;
-        }
-        while !cursor.goto_next_sibling() {
-            if !cursor.goto_parent() {
-                return false;
-            }
-        }
-    }
-    false
 }
 
-pub(super) fn java(scope: Node<'_>, text: &str, byte: usize, id: &str) -> bool {
-    let mut current = scope.descendant_for_byte_range(byte, byte.saturating_add(1));
-    for _ in 0..128 {
-        let Some(node) = current else { break };
-        if matches!(
-            node.kind(),
-            "method_declaration"
-                | "constructor_declaration"
-                | "compact_constructor_declaration"
-                | "class_declaration"
-                | "enum_declaration"
-                | "interface_declaration"
-                | "annotation_type_declaration"
-                | "annotation_type_element_declaration"
-                | "record_declaration"
-                | "local_variable_declaration"
-                | "field_declaration"
-                | "constant_declaration"
-                | "formal_parameter"
-                | "spread_parameter"
-        ) && let Some(modifiers) = node.named_child(0).filter(|n| n.kind() == "modifiers")
-            && modifiers
-                .named_children(&mut modifiers.walk())
-                .any(|n| suppresses(n, text, id))
-        {
-            return true;
-        }
-        current = node.parent();
-    }
-    false
-}
-
-/// A generated declaration covers its body. A Java suppression comment
-/// belongs to the following statement (SuppressionUtil).
-/// Several statements can share a physical line, or one can span many lines.
+/// JavaSuppressionUtil consults the *nearest* statement, then the variable
+/// and its documented owners. Only declaration scopes extend into a nested
+/// statement. Resolve their constant values once per file.
 #[derive(Default)]
-pub(super) struct Scopes(Vec<(std::ops::Range<usize>, String)>);
+pub(super) struct Scopes {
+    declarations: Ranges,
+    statements: Option<statements::Statements>,
+}
 
 impl Scopes {
     pub(super) fn collect(
-        root: Node<'_>,
+        tree: &Tree,
         text: &str,
-        resolver: &rivo_java::Resolver<'_>,
+        resolver: &mut rivo_java::Resolver<'_>,
         file: u32,
-        budget: &rivo_core::Budget,
+        classpath: &CheckClasspath,
+        report: &Collector<'_>,
     ) -> anyhow::Result<Self> {
-        let mut scopes = Vec::new();
-        const PREFIX: &str = "//noinspection";
-        for (offset, _) in text.match_indices(PREFIX) {
-            budget.check()?;
-            let Some(comment) = root
-                .descendant_for_byte_range(offset, offset + PREFIX.len())
-                .filter(|n| n.kind() == "line_comment" && n.start_byte() == offset)
-            else {
-                continue;
-            };
-            let Some(target) = comment.next_named_sibling() else {
-                continue;
-            };
-            if resolver.db.unit(file).lang == rivo_syntax::Lang::Java
-                && !target.kind().ends_with("_statement")
-                && !matches!(
-                    target.kind(),
-                    "explicit_constructor_invocation" | "local_variable_declaration"
-                    | "block" | "switch_expression")
-                && !matches!(
-                    target.parent().map(|p| p.kind()),
-                    Some("block" | "constructor_body" | "switch_block_statement_group")
-                )
-            {
-                continue;
-            }
-            scopes.push((
-                target.byte_range(),
-                text[offset + PREFIX.len()..comment.end_byte()].to_owned(),
-            ));
-        }
-        // JavaSuppressionUtil treats @Generated on an enclosing declaration
-        // as suppressing inspections. A custom annotation of the same short
-        // name must not affect its owner or any neighbouring declaration.
-        if text.contains("Generated") {
-            let unit = resolver.db.unit(file);
+        let mut declarations = Ranges::new();
+        let db = resolver.db;
+        let unit = db.unit(file);
+        let statements = statements::collect(tree, unit, text, report.budget)?;
+        if text.contains("@noinspection") {
+            let release = db.release(file);
+            let mut last = None;
             for (index, symbol) in unit.symbols.iter().enumerate() {
                 if index.is_multiple_of(128) {
-                    budget.check()?;
+                    report.budget.check()?;
                 }
-                let id = rivo_java::SymbolId {
-                    file,
-                    local: index as u32 };
-                let parameters = symbol
-                    .params
-                    .iter()
-                    .flat_map(|p| unit.parameter_annotations(p));
-                for annotation in symbol.annotations.iter().chain(parameters) {
-                    if rivo_java::annotations::short(&annotation.name) != "Generated" {
-                        continue;
-                    }
-                    let name = resolver.type_name(id, &annotation.name);
-                    if !matches!(
-                        name.as_str(),
-                        "javax.annotation.Generated"
-                            | "javax.annotation.processing.Generated"
-                            | "jakarta.annotation.Generated"
-                    ) {
-                        continue;
-                    }
-                    let range = annotation.at.range();
-                    let mut node = root.descendant_for_byte_range(range.start, range.end);
-                    while let Some(current) = node {
-                        if current.kind() == "modifiers" {
-                            if let Some(owner) = current.parent() {
-                                scopes.push((owner.byte_range(), "all".to_string()));
-                            }
-                            break;
-                        }
-                        node = current.parent();
-                    }
+                let mut range = symbol.extent.range();
+                if symbol.kind == Kind::Local || last == Some(range.start) {
+                    continue;
+                }
+                last = Some(range.start);
+                let Some(doc) = javadoc::attached_range(unit, text, range.start, release) else {
+                    continue;
+                };
+                if !text[doc.clone()].contains("@noinspection") {
+                    continue;
+                }
+                let Some(body) = javadoc::attached(unit, text, range.start, release) else {
+                    continue;
+                };
+                // PsiDocComment.findTagByName consults only the first block
+                // tag. An example in a code or literal tag is not a directive.
+                if let Some(tag) = javadoc::block_tags(&body).find(|t| t.name == "noinspection") {
+                    range.start = doc.start;
+                    declarations.push((range, Arc::from(tag.value().1)));
                 }
             }
-            scopes.sort_unstable_by_key(|(range, _)| range.start);
         }
-        Ok(Self(scopes))
+        annotations::collect(&mut declarations, tree, text, resolver, file, classpath, report)?;
+        declarations.sort_unstable_by_key(|(range, _)| range.start);
+        Ok(Self {
+            declarations,
+            statements,
+        })
     }
 
     pub(super) fn covers(
@@ -192,19 +103,28 @@ impl Scopes {
         pos: rivo_core::Position,
         id: &str,
     ) -> bool {
-        if self.0.is_empty() {
+        if self.declarations.is_empty() && self.statements.is_none() {
             return false;
         }
-        let Ok(byte) = lines.offset(pos) else {
-            return false;
-        };
-        self.0
-            .iter()
-            .take_while(|(range, _)| range.start <= byte)
-            .any(|(range, list)| range.contains(&byte) && contains(list, id))
+        lines.offset(pos).is_ok_and(|byte| self.covers_byte(byte, id))
+    }
+
+    fn covers_byte(&self, byte: usize, id: &str) -> bool {
+        self.statements.as_ref().is_some_and(|s| s.covers(byte, id))
+            || self
+                .declarations
+                .iter()
+                .take_while(|(range, _)| range.start <= byte)
+                .any(|(range, list)| range.contains(&byte) && java_ids(list, id))
     }
 }
 
 pub(super) fn contains(list: &str, id: &str) -> bool {
     list.split([',', ' ', '\t']).any(|part| matches(part, id))
+}
+
+fn java_ids(list: &str, id: &str) -> bool {
+    // StringUtil.tokenize uses StringTokenizer delimiters, not a regex.
+    list.split(['[', ',', ' ', ']'])
+        .any(|part| matches(part.trim_matches(|c| c <= ' '), id))
 }

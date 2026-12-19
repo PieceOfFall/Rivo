@@ -101,8 +101,6 @@ fn check_local_decl(
     if ok && has_refs && diff < 0 {
         warn(
             report,
-            decl,
-            text,
             ty_node.start_byte(),
             RULE,
             "Type may be primitive".to_owned(),

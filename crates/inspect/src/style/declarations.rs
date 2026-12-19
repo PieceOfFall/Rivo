@@ -28,7 +28,7 @@ pub(super) fn array(report: &mut Collector<'_>, dims: Node<'_>, text: &str) -> R
     } else {
         format!("{category} '{name}' has C-style array type declaration")
     };
-    warn(report, dims, text, dims.start_byte(), ARRAY, description)
+    warn(report, dims.start_byte(), ARRAY, description)
 }
 
 pub(super) fn identifier(report: &mut Collector<'_>, id: Node<'_>, text: &str) -> Result<()> {
@@ -52,8 +52,6 @@ pub(super) fn identifier(report: &mut Collector<'_>, id: Node<'_>, text: &str) -
             let at = id.start_byte() + offset;
             warn(
                 report,
-                id,
-                text,
                 at,
                 CHARACTERS,
                 "Non-ASCII characters".into(),
@@ -61,8 +59,6 @@ pub(super) fn identifier(report: &mut Collector<'_>, id: Node<'_>, text: &str) -
             if mixed {
                 warn(
                     report,
-                    id,
-                    text,
                     at,
                     CHARACTERS,
                     "Non-ASCII symbols in ASCII word".into(),

@@ -5,7 +5,7 @@ use super::{
     access::{Action, Usage},
     origin::{Origin, Seed},
 };
-use crate::{Collector, Severity, suppression};
+use crate::{Collector, Severity};
 use anyhow::Result;
 use tree_sitter::Node;
 
@@ -94,7 +94,7 @@ pub(super) fn check(
         }
     }
     if let Some(message) = access.message(&text[name.byte_range()])
-        && !suppression::java(name, text, name.start_byte(), BALANCE)
+        && !report.suppressed(name.start_byte(), BALANCE)
     {
         let at = report.lines.position(name.start_byte())?;
         let last = uses

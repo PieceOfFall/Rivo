@@ -66,8 +66,6 @@ pub(super) fn check_cast(
     };
     warn(
         report,
-        cast,
-        text,
         cast.start_byte(),
         RULE,
         format!("Can be replaced with '{wrapper}.hashCode()'"),

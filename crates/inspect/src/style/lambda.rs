@@ -48,8 +48,6 @@ pub(super) fn check(
                 if collapsible {
                     warn(
                         report,
-                        node,
-                        text,
                         body.start_byte(),
                         BLOCK_TO_EXPR,
                         "Statement lambda can be replaced with expression lambda".to_owned(),
@@ -64,8 +62,6 @@ pub(super) fn check(
         if expr.kind() == "method_invocation" && can_be_method_ref(expr, &params, text) {
             warn(
                 report,
-                node,
-                text,
                 expr.start_byte(),
                 TO_METHOD_REF,
                 "Lambda can be replaced with method reference".to_owned(),

@@ -5,7 +5,7 @@ use crate::{Collector, flow::children, source::switch_statement};
 use anyhow::Result;
 use tree_sitter::Node;
 
-pub(super) fn switch(report: &mut Collector<'_>, node: Node<'_>, text: &str) -> Result<()> {
+pub(super) fn switch(report: &mut Collector<'_>, node: Node<'_>) -> Result<()> {
     let Some(body) = node.child_by_field_name("body") else {
         return Ok(());
     };
@@ -35,8 +35,6 @@ pub(super) fn switch(report: &mut Collector<'_>, node: Node<'_>, text: &str) -> 
             if let Some(earlier) = default.take() {
                 warn(
                     report,
-                    earlier,
-                    text,
                     earlier.start_byte(),
                     DEFAULT,
                     "'default' branch not last case in 'switch' statement".into(),
@@ -56,7 +54,7 @@ pub(super) fn switch(report: &mut Collector<'_>, node: Node<'_>, text: &str) -> 
         ),
         _ => return Ok(()),
     };
-    warn(report, node, text, node.start_byte(), rule, message.into())
+    warn(report, node.start_byte(), rule, message.into())
 }
 
 fn empty(node: Node<'_>, field: &str) -> bool {
@@ -65,7 +63,7 @@ fn empty(node: Node<'_>, field: &str) -> bool {
     })
 }
 
-pub(super) fn empty_body(report: &mut Collector<'_>, node: Node<'_>, text: &str) -> Result<()> {
+pub(super) fn empty_body(report: &mut Collector<'_>, node: Node<'_>) -> Result<()> {
     let (field, keyword) = match node.kind() {
         "if_statement" => ("consequence", "if"),
         "while_statement" => ("body", "while"),
@@ -75,8 +73,6 @@ pub(super) fn empty_body(report: &mut Collector<'_>, node: Node<'_>, text: &str)
     if empty(node, field) {
         warn(
             report,
-            node,
-            text,
             node.start_byte(),
             EMPTY,
             format!("'{keyword}' statement has empty body"),
@@ -87,8 +83,6 @@ pub(super) fn empty_body(report: &mut Collector<'_>, node: Node<'_>, text: &str)
     {
         warn(
             report,
-            node,
-            text,
             otherwise.start_byte(),
             EMPTY,
             "'else' statement has empty body".into(),
@@ -102,13 +96,10 @@ pub(super) fn empty_body(report: &mut Collector<'_>, node: Node<'_>, text: &str)
 pub(super) fn extra_semicolons(
     report: &mut Collector<'_>,
     block: Node<'_>,
-    text: &str,
 ) -> Result<()> {
     for semi in children(block).filter(|n| n.kind() == ";") {
         warn(
             report,
-            semi,
-            text,
             semi.start_byte(),
             "UnnecessarySemicolon",
             "Unnecessary semicolon ';'".into(),
@@ -163,8 +154,6 @@ pub(super) fn identical_branches(
     if normalized_stmt(short, text) == normalized_stmt(last, text) {
         warn(
             report,
-            node,
-            text,
             node.start_byte(),
             IDENTICAL_BRANCHES,
             "Common part can be extracted removing branch".into(),
@@ -218,8 +207,6 @@ pub(super) fn empty_catch(report: &mut Collector<'_>, node: Node<'_>, text: &str
     }
     warn(
         report,
-        node,
-        text,
         node.start_byte(),
         EMPTY_CATCH,
         "Empty 'catch' block".into(),
@@ -272,8 +259,6 @@ pub(super) fn int_mul_to_long(
     let snippet = text[node.byte_range()].trim();
     warn(
         report,
-        node,
-        text,
         node.start_byte(),
         INT_MUL_TO_LONG,
         format!("{snippet}: integer multiplication implicitly cast to long"),

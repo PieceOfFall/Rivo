@@ -1,6 +1,6 @@
 //! Report only facts that survived the whole method. Source positions and
 //! suppression scopes belong to the expression highlighted by the rule.
-use super::{Collector, Kind, Node, Severity, Usage, Value};
+use super::{Collector, Kind, Severity, Usage, Value};
 use anyhow::Result;
 
 const DEAD: &str = "UnusedAssignment";
@@ -19,7 +19,6 @@ impl Usage<'_> {
     pub(in crate::flow) fn publish(
         &self,
         report: &mut Collector<'_>,
-        method: Node<'_>,
         text: &str,
     ) -> Result<()> {
         if self.exhausted {
@@ -27,7 +26,7 @@ impl Usage<'_> {
         }
         let budget = report.budget;
         let mut emit = |at: usize, id: &str, message: String| -> Result<()> {
-            if report.problems.len() < 1000 && !crate::suppression::java(method, text, at, id) {
+            if report.problems.len() < 1000 && !report.suppressed(at, id) {
                 report.add(
                     report.lines.position(at)?,
                     Severity::Warning,

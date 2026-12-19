@@ -291,8 +291,6 @@ pub(super) fn check(
                     let raw = &text[target.byte_range()];
                     warn(
                         report,
-                        target,
-                        text,
                         target.start_byte(),
                         DUPLICATE,
                         format!("Duplicate condition '{raw}'"),
@@ -313,8 +311,6 @@ pub(super) fn check(
                 let raw = &text[expr.byte_range()];
                 warn(
                     report,
-                    expr,
-                    text,
                     expr.start_byte(),
                     "ConstantValue",
                     format!("Condition '{raw}' is always '{result}'"),
