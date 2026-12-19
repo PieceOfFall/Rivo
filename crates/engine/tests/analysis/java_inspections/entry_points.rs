@@ -93,6 +93,42 @@ async fn injected_methods_lifecycle_hooks_generated_code_and_plain_parameters_ha
 }
 
 #[tokio::test]
+async fn a_class_annotation_only_protects_its_members_in_enhanced_mode() -> Result<()> {
+    let (root, strict) = workspace(&[
+        (
+            "Outer.java",
+            "package tester;\n@interface Plugin { @interface Mapping {} }\n@Plugin.Mapping\nclass Outer {\n  public int read(){return 0;}\n  void helper(){}\n  private void dead(){}\n  public int n;\n}",
+        ),
+        (
+            "Ordinary.java",
+            "package tester;\nclass Ordinary {\n  public int read(){return 0;}\n  void helper(){}\n  private void dead(){}\n  public int n;\n}",
+        ),
+    ])?;
+    let enhanced = rivo_engine::Engine::new(
+        &[root.path().into()],
+        rivo_engine::Config {
+            enhanced: true,
+            ..Default::default()
+        },
+    )?;
+    for (engine, annotated) in [(&strict, true), (&enhanced, false)] {
+        for (file, expected) in [("Outer", annotated), ("Ordinary", true)] {
+            let rows = findings(engine, file, "warning").await?;
+            let has_unused = |name: &str| {
+                rows.iter().any(|p| {
+                    p["inspectionId"] == "unused"
+                        && p["description"].as_str().is_some_and(|s| s.contains(name))
+                })
+            };
+            for name in ["read()", "helper()", "dead()", "'n'"] {
+                assert_eq!(has_unused(name), expected, "{file} {name} {rows:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn unknown_annotations_do_not_create_constructor_entry_points_in_idea_mode() -> Result<()> {
     let (_root, engine) = workspace(&[
         (

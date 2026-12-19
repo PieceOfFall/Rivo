@@ -30,6 +30,7 @@ fn candidate(
     role: entry::Role,
     level: Option<u16>,
     has_super: bool,
+    enhanced: bool,
 ) -> bool {
     let s = r.db.symbol(id);
     let unit = r.db.unit(id.file);
@@ -69,7 +70,9 @@ fn candidate(
         return false;
     };
     let parent = r.db.symbol(owner);
-    if parent.kind == Kind::Annotation {
+    // Enhanced mode assumes frameworks may discover the owner's members.
+    // This does not turn them into entry points for other inspections.
+    if parent.kind == Kind::Annotation || enhanced && possibly_invoked_by_framework(unit, parent) {
         return false;
     }
     match s.kind {
@@ -419,7 +422,7 @@ impl Collector<'_> {
             } else {
                 false
             };
-            let eligible = candidate(r, id, role, level, overrides)
+            let eligible = candidate(r, id, role, level, overrides, self.enhanced)
                 && !(s.kind == Kind::Method && r.has_sibling_super(id, self.budget)?);
             if check_unused && !crate::suppression::java(root, text, s.at.start as usize, "unused")
             {
