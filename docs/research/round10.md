@@ -264,3 +264,11 @@ Guava 中一个受查方法通过工程类型调用了其 SDK 父类的 getValue
 同一构建下，PsiScopesUtil.resolveAndWalk 对无显式限定符的引用执行 treeWalkUp，带限定符的表达式按其类型处理声明。PsiClassImplUtil.processSuperTypes 经 ScopedClassHierarchy.calcImmediateSupersWithCapturing 解析泛型父类型并检查搜索范围。JavaFileManagerImpl.doFindClasses 用 JavaFullClassNameIndex 查类，然后才取该类所在文件。JavaPsiFacadeImpl.findClassesInDumbMode 亦会按所在类的 getInnerClasses 处理嵌套声明。Rivo 的调用根已能定位嵌套声明的外层文件，但父类搜索仅检查了归档的顶层索引。需要沿实际声明类型向上遍历，按该类型所处文件的导入环境扩展，并复用同一嵌套类定位逻辑。文件存在只用于加载候选，最终能否调用仍由签名和继承关系决定。
 
 复测时 16/16 条结果与 IDEA 一致，包含未限定调用、经两层声明的继承和 hashCode 覆盖 Object 的场景。Guava 的 HashBiMap.remove 恢复 SimpleImmutableEntry.getValue 边，盲测调用从 26/30 到 27/30。展开 Count.equals 的所有页还恢复了 TreeRangeMap.coalesce 一项，41 个工程调用方及其使用次数均一致。另两组工程与检查项未变化。
+
+## 匿名类构造、初始化与回调
+
+Guava 的 size 反向树中，两条多出的工程路径都来自创建匿名子类时的构造实参。用[实例调用](../../tests/fixtures/navigation/call-receivers/Holder.java)和[嵌套创建](../../tests/fixtures/navigation/call-receivers/Wrapper.java)分别录制 25 与 14 条请求。匿名类的基类构造引用、实参中的调用、实参中的方法引用及匿名初始化块调用不产生反向树节点。普通创建的构造、外部同一行随后的调用、有名字的字段和方法均有节点。另查正向树，同一匿名类的字段初始化、初始化块和方法体各调用一次，IDEA 返回 3 次，原实现仅 2 次。
+
+在同一构建中，PsiNewExpressionImpl.getArgumentList 对匿名创建取 PsiAnonymousClassImpl.getArgumentList，基类引用也是该匿名类的子项。CallHierarchyNodeDescriptor.getEnclosingElement 找到最近的方法、字段、类或记录组件。CallHierarchyAnalyzer.createCallNode 经 canonicalNamedElement 保留类，isPresentableCallNode 过滤没有名字的声明。这里可见的归属和 Java 在构造实参中求值时的词法作用域应分别处理。CalleeMethodsTreeStructure.collectCallees 则递归访问方法体下的子元素，包含匿名类的初始化块。约束仅用于严格调用树呈现，保留原绑定和普通引用搜索。
+
+两个公共接口测试均在修改前失败。复测 39 条请求中的 34 条成功树、5 条查询错误全部一致。引擎的 130 个调用相关测试均通过。

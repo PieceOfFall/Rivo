@@ -39,19 +39,25 @@ impl Snapshot {
                 _ => format!("{class}.{}", self.display_signature(id, strict)),
             };
         }
-        if matches!(symbol.kind, Kind::Field | Kind::Constant) {
-            return self.fqn(id);
-        }
-        let short = self.display_signature(id, strict);
+        let field = matches!(symbol.kind, Kind::Field | Kind::Constant);
         if strict && let Some(owner) = self.owner_type(id) {
             let class = self.symbol(owner);
             if class.is_anonymous()
                 && let Some(parent) = class.parents.first()
             {
                 let base = parent.split('<').next().unwrap_or(parent).trim();
+                let short = if field {
+                    symbol.name.clone()
+                } else {
+                    self.display_signature(id, strict)
+                };
                 return format!("anonymous {}.{short}", self.call_type(id, base, strict));
             }
         }
+        if field {
+            return self.fqn(id);
+        }
+        let short = self.display_signature(id, strict);
         let owner = self.fqn(self.call_identity(id, strict));
         // The qualified name of a top-level constructor in the unnamed
         // package has no package prefix. IDEA retains the repeated name.

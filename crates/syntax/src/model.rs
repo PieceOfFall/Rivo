@@ -372,6 +372,24 @@ impl Unit {
         self.anonymous_sites.get(&type_start).copied()
     }
 
+    /// The base type and arguments are children of the anonymous class
+    /// in Java PSI, even though the arguments resolve in the outer scope.
+    pub fn in_anonymous_header(&self, owner: u32, offset: u32) -> bool {
+        if self.anonymous_sites.is_empty() {
+            return false;
+        }
+        // An argument can itself construct another anonymous class. Its
+        // body has a different owner and cannot hide a later argument.
+        let start = self.symbols[owner as usize].at.start.min(offset);
+        self.anonymous_sites
+            .range(start..=offset)
+            .rev()
+            .any(|(_, &id)| {
+                let class = &self.symbols[id as usize];
+                class.at.start > offset && class.owner == Some(owner)
+            })
+    }
+
     pub fn is_local_type(&self, id: u32) -> bool {
         self.local_types
             .binary_search_by_key(&id, |&(local, _)| local)

@@ -25,7 +25,18 @@ impl crate::Snapshot {
             file: site.file,
             local: self.reference(site).owner()?,
         };
-        let kind = self.symbol(owner).kind;
+        let enclosing = self.symbol(owner);
+        if idea_compat
+            && (enclosing.is_anonymous()
+                || self
+                    .unit(site.file)
+                    .in_anonymous_header(owner.local, self.reference(site).at.start))
+        {
+            // The incoming tree needs a presentable, named node. Preserve
+            // the lexical owner for resolution, usages and outgoing calls.
+            return None;
+        }
+        let kind = enclosing.kind;
         if kind.callable()
             || kind.is_type()
             || (idea_compat && matches!(kind, Kind::Field | Kind::Constant))

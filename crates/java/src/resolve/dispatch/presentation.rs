@@ -86,7 +86,12 @@ impl crate::Snapshot {
         }
         let mut current = member;
         for _ in 0..32 {
-            let Some(class) = self.owner_type(current) else {
+            // A block initializer is directly owned by the class.
+            let class = if self.symbol(current).is_anonymous() {
+                current
+            } else if let Some(owner) = self.owner_type(current) {
+                owner
+            } else {
                 return false;
             };
             let decl = self.symbol(class);
