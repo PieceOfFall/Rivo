@@ -1,0 +1,1 @@
+package qualified; public class External {}

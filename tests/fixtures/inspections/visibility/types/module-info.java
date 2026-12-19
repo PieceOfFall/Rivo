@@ -1,0 +1,1 @@
+module alpha . /*comment*/ beta { exports api; exports api.other; }

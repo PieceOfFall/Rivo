@@ -1,16 +1,14 @@
 //! Compare the module checker and ordinary visibility checker on the
 //! same API surface. Collect complete diagnostic identities in visit order.
+mod recorded;
+
 use super::{Config, Engine, Result, fs, json};
 use std::sync::Arc;
 
 const RULE: &str = "ClassEscapesItsScope";
 const DESCRIPTOR: &str = "module demo.library { exports api to java.base; opens internal; }";
 
-fn project(
-    source: &str,
-    descriptor: Option<&str>,
-    options: &str
-) -> Result<(tempfile::TempDir, Arc<Engine>)> {
+fn configured(options: &str) -> Result<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     for path in [".idea/inspectionProfiles", "src/api", "src/internal", "test/api"] {
@@ -26,9 +24,6 @@ fn project(
             <sourceFolder url="file://$MODULE_DIR$/src" isTestSource="false"/>
             <sourceFolder url="file://$MODULE_DIR$/test" isTestSource="true"/>
         </content></component></module>"#)?;
-    if let Some(module) = descriptor {
-        fs::write(root.join("src/module-info.java"), module)?;
-    }
     if !options.is_empty() {
         fs::write(root.join(
             ".idea/inspectionProfiles/Project_Default.xml"
@@ -36,6 +31,19 @@ fn project(
         format!(r#"<component name="InspectionProjectProfileManager"><profile version="1.0"><option name="myName" value="Project Default"/>
             <inspection_tool class="{RULE}" enabled="true" level="ERROR" enabled_by_default="true">{options}</inspection_tool>
             </profile></component>"#))?;
+    }
+    Ok(dir)
+}
+
+fn project(
+    source: &str,
+    descriptor: Option<&str>,
+    options: &str,
+) -> Result<(tempfile::TempDir, Arc<Engine>)> {
+    let dir = configured(options)?;
+    let root = dir.path();
+    if let Some(module) = descriptor {
+        fs::write(root.join("src/module-info.java"), module)?;
     }
     fs::write(root.join("src/api/Surface.java"), source)?;
     fs::write(root.join(
@@ -54,8 +62,11 @@ async fn inspect(engine: &Arc<Engine>, path: &str, severity: &str) -> Result<Vec
     let response = engine.call("lint_files", json!(
         {"files":[path], "min_severity":severity.to_lowercase()}
     ), Default::default()).await?;
+    assert_eq!(response["more"], false, "{response}");
     let mut findings = vec![];
     for item in response["items"].as_array().unwrap() {
+        assert!(item["notAnalyzedReason"].is_null(), "{item}");
+        assert_ne!(item["timedOut"], true, "{item}");
         for p in item["problems"].as_array().unwrap() {
             assert_ne!(p["inspectionId"], "ClassEscapesDefinedScope", "{p}");
             if p["inspectionId"] == RULE {
@@ -214,19 +225,79 @@ public @interface Surface {
         public Inner nested;
         protected Hidden value;
     }
-    record Item(Choice key) {
-        public Item(Choice key){this.key=key;}
-        protected Hidden value(){return null;}
-        public Choice key(){return key;}
-    }
 }
 enum Choice { A }
 class Hidden {}"#;
-    let (_dir, engine) = project(source, Some(DESCRIPTOR), "")?;
-    assert_eq!(warnings(&engine).await?, [
-        unexported(3, 5, "Choice"), unexported(4, 5, "Choice"), unexported(5, 21, "Hidden"),
-        unexported(6, 5, "Choice"), unexported(10, 16, "Inner"), ordinary(11, 19, "Hidden"),
-        unexported(14, 21, "Choice"), ordinary(15, 19, "Hidden"), unexported(16, 16, "Choice")
-    ]);
+    let dir = configured("")?;
+    fs::write(dir.path().join("src/module-info.java"), DESCRIPTOR)?;
+    fs::write(dir.path().join("src/api/Surface.java"), source)?;
+    // As with Headers.java and Records.java in the recorded set, both
+    // declarations refer to the same package-private types.
+    fs::write(
+        dir.path().join("src/api/Item.java"),
+        r#"package api;
+public record Item(Choice key) {
+    public Item(Choice key){this.key=key;}
+    protected Hidden value(){return null;}
+    public Choice key(){return key;}
+}"#,
+    )?;
+    let engine = Engine::new(&[dir.path().to_owned()], Config::default())?;
+    assert_eq!(
+        warnings(&engine).await?,
+        [
+            unexported(3, 5, "Choice"),
+            unexported(4, 5, "Choice"),
+            unexported(5, 21, "Hidden"),
+            unexported(6, 5, "Choice"),
+            unexported(10, 16, "Inner"),
+            ordinary(11, 19, "Hidden"),
+        ]
+    );
+    assert_eq!(
+        inspect(&engine, "src/api/Item.java", "WARNING").await?,
+        [
+            unexported(3, 17, "Choice"),
+            ordinary(4, 15, "Hidden"),
+            unexported(5, 12, "Choice"),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn suppression_values_are_resolved_in_their_declaration_context() -> Result<()> {
+    let source = r#"package api;
+public class Surface {
+    private static final String KEY = "ClassEscapes" + "DefinedScope";
+    @SuppressWarnings(value = {"unchecked", KEY})
+    public Hidden byConstant;
+    @SuppressWarnings("ClassEscapes" + "DefinedScope")
+    public Hidden expression;
+    /** @noinspection ClassEscapesDefinedScope */
+    public Hidden documented;
+    /** Example {@code @noinspection ClassEscapesDefinedScope} */
+    public Hidden example;
+    /** @noinspection unchecked
+     * @noinspection ClassEscapesDefinedScope
+     */
+    public Hidden firstTagOnly;
+    /** @noinspection ClassEscapesDefinedScope */
+    public class Nested {
+        public Hidden inside;
+    }
+    public Hidden sibling;
+}
+class Hidden {}"#;
+    let (_root, engine) = project(source, None, "")?;
+    assert_eq!(
+        warnings(&engine).await?,
+        [
+            ordinary(7, 12, "Hidden"),
+            ordinary(11, 12, "Hidden"),
+            ordinary(15, 12, "Hidden"),
+            ordinary(20, 12, "Hidden"),
+        ]
+    );
     Ok(())
 }
