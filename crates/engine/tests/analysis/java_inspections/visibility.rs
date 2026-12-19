@@ -14,9 +14,10 @@ fn configured(options: &str) -> Result<tempfile::TempDir> {
     for path in [".idea/inspectionProfiles", "src/api", "src/internal", "test/api"] {
         fs::create_dir_all(root.join(path))?;
     }
-    fs::write(root.join(
-        ".idea/modules.xml"
-    ), r#"<project><modules><module filepath="$PROJECT_DIR$/lib.iml"/></modules></project>"#)?;
+    fs::write(
+        root.join(".idea/modules.xml"),
+        r#"<project><modules><module filepath="$PROJECT_DIR$/lib.iml"/></modules></project>"#,
+    )?;
     fs::write(
         root.join("lib.iml"),
         r#"<module><component name="NewModuleRootManager" LANGUAGE_LEVEL="JDK_17">
@@ -25,12 +26,12 @@ fn configured(options: &str) -> Result<tempfile::TempDir> {
             <sourceFolder url="file://$MODULE_DIR$/test" isTestSource="true"/>
         </content></component></module>"#)?;
     if !options.is_empty() {
-        fs::write(root.join(
-            ".idea/inspectionProfiles/Project_Default.xml"
-        ),
-        format!(r#"<component name="InspectionProjectProfileManager"><profile version="1.0"><option name="myName" value="Project Default"/>
+        fs::write(
+            root.join(".idea/inspectionProfiles/Project_Default.xml"),
+            format!(r#"<component name="InspectionProjectProfileManager"><profile version="1.0"><option name="myName" value="Project Default"/>
             <inspection_tool class="{RULE}" enabled="true" level="ERROR" enabled_by_default="true">{options}</inspection_tool>
-            </profile></component>"#))?;
+            </profile></component>"#),
+        )?;
     }
     Ok(dir)
 }
@@ -46,12 +47,14 @@ fn project(
         fs::write(root.join("src/module-info.java"), module)?;
     }
     fs::write(root.join("src/api/Surface.java"), source)?;
-    fs::write(root.join(
-        "src/internal/Detail.java"
-    ), "package internal; public class Detail { public static class Nested {} }")?;
-    fs::write(root.join(
-        "test/api/Tests.java"
-    ), "package api; public class Tests { public internal.Detail field; }")?;
+    fs::write(
+        root.join("src/internal/Detail.java"),
+        "package internal; public class Detail { public static class Nested {} }",
+    )?;
+    fs::write(
+        root.join("test/api/Tests.java"),
+        "package api; public class Tests { public internal.Detail field; }",
+    )?;
     let engine = Engine::new(&[root.to_owned()], Config::default())?;
     Ok((dir, engine))
 }
@@ -59,9 +62,13 @@ fn project(
 type Finding = (u64, u64, String);
 
 async fn inspect(engine: &Arc<Engine>, path: &str, severity: &str) -> Result<Vec<Finding>> {
-    let response = engine.call("lint_files", json!(
-        {"files":[path], "min_severity":severity.to_lowercase()}
-    ), Default::default()).await?;
+    let response = engine
+        .call(
+            "lint_files",
+            json!({"files":[path], "min_severity":severity.to_lowercase()}),
+            Default::default(),
+        )
+        .await?;
     // A complete batch omits the optional pagination flag.
     assert!(response.get("more").is_none(), "{response}");
     let mut findings = vec![];
@@ -72,9 +79,11 @@ async fn inspect(engine: &Arc<Engine>, path: &str, severity: &str) -> Result<Vec
             assert_ne!(p["inspectionId"], "ClassEscapesDefinedScope", "{p}");
             if p["inspectionId"] == RULE {
                 assert_eq!(p["severity"], severity);
-                findings.push((p["line"].as_u64().unwrap(), p["column"]
-                    .as_u64()
-                    .unwrap(), p["description"].as_str().unwrap().to_owned()));
+                findings.push((
+                    p["line"].as_u64().unwrap(),
+                    p["column"].as_u64().unwrap(),
+                    p["description"].as_str().unwrap().to_owned(),
+                ));
             }
         }
     }
@@ -86,10 +95,19 @@ async fn warnings(engine: &Arc<Engine>) -> Result<Vec<Finding>> {
 }
 
 fn ordinary(line: u64, column: u64, reference: &str) -> Finding {
-    (line, column, format!("Class '{reference}' is exposed outside its defined visibility scope"))
+    (
+        line,
+        column,
+        format!("Class '{reference}' is exposed outside its defined visibility scope"),
+    )
 }
+
 fn unexported(line: u64, column: u64, reference: &str) -> Finding {
-    (line, column, format!("Class '{reference}' is not exported from module 'demo.library'"))
+    (
+        line,
+        column,
+        format!("Class '{reference}' is not exported from module 'demo.library'"),
+    )
 }
 
 #[tokio::test]
@@ -108,18 +126,30 @@ public class Surface {
 class Hidden {}
 class Host { public static class Public {} }"#;
     let (_dir, engine) = project(source, Some(DESCRIPTOR), "")?;
-    assert_eq!(warnings(&engine).await?, [
-        unexported(4, 12, "Hidden"), unexported(5, 12, "Detail"),
-        unexported(6, 12, "internal.Detail.Nested"), ordinary(8, 12, "Protected"),
-        unexported(9, 12, "Host.Public"), unexported(10, 15, "Hidden"), unexported(10, 28, "Hidden")
-    ]);
+    assert_eq!(
+        warnings(&engine).await?,
+        [
+            unexported(4, 12, "Hidden"),
+            unexported(5, 12, "Detail"),
+            unexported(6, 12, "internal.Detail.Nested"),
+            ordinary(8, 12, "Protected"),
+            unexported(9, 12, "Host.Public"),
+            unexported(10, 15, "Hidden"),
+            unexported(10, 28, "Hidden"),
+        ]
+    );
     assert!(inspect(&engine, "test/api/Tests.java", "WARNING").await?.is_empty());
     for descriptor in [None, Some("module demo.library { opens api; }")] {
         let (_dir, engine) = project(source, descriptor, "")?;
-        assert_eq!(warnings(&engine).await?, [
-            ordinary(4, 12, "Hidden"), ordinary(8, 12, "Protected"),
-            ordinary(10, 15, "Hidden"), ordinary(10, 28, "Hidden")
-        ]);
+        assert_eq!(
+            warnings(&engine).await?,
+            [
+                ordinary(4, 12, "Hidden"),
+                ordinary(8, 12, "Protected"),
+                ordinary(10, 15, "Hidden"),
+                ordinary(10, 28, "Hidden"),
+            ]
+        );
     }
     Ok(())
 }
@@ -147,11 +177,20 @@ class H {}
 interface Base<T> {}
 class Failure extends Exception {}"#;
     let (_dir, engine) = project(source, None, "")?;
-    assert_eq!(warnings(&engine).await?, [
-        ordinary(4, 5, "H"), ordinary(5, 5, "H"), ordinary(5, 14, "H"), ordinary(5, 30, "Failure"),
-        ordinary(6, 16, "H"), ordinary(12, 25, "H"), ordinary(12, 21, "Box<H>"),
-        ordinary(14, 13, "H"), ordinary(13, 16, "Box< H>")
-    ]);
+    assert_eq!(
+        warnings(&engine).await?,
+        [
+            ordinary(4, 5, "H"),
+            ordinary(5, 5, "H"),
+            ordinary(5, 14, "H"),
+            ordinary(5, 30, "Failure"),
+            ordinary(6, 16, "H"),
+            ordinary(12, 25, "H"),
+            ordinary(12, 21, "Box<H>"),
+            ordinary(14, 13, "H"),
+            ordinary(13, 16, "Box< H>"),
+        ]
+    );
     Ok(())
 }
 
@@ -175,10 +214,16 @@ class Hidden {
     }
 }"#;
     let (_dir, engine) = project(source, Some(DESCRIPTOR), "")?;
-    assert_eq!(warnings(&engine).await?, [
-        ordinary(3, 15, "Hidden"), unexported(6, 12, "Nested"),
-        ordinary(12, 12, "Secret"), ordinary(14, 16, "Hidden"), ordinary(15, 16, "Secret")
-    ]);
+    assert_eq!(
+        warnings(&engine).await?,
+        [
+            ordinary(3, 15, "Hidden"),
+            unexported(6, 12, "Nested"),
+            ordinary(12, 12, "Secret"),
+            ordinary(14, 16, "Hidden"),
+            ordinary(15, 16, "Secret"),
+        ]
+    );
     Ok(())
 }
 
@@ -199,16 +244,25 @@ public class Surface {
     Hidden suppressedLocal;
 }"#;
     let (_dir, engine) = project(source, Some(DESCRIPTOR), "")?;
-    assert_eq!(warnings(&engine).await?, [
-        unexported(5, 12, "Hidden"), unexported(9, 12, "Hidden"), unexported(11, 12, "Hidden")
-    ]);
+    assert_eq!(
+        warnings(&engine).await?,
+        [
+            unexported(5, 12, "Hidden"),
+            unexported(9, 12, "Hidden"),
+            unexported(11, 12, "Hidden"),
+        ]
+    );
     let profile = r#"<option name="checkModuleApi" value="false"/>
         <option name="checkPublicApi" value="false"/>
         <option name="checkPackageLocal" value="true"/>"#;
     let (_dir, engine) = project(source, Some(DESCRIPTOR), profile)?;
-    assert_eq!(inspect(&engine, "src/api/Surface.java", "ERROR").await?, [
-        ordinary(4, 5, "Hidden"), ordinary(4, 18, "Hidden")
-    ]);
+    assert_eq!(
+        inspect(&engine, "src/api/Surface.java", "ERROR").await?,
+        [
+            ordinary(4, 5, "Hidden"),
+            ordinary(4, 18, "Hidden"),
+        ]
+    );
     Ok(())
 }
 
@@ -298,6 +352,36 @@ class Hidden {}"#;
             ordinary(11, 12, "Hidden"),
             ordinary(15, 12, "Hidden"),
             ordinary(20, 12, "Hidden"),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn string_ids_are_decoded_only_after_identifying_a_literal() -> Result<()> {
+    let source = r#"package api;
+public class Surface {
+    @SuppressWarnings("\103lassEscapesDefinedScope")
+    public Hidden octal;
+    @SuppressWarnings("""
+        ClassEscapes\
+        DefinedScope
+        """)
+    public Hidden block;
+    @SuppressWarnings("ClassEscapes" + "DefinedScope")
+    public Hidden concatenation;
+    @SuppressWarnings({"ClassEscapes", "DefinedScope"})
+    public Hidden array;
+    public Hidden plain;
+}
+class Hidden {}"#;
+    let (_root, engine) = project(source, None, "")?;
+    assert_eq!(
+        warnings(&engine).await?,
+        [
+            ordinary(11, 12, "Hidden"),
+            ordinary(13, 12, "Hidden"),
+            ordinary(14, 12, "Hidden"),
         ]
     );
     Ok(())

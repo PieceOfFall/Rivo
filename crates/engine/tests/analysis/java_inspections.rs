@@ -362,6 +362,11 @@ public class Entry {
         System.out.println(5);
         System.out.print(6);
     }
+    @java.lang . /* qualified annotation */ SuppressWarnings("JavaPrintToLogpoint")
+    public void spaced() {
+        System.out.println(7);
+        System.out.print(8);
+    }
 }"#;
     let (_root, engine) = workspace(&[
         ("Entry.java", source),

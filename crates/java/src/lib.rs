@@ -2,6 +2,8 @@
 pub mod annotations;
 pub mod documentation;
 mod index;
+mod literal;
+pub use literal::java_string_literal;
 pub mod lombok;
 pub use index::{
     CallPattern, Index, IndexStats, LocalRank, RefId, Snapshot, Source, SymbolId, SymbolPage,

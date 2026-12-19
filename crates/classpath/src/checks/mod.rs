@@ -107,6 +107,38 @@ impl CheckClasspath {
         self.active().is_some_and(|idx| idx.locate(fqn).is_some())
     }
 
+    /// ConstantValue from the declaration visible to this source set.
+    /// Do not load a different class with the same name from allScope.
+    pub fn constant_literal(
+        &self,
+        owner: &str,
+        field: &str,
+        budget: &Budget,
+    ) -> Result<Option<String>> {
+        budget.check()?;
+        let Some(index) = self.active() else {
+            return Ok(None);
+        };
+        let Some(loc) = index.locate(owner).filter(|loc| loc.binary()) else {
+            return Ok(None);
+        };
+        let bytes = index.archives.content(&loc, budget)?;
+        let (_, members, details) = crate::classfile::view::parse(&bytes)?;
+        for (n, member) in members.iter().enumerate() {
+            if n.is_multiple_of(128) {
+                budget.check()?;
+            }
+            if member.name == field && !member.descriptor.starts_with('(') {
+                return Ok(details
+                    .members
+                    .get(n)
+                    .and_then(|info| info.constant)
+                    .and_then(|constant| details.doc_literal(constant, member.descriptor)));
+            }
+        }
+        Ok(None)
+    }
+
     /// Lazily prove via JVMS §6 bytecode analysis (`NonNullInAnalysis`) whether
     /// parameter `param_idx` of a binary library method unconditionally throws
     /// when `null` is passed. Bounded and memoized per active module classpath.
