@@ -386,3 +386,27 @@ class Hidden {}"#;
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn annotation_declarations_can_own_member_records() -> Result<()> {
+    let source = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/inspections/visibility/annotation-member/Surface.java"
+    ));
+    let (_dir, engine) = project(source, Some(DESCRIPTOR), "")?;
+    assert_eq!(
+        warnings(&engine).await?,
+        [
+            unexported(3, 5, "Choice"),
+            unexported(4, 5, "Choice"),
+            unexported(5, 21, "Hidden"),
+            unexported(6, 5, "Choice"),
+            unexported(10, 16, "Inner"),
+            ordinary(11, 19, "Hidden"),
+            unexported(14, 21, "Choice"),
+            ordinary(15, 19, "Hidden"),
+            unexported(16, 16, "Choice"),
+        ]
+    );
+    Ok(())
+}
