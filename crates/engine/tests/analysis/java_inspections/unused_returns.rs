@@ -154,3 +154,47 @@ async fn can_ignore_follows_qualified_annotations_on_enclosing_and_inherited_typ
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_callers_context_and_its_functional_target_are_invalidated_independently() -> Result<()> {
+    let (root, engine) = workspace(&[
+        (
+            "Api.java",
+            "package tester; public class Api { public int compute() {return 42;} }",
+        ),
+        (
+            "Task.java",
+            "package tester; interface Task { void run(); }",
+        ),
+        (
+            "Client.java",
+            "package tester; class Client {Task start(Api api){return () -> api.compute();}}",
+        ),
+    ])?;
+    for (output, caller, expected) in [
+        ("void", "() -> api.compute()", true),
+        ("int", "() -> api.compute()", false),
+        ("int", "api::compute", false),
+        ("void", "api::compute", true),
+        ("void", "() -> {int v = api.compute();}", false),
+        ("void", "() -> {api.compute();}", true),
+    ] {
+        let dir = root.path().join("src/tester");
+        fs::write(
+            dir.join("Task.java"),
+            format!("package tester; interface Task {{ {output} run(); }}"),
+        )?;
+        fs::write(
+            dir.join("Client.java"),
+            format!("package tester; class Client {{Task start(Api api){{return {caller};}}}}"),
+        )?;
+        let rows = findings(&engine, "Api", "warning").await?;
+        assert_eq!(
+            rows.iter()
+                .any(|r| r["inspectionId"] == "UnusedReturnValue"),
+            expected,
+            "{caller} => {output}: {rows:?}"
+        );
+    }
+    Ok(())
+}

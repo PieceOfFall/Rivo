@@ -393,7 +393,7 @@ impl Collector<'_> {
         // A containing type precedes its members in the syntax unit.
         let mut unused_types = HashSet::new();
         let mut property_expensive = usage::WordCostCache::new(self.index);
-        let mut contexts = usage::CallContexts::new(self.project, file, root);
+        let mut contexts = usage::CallContexts::new(self.project, file);
         for (n, s) in unit.symbols.iter().enumerate() {
             if n % 32 == 0 {
                 self.budget.check()?;

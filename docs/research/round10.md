@@ -173,3 +173,17 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 * `JUnitUtil.isTestMethodOrConfig`、`JUnitEntryPoint` 和 `PsiClassUtil.isRunnableClass` 分别检查方法、类和可执行条件。JUnit 4 的公开实例方法与 JUnit 5 的非私有实例方法条件不同。后者按照 `org.junit.platform.commons.annotation.Testable` 的元注解链判断，覆盖 TestTemplate 和自定义组合注解。公开的非抽象 suite、setUp、tearDown 还有独立入口规则。TestNG 的 `TestNGEntryPoint` 委托 `TestNGUtil.hasTest`，有直接 Test 注解的方法也可以为 static。`DeprecatedEntryPoint` 依据 `PsiDocCommentOwner.isDeprecated`，包括绑定注释的顶层 deprecated 标签。`UnusedSymbolUtil.isMethodUsed` 对已检查本文件的 private 方法依赖本地用法和隐式使用，所属类仍可因子成员成为入口而被使用。
 * [返回值测试](../../crates/engine/tests/analysis/java_inspections/unused_returns.rs)与[入口测试](../../crates/engine/tests/analysis/java_inspections/entry_points.rs)的新增 7 组在修改前分别失败。发现规范化时 `java.lang` 被缩短会影响 Deprecated 等注解的身份后，改用规范类型名。191 项 Java 检查通过。再用真实 JUnit Jupiter 5.12.2、JUnit 4 和 TestNG 的 JAR 对照，发现编译依赖的元注解在读取 class 时已被筛掉。[编译依赖回归](../../crates/engine/tests/analysis/dependency_checks/annotations.rs)先复现，再在注解声明上额外保留元注解的名称，沿现有的模块依赖范围和数量限制展开。注解参数和处理器都不执行。
 * 复测 JUnit 4.13.2、JUnit Jupiter 5.12.2、JUnit Platform 1.12.2、TestNG 7.11.0 和 Error Prone 2.41.0。同一组合使用独立编译的 JAR 后原先多报的 14 条未使用提示全部消失。该组 7 个文件的 unused 位置和返回值判断与实录一致。新加的两组共 8 个文件也逐方法核过返回值检查。依赖与本次入口、返回值回归合计 41 项通过。两批真实工程的 420 个请求逐项与修改前相同。仍有限制，包括未穷尽 JUnit 自定义运行器、抽象类的可运行派生类、外部注解与跨模块元注解。
+
+### 将返回值上下文的语法判定移到解析阶段
+
+在 `3561835` 的语义基础上，剖析确认跨文件使用检查仍会为调用方重复生成语法树。复用解析器的祖先栈，将语句与直接 Lambda 体等语法事实按名字偏移存入源文件索引，函数接口和方法引用的目标仍在使用时解析。仅修改被引用接口的返回类型、改变表达式位置和替换源文件的[增量回归](../../crates/engine/tests/analysis/java_inspections/unused_returns.rs)通过。1,786 个共同回放请求的标准化响应相同。
+
+使用 [strict_replay](../../benchmarks/strict_replay.py) 交替执行三个冷、热回合。冷指新进程和空 Rivo 索引，未清空操作系统页缓存。下表为各回合总耗时中位数，单位毫秒。逐请求比较完整 MCP 响应，包括 Commons Lang 中两个实现都应报出的四处重名错误。
+
+| 工程 | 请求数 | 冷，原版 → 优化 | 热，原版 → 优化 | 热，文件检查 P95 | 热，峰值 MiB |
+|---|---:|---:|---:|---:|---:|
+| Jackson | 210 | 2863 → 2545 | 1944 → 1215 | 52.76 → 29.53 | 88.72 → 89.36 |
+| Guava | 210 | 6114 → 5746 | 2250 → 1970 | 33.43 → 29.34 | 146.00 → 145.34 |
+| Commons Lang，含补充请求 | 239 | 8657 → 7975 | 3808 → 3328 | 80.16 → 61.44 | 182.45 → 186.52 |
+
+收益集中在文件检查。Guava 热调用层次 P95 从 133.70 到 144.64 毫秒，Commons Lang 的热符号请求合计从 449.39 到 515.24 毫秒，三轮不足以推断这两条路径有改善。

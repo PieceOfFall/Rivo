@@ -117,7 +117,7 @@ fn bind<'t>(r: &mut Resolver<'_>, file: u32, mut object: Node<'t>) -> Option<Usa
                     node = parent;
                     continue;
                 }
-                let used = !r.discards_result(id, rivo_syntax::ResultContext::call(parent));
+                let used = !r.discards_result(id);
                 Action::Method {
                     name,
                     arity: api.params.len(),

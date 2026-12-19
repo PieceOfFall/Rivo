@@ -177,6 +177,7 @@ fn extract_unit(lang: Lang, source: &str, budget: &Budget, references: bool) -> 
         binary_version: None,
         binary_methods: Vec::new(),
         doc_references: Vec::new(),
+        result_contexts: Vec::new(),
         java_text: Vec::new(),
         owner_positions: if lang == Lang::Java {
             crate::java::visits::index(tree.root_node(), source, budget)?
@@ -249,7 +250,13 @@ fn extract_unit(lang: Lang, source: &str, budget: &Budget, references: bool) -> 
             && let Some(parent) = stack.last()
             && matches!(node.kind(), "identifier" | "type_identifier")
         {
-            crate::uses::record(&mut extract, node, parent.node, owner);
+            crate::uses::record(
+                &mut extract,
+                node,
+                parent.node,
+                owner,
+                stack.iter().rev().skip(1).map(|ancestor| ancestor.node),
+            );
         }
         let before = extract.unit.symbols.len();
         let next = match lang {
@@ -297,6 +304,7 @@ fn extract_unit(lang: Lang, source: &str, budget: &Budget, references: bool) -> 
         .functions
         .sort_unstable_by_key(|&(offset, _)| offset);
     extract.unit.functions.shrink_to_fit();
+    extract.unit.result_contexts.shrink_to_fit();
     if lang == Lang::Java && source.contains("\\u") {
         crate::java_identifiers::normalize(&mut extract.unit, budget)?;
     }

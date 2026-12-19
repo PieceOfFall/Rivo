@@ -165,13 +165,14 @@ impl Resolver<'_> {
     }
 
     /// An unresolved functional interface is not evidence of a void result.
-    pub fn discards_result(&mut self, site: RefId, context: rivo_syntax::ResultContext) -> bool {
+    pub fn discards_result(&mut self, site: RefId) -> bool {
         use rivo_syntax::ResultContext;
-        match context {
+        let reference = self.db.reference(site);
+        match self.db.unit(site.file).result_context(reference) {
             ResultContext::Value => false,
             ResultContext::Discarded => true,
             ResultContext::Functional(offset) => {
-                self.functional_returns_void(site.file, self.db.reference(site).owner(), offset)
+                self.functional_returns_void(site.file, reference.owner(), offset)
             }
         }
     }

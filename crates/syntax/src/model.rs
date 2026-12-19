@@ -321,6 +321,9 @@ pub struct Unit {
     #[serde(skip)]
     pub binary_methods: Vec<BinaryMethod>,
     pub doc_references: Vec<crate::javadoc::DocReference>,
+    // Only expression statements and direct lambda bodies need an entry.
+    // The keys are identifier offsets in source traversal order.
+    pub(crate) result_contexts: Vec<(u32, crate::ResultContext)>,
     pub(crate) java_text: Vec<(Range<u32>, JavaText)>,
     pub(crate) owner_positions: Box<[(u32, u32)]>,
     pub(crate) type_attrs: std::collections::BTreeMap<u32, TypeAnnotations>,
@@ -390,6 +393,7 @@ impl Unit {
             binary_version: None,
             binary_methods: Vec::new(),
             doc_references: Vec::new(),
+            result_contexts: Vec::new(),
             java_text: Vec::new(),
             owner_positions: Box::default(),
             type_attrs: Default::default(),
@@ -504,10 +508,26 @@ impl Unit {
             .map(|n| &self.lookups[n].1)
     }
 
+    /// The syntactic context is immutable within a source snapshot. The
+    /// target interface of a lambda or reference is still resolved per use.
+    pub fn result_context(&self, reference: &Reference) -> crate::ResultContext {
+        use crate::ResultContext;
+        match reference.kind {
+            UseKind::MethodRef => ResultContext::Functional(reference.at.start),
+            UseKind::Call => self
+                .result_contexts
+                .binary_search_by_key(&reference.at.start, |entry| entry.0)
+                .map(|i| self.result_contexts[i].1)
+                .unwrap_or(ResultContext::Value),
+            _ => ResultContext::Value,
+        }
+    }
+
     /// Keep declarations from a source attachment without its internal call graph.
     pub fn discard_references(&mut self) {
         self.refs = Vec::new();
         self.doc_references = Vec::new();
+        self.result_contexts = Vec::new();
         self.lookups = Vec::new();
         self.simple_bodies = Vec::new();
         self.functions = Vec::new();

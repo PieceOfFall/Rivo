@@ -12,7 +12,13 @@ pub(crate) fn reference_member(node: Node<'_>) -> Option<Node<'_>> {
         .last()
 }
 
-pub fn record<'t>(x: &mut Extractor<'_>, n: Node<'t>, p: Node<'t>, owner: Option<u32>) {
+pub fn record<'t>(
+    x: &mut Extractor<'_>,
+    n: Node<'t>,
+    p: Node<'t>,
+    owner: Option<u32>,
+    ancestors: impl Iterator<Item = Node<'t>>,
+) {
     let mut receiver = Expr::Unqualified;
     let mut args = vec![];
     let kind = match n.kind() {
@@ -46,6 +52,12 @@ pub fn record<'t>(x: &mut Extractor<'_>, n: Node<'t>, p: Node<'t>, owner: Option
         "identifier" => match p.kind() {
             "lambda_expression" if field(p, "parameters") == Some(n) => return,
             "method_invocation" if field(p, "name") == Some(n) => {
+                let context = crate::ResultContext::call(p, ancestors);
+                if context != crate::ResultContext::Value {
+                    x.unit
+                        .result_contexts
+                        .push((n.start_byte() as u32, context));
+                }
                 if let Some(target) = field(p, "object") {
                     receiver = expr(x, Some(target));
                 }

@@ -304,40 +304,30 @@ pub(super) fn unreferenced(
     }
 }
 
-/// Reuse the declaration's checked syntax tree, and at most the most recent
-/// external caller. Reference postings for one file are contiguous.
+/// Still verify the external file against the snapshot before consulting
+/// its syntax facts. Consecutive references from one file share a check.
 pub(super) struct CallContexts<'a> {
     project: &'a Project,
     file: u32,
-    root: tree_sitter::Node<'a>,
-    caller: Option<(u32, tree_sitter::Tree)>,
+    caller: Option<u32>,
 }
 
 impl<'a> CallContexts<'a> {
-    pub(super) fn new(project: &'a Project, file: u32, root: tree_sitter::Node<'a>) -> Self {
+    pub(super) fn new(project: &'a Project, file: u32) -> Self {
         Self {
             project,
             file,
-            root,
             caller: None,
         }
     }
 
-    fn root_for(
-        &mut self,
-        db: &Snapshot,
-        file: u32,
-        budget: &Budget,
-    ) -> Result<tree_sitter::Node<'_>> {
-        if file == self.file {
-            return Ok(self.root);
+    fn check(&mut self, db: &Snapshot, file: u32, budget: &Budget) -> Result<()> {
+        if file != self.file && self.caller != Some(file) {
+            budget.check()?;
+            db.files[file as usize].checked_text(self.project)?;
+            self.caller = Some(file);
         }
-        if self.caller.as_ref().is_none_or(|(id, _)| *id != file) {
-            let source = db.files[file as usize].checked_text(self.project)?;
-            let tree = rivo_syntax::syntax_tree(rivo_syntax::Lang::Java, &source, budget)?;
-            self.caller = Some((file, tree));
-        }
-        Ok(self.caller.as_ref().unwrap().1.root_node())
+        Ok(())
     }
 }
 
@@ -425,21 +415,10 @@ pub(super) fn return_value_never_used(
             continue;
         }
         found = true;
-        let context = if v.kind == UseKind::MethodRef {
-            rivo_syntax::ResultContext::Functional(v.at.start)
-        } else {
-            let Some(node) = contexts
-                .root_for(db, site.file, budget)?
-                .named_descendant_for_byte_range(v.at.start as usize, v.at.end as usize)
-            else {
-                return Ok(false);
-            };
-            let Some(call) = node.parent().filter(|p| p.kind() == "method_invocation") else {
-                return Ok(false);
-            };
-            rivo_syntax::ResultContext::call(call)
-        };
-        if !r.discards_result(site, context) {
+        if v.kind == UseKind::Call {
+            contexts.check(db, site.file, budget)?;
+        }
+        if !r.discards_result(site) {
             return Ok(false);
         }
     }

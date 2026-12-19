@@ -34,10 +34,6 @@ impl Collector<'_> {
         let Some(parent) = call.parent() else {
             return Ok(());
         };
-        let context = rivo_syntax::ResultContext::call(call);
-        if context == rivo_syntax::ResultContext::Value {
-            return Ok(());
-        }
         let Some(name) = call.child_by_field_name("name") else {
             return Ok(());
         };
@@ -45,6 +41,9 @@ impl Collector<'_> {
             return Ok(());
         };
         let r = resolver.db.reference(site);
+        if resolver.db.unit(file).result_context(r) == rivo_syntax::ResultContext::Value {
+            return Ok(());
+        }
         let candidates = Candidates {
             platform: platform::possible(&r.name),
             declared: contracts::possible(resolver.db, site),
@@ -65,7 +64,7 @@ impl Collector<'_> {
         if !candidates.platform && !candidates.declared && !writes {
             return Ok(());
         }
-        if !resolver.discards_result(site, context) {
+        if !resolver.discards_result(site) {
             return Ok(());
         }
         if writes {
