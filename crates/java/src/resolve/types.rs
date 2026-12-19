@@ -17,6 +17,9 @@ pub(super) type Bindings = HashMap<String, Ty>;
 pub(super) struct Ty {
     pub name: String,
     pub args: Vec<Ty>,
+    // A parameterized enclosing instance contributes its own substitutions
+    // to a non-static member class (JLS 4.5.2).
+    pub enclosing: Option<Box<Ty>>,
     pub dims: usize,
     // Display names do not distinguish sibling block declarations.
     pub local: Option<SymbolId>,
@@ -55,7 +58,15 @@ impl Ty {
         Ty::named(name)
     }
     pub fn display(&self) -> String {
-        let mut out = self.name.clone();
+        let mut out = if let Some(enclosing) = &self.enclosing {
+            format!(
+                "{}.{}",
+                enclosing.display(),
+                self.name.rsplit('.').next().unwrap_or_default()
+            )
+        } else {
+            self.name.clone()
+        };
         if !self.args.is_empty() {
             out.push('<');
             out.push_str(
@@ -102,6 +113,11 @@ fn canonical(name: &str, lang: Lang) -> &str {
 }
 
 impl Resolver<'_> {
+    /// Resolve a source type outside a class (e.g. in module-info.java).
+    pub fn file_type(&self, file: u32, text: &str) -> Option<SymbolId> {
+        self.class(&self.ty_at(file, None, text, 0))
+    }
+
     pub(super) fn ty(&self, file: u32, owner: Option<u32>, text: &str, bindings: &Bindings) -> Ty {
         let at = owner.map_or(0, |i| self.db.unit(file).symbols[i as usize].at.start);
         self.parse_ty(file, owner, text, bindings, at, 0)
@@ -183,6 +199,21 @@ impl Resolver<'_> {
             dims += 1;
             text = t.trim_end();
         }
+        // Split only after the last parameterized qualifier. Type arguments
+        // in Outer<A>.Inner<B> belong to different declarations.
+        let mut enclosing = None;
+        let qualified;
+        if unit.lang == Lang::Java
+            && let Some((outer, suffix)) = member_suffix(text)
+        {
+            let ty = self.parse_ty(file, owner, outer, bindings, at, depth + 1)?;
+            if ty.unknown() {
+                return Ok(Ty::default());
+            }
+            qualified = format!("{}.{}", ty.name, suffix);
+            text = &qualified;
+            enclosing = Some(Box::new(ty));
+        }
         let (base, raw_args) = if let Some((base, rest)) = text.split_once('<') {
             (base.trim(), rest.strip_suffix('>').unwrap_or(rest))
         } else {
@@ -207,6 +238,7 @@ impl Resolver<'_> {
                 args,
                 dims,
                 local: Some(id),
+                enclosing,
             });
         }
         let simple = canonical(base, unit.lang);
@@ -237,6 +269,7 @@ impl Resolver<'_> {
             args,
             dims,
             local: None,
+            enclosing,
         })
     }
 
@@ -273,10 +306,12 @@ impl Resolver<'_> {
             .map(|p| {
                 // A raw class inherits the erased superclass and interfaces
                 // even when the declaration uses fixed type arguments.
+                let erased;
                 let p = if raw {
-                    p.split_once('<').map_or(p.as_str(), |(base, _)| base)
+                    erased = erase_arguments(p);
+                    &erased
                 } else {
-                    p
+                    p.as_str()
                 };
                 self.parse_ty(id.file, sym.owner, p, &bindings, sym.at.start, 0)
                     .unwrap_or_default()
@@ -313,6 +348,50 @@ impl Resolver<'_> {
         }
         out
     }
+}
+
+fn member_suffix(s: &str) -> Option<(&str, &str)> {
+    let start = s.find('<')?;
+    let mut level = 0usize;
+    let mut split = None;
+    for (pos, c) in s.as_bytes().iter().enumerate().skip(start) {
+        match c {
+            b'<' => level += 1,
+            b'>' => {
+                level = level.saturating_sub(1);
+                if level == 0
+                    && let Some(rest) = s[pos + 1..].trim_start().strip_prefix('.')
+                {
+                    split = Some((&s[..=pos], rest.trim_start()));
+                }
+            }
+            _ => {}
+        }
+    }
+    split
+}
+
+/// Erasure removes type arguments from each segment, not the trailing
+/// member class or array dimensions.
+pub(crate) fn erase_arguments(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let Some(start) = text.find('<') else {
+        return Cow::Borrowed(text);
+    };
+    if text[start..].find('>') == Some(text.len() - start - 1) {
+        return Cow::Borrowed(text[..start].trim_end());
+    }
+    let mut level = 0usize;
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '<' => level += 1,
+            '>' => level = level.saturating_sub(1),
+            _ if level == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    Cow::Owned(out)
 }
 
 pub(super) fn split_generics(s: &str) -> Vec<&str> {
@@ -484,6 +563,7 @@ impl Resolver<'_> {
             name: implicit_java_name(base).to_owned(),
             dims: (ty.len() - base.len()) / 2,
             args: Vec::new(),
+            enclosing: None,
             local: None,
         })
     }

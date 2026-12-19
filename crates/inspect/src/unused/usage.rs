@@ -4,7 +4,7 @@ use super::{REFERENCE_LIMIT, spring};
 use anyhow::Result;
 use rivo_core::{Budget, Project};
 use rivo_java::{Index, RefId, Resolver, Snapshot, SymbolId, WordIndex};
-use rivo_syntax::{Kind, Symbol, UseKind};
+use rivo_syntax::{Kind, UseKind};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -108,9 +108,10 @@ fn possible_use(r: &mut Resolver<'_>, id: SymbolId, site: RefId, level: Option<u
     s.kind != Kind::Method || r.api_method(site, level).is_none()
 }
 
-/// JavaBeans `PropertyUtilBase.getPropertyName` for public non-static accessors.
-fn accessor_property_name(s: &Symbol) -> Option<String> {
-    if s.kind != Kind::Method || !s.has_flag("public") || s.has_flag("static") {
+/// PropertyUtilBase.getPropertyName accepts static accessors as well.
+fn accessor_property_name(r: &Resolver<'_>, id: SymbolId) -> Option<String> {
+    let s = r.db.symbol(id);
+    if s.kind != Kind::Method || !s.has_flag("public") {
         return None;
     }
     let tail = if s.params.is_empty() {
@@ -120,23 +121,31 @@ fn accessor_property_name(s: &Symbol) -> Option<String> {
         {
             rest
         } else if let Some(rest) = s.name.strip_prefix("is")
-            && matches!(s.ty.as_str(), "boolean" | "Boolean" | "java.lang.Boolean")
+            && s.ty == "boolean"
         {
             rest
         } else {
             return None;
         }
     } else if s.params.len() == 1 {
-        s.name.strip_prefix("set")?
+        let rest = s.name.strip_prefix("set")?;
+        if !s.ty.is_empty()
+            && s.ty != "void"
+            && r.type_name(id, &s.ty) != r.db.fqn(r.db.owner_type(id)?)
+        {
+            return None;
+        }
+        rest
     } else {
         return None;
     };
     let mut chars = tail.chars();
     let first = chars.next()?;
-    if !first.is_uppercase() {
+    let second = chars.next();
+    if first.is_lowercase() && second.is_none_or(char::is_lowercase) {
         return None;
     }
-    if chars.next().is_some_and(char::is_uppercase) {
+    if first.is_uppercase() && second.is_some_and(char::is_uppercase) {
         Some(tail.to_owned())
     } else {
         let mut out = String::with_capacity(tail.len());
@@ -217,7 +226,6 @@ pub(super) fn unreferenced(
     // all files in `useScope` for any `public`/`protected` member name (not only Java
     // files), plus `PropertyUtilBase.getPropertyName` for public property accessors.
     if (s.has_flag("public") || s.has_flag("protected"))
-        && matches!(s.kind, Kind::Method | Kind::Field | Kind::Constant)
         && word_too_many_occurrences(
             Some(containing_path),
             member_scope,
@@ -232,18 +240,53 @@ pub(super) fn unreferenced(
         if index.is_multiple_of(64) {
             budget.check()?;
         }
+        if site.file == id.file
+            && (s.kind.is_type() || s.kind == Kind::Method)
+            && s.extent.contains(&db.reference(site).at.start)
+        {
+            continue;
+        }
         if possible_use(r, id, site, level) {
             return Ok(false);
         }
     }
-    if r.has_non_call_usage(id, true, member_scope, budget)? {
+    // A JShell injection has its own PSI file. A global search can see
+    // it even when its physical host was ignored by the cost estimate.
+    let mut searched = None;
+    let allow_injection = || -> Result<bool> {
+        if let Some(found) = searched {
+            return Ok(found);
+        }
+        let found = if accessor_property_name(r, id).is_some() {
+            true
+        } else {
+            let words = match &word_expensive.words {
+                Some(index) => index,
+                None => word_expensive
+                    .words
+                    .insert(word_expensive.index.word_index(budget)?),
+            };
+            words.process_files(
+                &s.name,
+                |path| {
+                    path != containing_path
+                        && member_scope.is_none_or(|dirs| dirs.iter().any(|d| path.starts_with(d)))
+                },
+                |_| true,
+                budget,
+            )?
+        };
+        searched = Some(found);
+        Ok(found)
+    };
+    if r.has_non_call_usage(id, true, allow_injection, member_scope, budget)? {
         return Ok(false);
     }
     match s.kind {
         Kind::Method => {
             // Mirrors `UnusedSymbolUtil.processUsages`: `containingFile.getUseScope()`
             // is module-with-dependents scope for property-name searches.
-            if let Some(prop) = accessor_property_name(s)
+            if let Some(prop) = accessor_property_name(r, id)
                 && word_too_many_occurrences(
                     Some(containing_path),
                     module_dirs,
@@ -391,7 +434,7 @@ pub(super) fn return_value_never_used(
             unresolved_sites.push(site);
         }
     }
-    if call_sites.is_empty() || r.has_non_call_usage(id, false, module_dirs, budget)? {
+    if call_sites.is_empty() || r.has_non_call_usage(id, false, || Ok(true), module_dirs, budget)? {
         return Ok(false);
     }
     // Verify EVERY resolved (and potentially matching unresolved) call site is in a void

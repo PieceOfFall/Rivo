@@ -284,11 +284,20 @@ pub enum JavaText {
     Character,
 }
 
+/// Source names only. Resolving service types depends on the current set
+/// of project classes and the imports of this descriptor.
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct JavaModule {
+    pub exports: std::collections::BTreeSet<String>,
+    pub services: Vec<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Unit {
     pub lang: Lang,
     pub hash: [u8; 32],
     pub package: String,
+    pub module: Option<Box<JavaModule>>,
     pub imports: Vec<Import>,
     pub symbols: Vec<Symbol>,
     /// The ABI omits private fields and methods, but a class containing
@@ -370,6 +379,7 @@ impl Unit {
             lang: Lang::Java,
             hash: *blake3::hash(bytes).as_bytes(),
             package,
+            module: None,
             symbols,
             hidden_instance_members: false,
             binary_inners: Box::default(),

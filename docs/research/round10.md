@@ -79,6 +79,14 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 
 `DefaultMethodNavigationContributor` 在父签名循环中逐一检查作用域和限定名。重复搜索同名方法时，多条层次链会访问相同归档项。仅读取本次查询的同一不可变目录，按归档根和条目名复用父类字节或确认过的缺失结果。上限 512 项、4 MiB。每个候选仍独立扣减遍历字节数并执行桥方法、签名和限定名检查。复测中 652 条规范化响应及额外的 8 次 SDK 搜索完整响应摘要相同，涉及 toString、hashCode、equals 和带类限定的查询。原先受并发负载影响的调试版用例空闲时通过，未放宽超时或部分结果断言。
 
+## 注解、入口点和隐式使用
+
+* `UnusedSymbolUtil.isImplicitUsage` 先查 EntryPointsManager，再遍历扩展。未知注解交给 `SpecialAnnotationsUtilBase.processUnknownAnnotations` 产生快速修复，不自动表示存在引用。Java 8 和 17 的独立工程均验证了普通标记、@SafeVarargs、自定义构造器注解和不能解析的 @external.Inject。后一种情况下 IDEA 仍报告未用类和构造器。
+* `LocalRefUseInfo.getGlobalUsageHelper` 使用每个成员的入口点缓存。注册项 java.unused.symbol.strict.entry.points 在本构建默认为 true。类的后代是严格入口时保留外层类，反方向不成立。普通隐式使用没有这个传播效果。`UnusedSymbolLocalInspection.visitParameter` 先按方法的注入状态筛选，再检查形参本身的读写和隐式使用。方法上的生命周期标记和形参上的普通标记不能使所有参数都免检。
+* `EntryPointsManagerBase` 的默认集合从 javax.ws.rs.* 和 deadCode 扩展的 getIgnoreAnnotations 取得。项目列表由 JDOMExternalizableStringList 从 EntryPointsManager/list/item 的 itemvalue 读取。`AnnotationUtil.checkAnnotatedUsingPatterns` 先比较限定名或前缀，`MetaAnnotationUtil.isMetaAnnotated` 再遍历注解声明中的具体名称。另建项目实测显式项、通配项、两层元注解、无关的同名注解和只标记一个形参的情况。
+* 逐项核对 JavaEE、Spring MVC、JUnit 及 `ImplicitSerializationUsagesProvider`（`8249e2caab16`）的 isImplicitUsage 与 isImplicitWrite。两者检查对象不同，例如 JsonCreator 标记的方法允许隐式调用，只有字段写入提示的注解不等同于方法入口。重复同一成员名的初版探针撞上了全局搜索文件数上限，已改成每个类、字段和方法有唯一名称的对照组。
+* `JavaSuppressionUtil.getElementMemberSuppressedIn` 在检查声明和外层容器时识别三种全限定 Generated。自定义同名注解不触发抑制。保留原有增强模式对未知构造器注解的保守行为，严格模式按实录独立断言。
+
 ## 搜索导入和文档里的引用
 
 * 在放开普通注解的检查后，先逐条记录新增误报。单独探测的工程含无调用的普通导入、静态单成员导入、按需导入、嵌套类和不同包中的同名成员。IDEA 会保留被导入的类和限定类。按需导入本身不引用单个成员。单成员静态导入命中同名的两个静态重载，同名实例方法仍告警。
@@ -88,3 +96,22 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 * `JavaDocParser.parseDataItem` 把 link、linkplain、value、块级 see 交给成员解析，throws、exception、provides、uses 和行内 inheritDoc 使用类型引用。code、literal、普通注释和带引号的 see 不产生同样的引用。跨文件搜到悬空和方法体内的 Javadoc，因此索引范围包含全部 Javadoc 注释。
 * `LocalRefUseInfo.Builder` 本地访问 Java 类型引用，普通 Javadoc 成员链接没有对应的 Java 表达式。本地的 #method、#field 不能阻止未用声明告警，而指向另一个类的引用有效。类或方法内部的自身引用会在 registerLocalRef 排除。检查返回值时不忽略当前文件，两次搜索的范围有意不同。
 * `PsiDocMethodOrFieldRef` 先找字段，未写参数列表时返回同名方法集合。`isReferenceTo` 检查集合中每个元素。写了参数且使用带类型实参的类时要求签名相等，否则比较擦除签名。重写关系排除父方法。`MethodTextOccurrenceProcessor`（`18255a8218b6`）对唯一解析的实例方法还检查目标是否为它的父签名。相同方法名只出现在实现声明上时不算引用。显示文档时 `JavaDocUtil.findReferencedMember` 省略括号的选择顺序为字段、内部类、首个同名方法，地址用实际声明，显示标签保留用户写的参数形式。
+
+## 覆写、实现和本地引用
+
+* `UnusedSymbolUtil.isMethodUsed` 经 `FindSuperElementsHelper.findSuperElements` 执行 `SuperMethodsSearch.search(method, null, true, false)`。本轮用例中注解存在但签名不一致、无法解析父类、静态隐藏均不能充当覆写。直接父类是项目源码且接口经 Java SE 父类间接引入时，必须从声明处遍历整个层次。匿名类有同样的行为。另有子类直接实现某接口但沿用父类方法的情形。此时 `getSiblingInheritanceInfos` 分别将来自父类和接口的方法替换到子类上下文检查子签名。
+* `UnusedSymbolLocalInspection.visitParameter` 对有方法体的实例方法使用 SuperMethodsSearch 和反方向的 OverridingMethodsSearch，二者都没有命中时才检查。抽象声明、静态方法、构造器和接口的 default 方法有不同条件。对照的两个类型层级分别是带类型参数的外部类加无参内部类、带独立类型参数的两层类。省略点号后面的类名将导致继承边丢失。
+* `LocalRefUseInfo.Builder.registerLocalRef` 排除声明内部对同一类、同一方法的引用。`isParameterUsedRecursively` 仅当形参的每个引用都是递归调用相同位置的直接实参时排除。另测 private 内部类、接口与普通成员类的位置、消息。
+* `PropertyUtilBase.getPropertyName(PsiMember)`（`7c83ea6712c7`）委托简单访问器判断，包含静态访问器。is 前缀默认要求无参且返回 primitive boolean。setter 要求单参数，返回 void 或擦除后为自身类型。属性词只影响搜索成本，不把普通同名词当作使用。
+
+## 注入到 Javadoc 的 Java 示例
+
+* `JavadocInjector.getLanguagesToInject`（`decc532f5e71`）把 snippet 的内容范围作为另一份 PSI 文件处理。未指定语言及大小写不同的 Java 使用 JShell。lang 为 text 或 JavaScript 的内容不走 Java 解析。语言级别低于 18 产生可用性告警，注入仍然有效。
+* 同一份声明和示例，只在另一份 Java 文件的普通注释中增删一个同名词。IDEA 实测无外部词时两个重载都报告未用，有词时只有 String 重载报告未用，示例调用参数为整数。`UnusedSymbolUtil.processUsages` 在排除已检查文件后先执行 isCheapEnoughToSearch。ZERO_OCCURRENCES 对没有备选名称的成员直接结束。实际开始搜索时注入文件和忽略的宿主文件是两个对象。跨文件 Java 示例也能独立构成引用。普通注释、字符串和 code 标签仍然无效。
+* `PsiReferenceExpressionImpl.isReferenceTo` 比较 advancedResolve 的唯一目标。`JavaMethodsConflictResolver.guardedOverloadResolution` 对唯一候选先返回，然后才对多候选按参数个数和类型消歧。实测唯一声明即使示例漏写实参仍能识别，错误接收者、多个重载和不同语言须另行区分。
+
+## 模块入口与引用
+
+* 将同一组文件分别放入无描述符、具名模块、关闭入口选项的三个 Java 17 工程。取 `Java9ModuleEntryPoint`（`835e8e424fa7`）、`JavaPsiModuleUtil.findDescriptionByModuleInner` 和 `JavaServiceProviderUtil.isServiceProviderMethod` 复核。正式源码和测试各取所属模块对应源码根下唯一的 module-info.java。清单生成的轻量模块不贡献入口。包被 exports 或 exports to 声明时，类自身及其每层外部类需是 public 或 protected。opens 不适用。
+* uses 的类型和 provides 的所有实现由描述符上下文解析，公开无参构造器和 public static 无参 provider 也可作入口。其他成员独立检查。只关闭 unused 下的 ADD_EXPORTED_PACKAGES_AND_SERVICES_TO_ENTRIES 时，服务实现仍有普通类型引用，构造器和 provider 重新告警。增量用例连续切换 opens、定向导出、普通导出和空模块，另设测试根的同包导出作为反例。
+* `UnusedSymbolUtil.processUsages` 的 TOO_MANY_OCCURRENCES 条件适用于公开、受保护的 PsiMember，包含类。用 11 份只含同名词的外部注释验证了类与其内部方法的不同结果。

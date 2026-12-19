@@ -94,7 +94,8 @@ impl Resolver<'_> {
                 }
             }
             for parent in &ty.parents {
-                let base = parent.split('<').next().unwrap_or(parent).trim();
+                let erased = super::erase_arguments(parent);
+                let base = erased.trim();
                 let qualified = self.qualify_in(current.file, ty.owner, base, false)?;
                 if let [id] = db.types_named(qualified.as_deref().unwrap_or(base)) {
                     let accessible = same_package && &db.unit(id.file).package == package;

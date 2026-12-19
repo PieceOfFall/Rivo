@@ -190,3 +190,121 @@ impl Resolver<'_> {
         false
     }
 }
+
+impl Resolver<'_> {
+    /// FindSuperElementsHelper also considers an existing public implementation
+    /// inherited into a subclass which introduces a new interface.
+    pub fn has_sibling_super(
+        &self,
+        method: SymbolId,
+        budget: &rivo_core::Budget,
+    ) -> anyhow::Result<bool> {
+        use crate::index::SourceRefKind;
+        use std::collections::HashSet;
+        let db = self.db;
+        let s = db.symbol(method);
+        if s.kind != Kind::Method
+            || !s.has_flag("public")
+            || s.has_flag("static")
+            || s.has_flag("abstract")
+            || s.has_flag("native")
+        {
+            return Ok(false);
+        }
+        let Some(root) = db.owner_type(method) else {
+            return Ok(false);
+        };
+        let class = db.symbol(root);
+        if class.kind != Kind::Class
+            || class.has_flag("final")
+            || class.is_anonymous()
+            || db.fqn(root) == "java.lang.Object"
+        {
+            return Ok(false);
+        }
+        let mut todo = vec![root];
+        let mut seen = HashSet::from([root]);
+        while let Some(parent) = todo.pop() {
+            for (index, site) in db
+                .source_refs_named(&db.symbol(parent).name)
+                .iter()
+                .enumerate()
+            {
+                if index.is_multiple_of(64) {
+                    budget.check()?;
+                }
+                let SourceRefKind::SuperType(local) = site.kind else {
+                    continue;
+                };
+                let child = SymbolId {
+                    file: site.file,
+                    local,
+                };
+                if seen.contains(&child) {
+                    continue;
+                }
+                let ty = self.declaration_type(child);
+                let direct = self.immediate_parents(child, &ty);
+                if !direct.iter().any(|p| self.class(p) == Some(parent)) {
+                    continue;
+                }
+                seen.insert(child);
+                todo.push(child);
+                if direct.len() < 2 {
+                    continue;
+                }
+                let Some((_, base, _)) =
+                    self.lineage(&ty).into_iter().find(|(id, _, _)| *id == root)
+                else {
+                    continue;
+                };
+                let actual = self.class_params(root, &base);
+                for iface in direct {
+                    if let Some(decl) = self.class(&iface) {
+                        if db.symbol(decl).kind != Kind::Interface {
+                            continue;
+                        }
+                        for (owner, bound, _) in self.lineage(&iface) {
+                            let named = db.named(&s.name);
+                            let start = named.partition_point(|id| id.file < owner.file);
+                            for &id in named[start..].iter().take_while(|id| id.file == owner.file)
+                            {
+                                let candidate = db.symbol(id);
+                                if candidate.owner == Some(owner.local)
+                                    && candidate.kind == Kind::Method
+                                    && !candidate.has_flag("static")
+                                    && !candidate.has_flag("private")
+                                    && self.matching_parameters(
+                                        method,
+                                        &actual,
+                                        id,
+                                        &self.class_params(owner, &bound),
+                                    )
+                                {
+                                    return Ok(true);
+                                }
+                            }
+                        }
+                    } else if self.platform_type(&iface) {
+                        let args = s
+                            .params
+                            .iter()
+                            .map(|p| self.ty(method.file, s.owner, &p.ty, &actual))
+                            .collect::<Vec<_>>();
+                        for mut view in platform::views(&iface, db.release(child.file)) {
+                            if view.decl.interface
+                                && view
+                                    .overridden(&s.name, &args, iface.args.is_empty())
+                                    .next()
+                                    .is_some()
+                            {
+                                return Ok(true);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+}

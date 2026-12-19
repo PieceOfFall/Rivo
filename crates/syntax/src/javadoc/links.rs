@@ -11,6 +11,7 @@ pub struct DocReference {
     pub start: u32,
     pub context: Option<u32>,
     pub text: Box<str>,
+    pub is_java_snippet: bool,
 }
 
 /// A missing parameter list and an explicitly empty list have different
@@ -77,9 +78,27 @@ pub(crate) fn collect(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>)
         return;
     }
     let first = x.unit.doc_references.len();
-    let mut add = |start: usize, body: &str| {
+    let mut add = |start: usize, body: &str, snippet: bool| {
         let trimmed = trim_doc_lines(body);
         let leading = body.len() - trimmed.len();
+        if snippet {
+            let mut lines = trimmed.lines();
+            let mut text = lines.next().unwrap_or_default().to_owned();
+            for line in lines {
+                text.push('\n');
+                let rest = line.trim_start();
+                text.push_str(rest.strip_prefix('*').unwrap_or(line));
+            }
+            if !text.is_empty() {
+                x.unit.doc_references.push(DocReference {
+                    context: owner,
+                    start: (node.start_byte() + 3 + start + leading) as u32,
+                    text: text.into_boxed_str(),
+                    is_java_snippet: true,
+                });
+            }
+            return;
+        }
         let normalized = if trimmed.contains('\n') {
             Cow::Owned(
                 trimmed
@@ -96,12 +115,17 @@ pub(crate) fn collect(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>)
                 start: (node.start_byte() + 3 + start + leading) as u32,
                 context: owner,
                 text: link.target.into(),
+                is_java_snippet: false,
             });
         }
     };
     for tag in inline_tags(raw) {
         if matches!(tag.name, "link" | "linkplain" | "value" | "inheritDoc") {
-            add(tag.value_start(), tag.body);
+            add(tag.value_start(), tag.body, false);
+        } else if tag.name == "snippet"
+            && let Some((start, body)) = tag.snippet().java_body()
+        {
+            add(start, body, true);
         }
     }
     for tag in block_tags(raw) {
@@ -109,7 +133,7 @@ pub(crate) fn collect(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>)
             tag.name,
             "see" | "throws" | "exception" | "provides" | "uses"
         ) {
-            add(tag.start + 1 + tag.name.len(), tag.body);
+            add(tag.start + 1 + tag.name.len(), tag.body, false);
         }
     }
     if x.unit.doc_references.len() > first {

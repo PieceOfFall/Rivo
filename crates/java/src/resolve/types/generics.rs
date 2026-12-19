@@ -30,20 +30,30 @@ impl Resolver<'_> {
     }
 
     pub(in crate::resolve) fn class_params(&self, class: SymbolId, ty: &Ty) -> Bindings {
-        let params = &self.db.symbol(class).type_params;
+        let symbol = self.db.symbol(class);
+        let mut out = if let Some(outer) = &ty.enclosing
+            && !symbol.has_flag("static")
+            && let Some(owner) = self.class(outer)
+        {
+            self.class_params(owner, outer)
+        } else {
+            Bindings::new()
+        };
         if self.is_raw(class, ty) {
-            return params
-                .iter()
-                .filter_map(|name| {
-                    let bound = self.erased_variable(class, name)?;
-                    Some((name.clone(), Ty::named(bound)))
-                })
-                .collect();
+            for name in &symbol.type_params {
+                if let Some(bound) = self.erased_variable(class, name) {
+                    out.insert(name.clone(), Ty::named(bound));
+                }
+            }
+        } else {
+            out.extend(
+                symbol
+                    .type_params
+                    .iter()
+                    .cloned()
+                    .zip(ty.args.iter().cloned()),
+            );
         }
-        params
-            .iter()
-            .cloned()
-            .zip(ty.args.iter().cloned())
-            .collect()
+        out
     }
 }

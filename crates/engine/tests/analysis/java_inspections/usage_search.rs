@@ -238,3 +238,147 @@ public class Api {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn super_methods_match_signatures_transitively_and_do_not_excuse_an_unrelated_overload()
+-> Result<()> {
+    let (_root, engine) = workspace(&[(
+        "Indirect.java",
+        "package tester;
+public abstract class Indirect extends java.util.AbstractSet<String> {
+    @Override public java.util.stream.Stream<String> parallelStream() {return null;}
+    @Override public void fail() {}
+    @Override public boolean remove(Object element) {return false;}
+    public boolean remove(String other) {return false;}
+}
+abstract class Task extends java.util.concurrent.AbstractExecutorService {
+    @Override public boolean isTerminated() {return false;}
+    @Override public java.util.List<Runnable> shutdownNow() {return null;}
+}",
+    )])?;
+    assert_eq!(
+        unused(&engine, "Indirect").await?,
+        [(2, 23), (4, 27), (6, 20), (6, 34), (8, 16)]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn anonymous_implementations_find_platform_members_through_source_parents() -> Result<()> {
+    let (_root, engine) = workspace(samples!("Anonymous"))?;
+    assert_eq!(
+        unused(&engine, "Anonymous").await?,
+        [(6, 14), (7, 40), (12, 28), (12, 42)]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn class_and_interface_inherited_into_a_common_subclass_share_a_signature() -> Result<()> {
+    let (_root, engine) = workspace(samples!("Contract"))?;
+    assert_eq!(
+        unused(&engine, "Contract").await?,
+        [
+            (3, 10),
+            (4, 18),
+            (4, 35),
+            (9, 7),
+            (11, 17),
+            (11, 32),
+            (14, 26),
+            (15, 17),
+            (15, 33),
+            (16, 24),
+            (16, 38),
+            (18, 24),
+            (19, 7),
+            (20, 24),
+            (20, 38)
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn strict_inspections_do_not_treat_unresolved_parents_as_confirmed_overrides() -> Result<()> {
+    let (_root, engine) = workspace(samples!("Undetermined"))?;
+    assert_eq!(
+        unused(&engine, "Undetermined").await?,
+        [(2, 14), (3, 17), (3, 33), (4, 27), (4, 47)]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_parameterized_qualifier_preserves_the_member_type_and_both_sets_of_arguments()
+-> Result<()> {
+    let (_root, engine) = workspace(samples!("OuterType", "Qualified"))?;
+    assert_eq!(
+        unused(&engine, "OuterType").await?,
+        [(4, 31), (5, 23), (8, 7), (9, 11), (12, 14), (12, 24)]
+    );
+    let methods = findings(&engine, "Qualified", "warning").await?;
+    assert!(methods.iter().any(|row| row["description"]
+        == "Method 'accept(java.lang.Integer, java.lang.String)' is never used"));
+    assert!(
+        !methods
+            .iter()
+            .any(|row| row["inspectionId"] == "unused" && row["line"] == 9),
+        "{methods:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn simple_properties_use_static_accessors_primitive_flags_and_setter_return_types()
+-> Result<()> {
+    let (root, engine) = workspace(samples!("Properties"))?;
+    for i in 0..13 {
+        std::fs::write(
+            root.path().join(format!("src/tester/Note{i}.java")),
+            format!(
+                "package tester; // available useful wise nice ready quick total values num\nclass Note{i} {{}}"
+            ),
+        )?;
+    }
+    assert_eq!(
+        unused(&engine, "Properties").await?,
+        [(2, 20), (3, 27), (4, 27), (6, 20), (7, 20), (11, 16)]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn self_references_and_recursion_alone_do_not_use_a_declaration_or_forwarded_parameter()
+-> Result<()> {
+    let (_root, engine) = workspace(samples!("Recur"))?;
+    let rows = findings(&engine, "Recur", "warning").await?;
+    assert_eq!(
+        at(&rows, "unused"),
+        [
+            (2, 14),
+            (3, 18),
+            (4, 16),
+            (4, 30),
+            (5, 17),
+            (5, 27),
+            (6, 18),
+            (6, 38),
+            (7, 19),
+            (7, 38),
+            (8, 23),
+            (8, 39),
+            (9, 15),
+            (9, 28)
+        ]
+    );
+    assert!(
+        rows.iter()
+            .any(|p| p["description"] == "Private inner class 'Inner' is never used")
+    );
+    assert!(
+        rows.iter()
+            .any(|p| p["description"] == "Private inner interface 'Operation' is never used")
+    );
+    Ok(())
+}

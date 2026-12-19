@@ -17,6 +17,7 @@ pub(crate) struct SourceRef {
 pub(crate) enum SourceRefKind {
     Import(u32),
     Javadoc(u32),
+    SuperType(u32),
 }
 
 #[derive(Default)]
@@ -58,6 +59,24 @@ impl Sites {
                 .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
             {
                 self.record(name, site, remove);
+            }
+        }
+        for (index, symbol) in unit.symbols.iter().enumerate() {
+            if index.is_multiple_of(512) {
+                budget.check()?;
+            }
+            for parent in &symbol.parents {
+                let erased = crate::resolve::erase_arguments(parent);
+                if let Some(name) = erased.rsplit('.').next() {
+                    self.record(
+                        name.trim(),
+                        SourceRef {
+                            file,
+                            kind: SourceRefKind::SuperType(index as u32),
+                        },
+                        remove,
+                    );
+                }
             }
         }
         Ok(())

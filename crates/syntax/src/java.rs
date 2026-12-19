@@ -29,6 +29,28 @@ pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Optio
         }
         "class_body" => return anonymous::declare(x, node, owner).or(owner),
         "lambda_expression" => functional::visit(x, node, owner),
+        "module_declaration" => x.unit.module = Some(Box::default()),
+        "exports_module_directive" => {
+            if let Some(name) = field(node, "package") {
+                let package = module_name(x, name);
+                if let Some(module) = &mut x.unit.module {
+                    module.exports.insert(package);
+                }
+            }
+        }
+        "uses_module_directive" | "provides_module_directive" => {
+            // 'provides X with Y, Z' makes Y and Z entry points. X is
+            // still a type reference but is not a provider.
+            let provided = field(node, "provided");
+            for name in node.named_children(&mut node.walk()).filter(|n| {
+                matches!(n.kind(), "identifier" | "scoped_identifier") && Some(*n) != provided
+            }) {
+                let service = module_name(x, name);
+                if let Some(module) = &mut x.unit.module {
+                    module.services.push(service);
+                }
+            }
+        }
         "method_reference" if x.references => functional::reference(x, node),
         "package_declaration" => {
             if let Some(name) = node
@@ -318,6 +340,27 @@ fn annotation(x: &Extractor<'_>, node: Node<'_>) -> Option<Annotation> {
         args: args.into(),
         at: x.at(node),
     })
+}
+
+fn module_name(x: &Extractor<'_>, node: Node<'_>) -> String {
+    let text = x.text(node);
+    if !text.contains('/') && !text.contains(char::is_whitespace) {
+        return text.to_owned();
+    }
+    let mut parts = Vec::new();
+    let mut current = Some(node);
+    while let Some(n) = current {
+        if n.kind() == "identifier" {
+            parts.push(x.text(n));
+            break;
+        }
+        if let Some(name) = field(n, "name") {
+            parts.push(x.text(name));
+        }
+        current = field(n, "scope");
+    }
+    parts.reverse();
+    parts.join(".")
 }
 
 fn enrich(x: &Extractor<'_>, node: Node<'_>, symbol: &mut Symbol) {

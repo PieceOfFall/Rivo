@@ -10,7 +10,7 @@ use std::{
 };
 
 fn size(ty: &Ty) -> usize {
-    1 + ty.args.iter().map(size).sum::<usize>()
+    1 + ty.args.iter().map(size).sum::<usize>() + ty.enclosing.as_deref().map_or(0, size)
 }
 
 pub(in crate::resolve) fn expand(template: &Type, map: &Bindings) -> Option<Ty> {
@@ -32,6 +32,7 @@ pub(in crate::resolve) fn expand(template: &Type, map: &Bindings) -> Option<Ty> 
             name: implicit_java_name(&ty.name).to_owned(),
             dims: ty.dimensions,
             local: None,
+            enclosing: None,
             args: ty
                 .arguments
                 .iter()

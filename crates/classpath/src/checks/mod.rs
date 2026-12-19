@@ -189,59 +189,6 @@ impl CheckClasspath {
         result
     }
 
-    /// Check whether a binary classpath type `fqn` (or any of its binary/JDK
-    /// supertypes) declares a method named `method_name`. Returns `Some(false)`
-    /// only when the entire supertype chain was resolved and none declared it.
-    pub fn binary_declares_method(
-        &self,
-        fqn: &str,
-        method_name: &str,
-        level: Option<u16>,
-        budget: &Budget,
-    ) -> Option<bool> {
-        let index = self.active()?;
-        let mut queue = std::collections::VecDeque::from([fqn.to_owned()]);
-        let mut visited = std::collections::HashSet::new();
-        while let Some(cur) = queue.pop_front() {
-            if budget.check().is_err() {
-                return None;
-            }
-            let norm = if !cur.contains('.') && rivo_java_se::is_platform_type(&cur) {
-                format!("java.lang.{cur}")
-            } else {
-                cur
-            };
-            if !visited.insert(norm.clone()) || norm == "java.lang.Object" {
-                continue;
-            }
-            if let Some(cls) = rivo_java_se::generics::class(&norm, level) {
-                if cls.methods(method_name).next().is_some() {
-                    return Some(true);
-                }
-                for sup in &cls.parents {
-                    queue.push_back(sup.name.clone());
-                }
-                continue;
-            }
-            let loc = index.locate(&norm)?;
-            if !loc.binary() {
-                return None;
-            }
-            let bytes = index.archives.content(&loc, budget).ok()?;
-            let (header, members, _) = crate::classfile::view::parse(&bytes).ok()?;
-            if members
-                .iter()
-                .any(|m| m.name == method_name && m.descriptor.starts_with('('))
-            {
-                return Some(true);
-            }
-            for &parent in &header.parents {
-                queue.push_back(parent.replace(['/', '$'], "."));
-            }
-        }
-        Some(false)
-    }
-
     /// Compute IDEA's `GlobalSearchScope.moduleWithDependentsScope` directory
     /// prefixes for a file in a multi-module project (`None` for single-module).
     pub fn module_with_dependents_dirs(&self, containing_path: &str) -> Option<Vec<String>> {

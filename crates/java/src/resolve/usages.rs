@@ -118,18 +118,35 @@ impl Resolver<'_> {
         else {
             return false;
         };
-        let params = self.class_params(base, &parent_ty);
-        a.params.iter().zip(&b.params).all(|(left, right)| {
-            let actual = self.ty(implementation.file, a.owner, &left.ty, &Bindings::new());
-            let expected = self.ty(declaration.file, b.owner, &right.ty, &params);
-            (actual.name == expected.name && actual.dims == expected.dims)
-                || (a
-                    .type_params
-                    .iter()
-                    .position(|v| *v == actual.name)
-                    .is_some_and(|i| b.type_params.get(i) == Some(&expected.name))
-                    && actual.dims == expected.dims)
-        })
+        self.matching_parameters(
+            implementation,
+            &Bindings::new(),
+            declaration,
+            &self.class_params(base, &parent_ty),
+        )
+    }
+
+    pub(super) fn matching_parameters(
+        &self,
+        implementation: SymbolId,
+        actual_params: &Bindings,
+        declaration: SymbolId,
+        base_params: &Bindings,
+    ) -> bool {
+        let a = self.db.symbol(implementation);
+        let b = self.db.symbol(declaration);
+        a.params.len() == b.params.len()
+            && a.params.iter().zip(&b.params).all(|(left, right)| {
+                let actual = self.ty(implementation.file, a.owner, &left.ty, actual_params);
+                let expected = self.ty(declaration.file, b.owner, &right.ty, base_params);
+                (actual.name == expected.name && actual.dims == expected.dims)
+                    || (a
+                        .type_params
+                        .iter()
+                        .position(|v| *v == actual.name)
+                        .is_some_and(|i| b.type_params.get(i) == Some(&expected.name))
+                        && actual.dims == expected.dims)
+            })
     }
 
     /// Walk the declaring type's ancestry instead of comparing every

@@ -13,6 +13,7 @@ impl Resolver<'_> {
         &self,
         target: SymbolId,
         local_checked: bool,
+        mut search_injections: impl FnMut() -> Result<bool>,
         scope: Option<&[String]>,
         budget: &Budget,
     ) -> Result<bool> {
@@ -30,13 +31,24 @@ impl Resolver<'_> {
             }
             let unit = db.unit(site.file);
             match site.kind {
+                SourceRefKind::SuperType(_) => continue,
                 SourceRefKind::Javadoc(index) => {
+                    let reference = &unit.doc_references[index as usize];
+                    if reference.is_java_snippet {
+                        if (!local
+                            || !local_checked
+                            || !symbol.has_flag("private") && search_injections()?)
+                            && self.snippet_uses(site.file, reference, target, budget)?
+                        {
+                            return Ok(true);
+                        }
+                        continue;
+                    }
                     // LocalRefUseInfo visits class references but not the
                     // method-or-field reference inside a documentation tag.
                     if local && local_checked && !symbol.kind.is_type() {
                         continue;
                     }
-                    let reference = &unit.doc_references[index as usize];
                     if self.doc_references(site.file, reference, target, budget)? {
                         return Ok(true);
                     }

@@ -99,15 +99,17 @@ impl Collector<'_> {
         let tree = (unit.lang == Lang::Java)
             .then(|| syntax_tree(unit.lang, text, self.budget))
             .transpose()?;
+        let mut resolver = Resolver::new(db);
         if let Some(tree) = &tree {
-            self.comments = Some(crate::suppression::Comments::collect(
+            self.suppressions = Some(crate::suppression::Scopes::collect(
                 tree.root_node(),
                 text,
+                &resolver,
+                file,
                 self.budget,
             )?);
         }
         let mut defined = crate::declarations::Declarations::default();
-        let mut resolver = Resolver::new(db);
         let refs = unit
             .refs
             .iter()

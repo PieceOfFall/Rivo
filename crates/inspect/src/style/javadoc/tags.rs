@@ -141,49 +141,16 @@ pub(super) fn check(
     Ok(())
 }
 
-fn trim_prefix(text: &str) -> &str {
-    text.trim_start_matches(|c: char| c.is_whitespace() || c == '*')
-}
-
 fn check_files(
     report: &mut Collector<'_>,
     file: &str,
     tag: InlineTag<'_>,
     base: usize,
 ) -> Result<()> {
-    let mut rest = trim_prefix(tag.body);
-    while !rest.is_empty() && !rest.starts_with(':') {
+    let mut header = tag.snippet();
+    while let Some((key, value, start)) = header.attribute() {
         report.budget.check()?;
-        let key = rest
-            .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
-            .next()
-            .unwrap_or("");
-        if key.is_empty() {
-            break;
-        }
-        rest = trim_prefix(&rest[key.len()..]);
-        let Some(after) = rest.strip_prefix('=') else {
-            continue;
-        };
-        rest = trim_prefix(after);
-        let at = base + tag.value_start() + tag.body.len() - rest.len();
-        let value = if let Some(quote @ ('\'' | '"')) = rest.chars().next() {
-            let Some((value, tail)) = rest[1..].split_once(quote) else {
-                break;
-            };
-            rest = trim_prefix(tail);
-            value
-        } else {
-            let len = rest
-                .find(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$')
-                .unwrap_or(rest.len());
-            if len == 0 {
-                break;
-            }
-            let value = &rest[..len];
-            rest = trim_prefix(&rest[len..]);
-            value
-        };
+        let at = base + start;
         let relative = match key {
             "class" => format!("{}.java", value.replace('.', "/")),
             "file" => value.to_owned(),

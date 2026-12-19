@@ -195,7 +195,7 @@ impl<'a> Analyzer<'a> {
             index: self.index,
             project: self.project,
             problems: vec![],
-            comments: None,
+            suppressions: None,
             lines: Lines::new(&text),
             profile: &self.profile,
             minimum: level,
@@ -278,7 +278,7 @@ struct Collector<'a> {
     index: &'a Index,
     project: &'a Project,
     lines: Lines<'a>,
-    comments: Option<suppression::Comments>,
+    suppressions: Option<suppression::Scopes>,
     profile: &'a Profile,
     minimum: Severity,
     enhanced: bool,
@@ -327,7 +327,7 @@ impl Collector<'_> {
             let Some(level) = self.profile.level(id, default) else {
                 return;
             };
-            let suppressed = if let Some(scopes) = &self.comments {
+            let suppressed = if let Some(scopes) = &self.suppressions {
                 scopes.covers(&self.lines, at, id)
             } else {
                 self.lines

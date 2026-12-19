@@ -14,6 +14,7 @@ mod doc_links;
 mod exceptions;
 mod functional;
 mod hierarchy;
+mod injected;
 pub use call_target::{CallQuery, display_call_parameters, display_type as display_call_type};
 pub use hierarchy::{CallKey, CallNode, CallOptions, CallProvider, ExternalCall};
 mod enclosing;
@@ -29,6 +30,7 @@ mod standalone;
 mod super_methods;
 
 mod types;
+pub(crate) use types::erase_arguments;
 mod usages;
 pub use usages::{Direction, Usages};
 
@@ -79,6 +81,7 @@ impl Resolved {
 #[derive(Default)]
 pub(crate) struct ResolutionCache {
     bindings: references::BindingCache,
+    injected: injected::InjectedCache,
     exceptions: exceptions::ExceptionCache,
     contracts: arity::ArityCache,
     names: types::qualification::Cache,

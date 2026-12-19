@@ -1,8 +1,10 @@
 //! Top-level Java documentation tags. Offsets are relative to the supplied
 //! text, so callers can keep the original source and its UTF-16 locations.
 mod links;
+mod snippet;
 pub(crate) use links::collect;
 pub use links::{DocReference, Link};
+pub use snippet::Snippet;
 
 #[derive(Clone, Copy, Debug)]
 pub struct InlineTag<'a> {

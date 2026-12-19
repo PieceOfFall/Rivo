@@ -8,10 +8,43 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Profile {
     rules: BTreeMap<String, Option<Severity>>,
     pub(crate) javadoc_tags: BTreeSet<String>,
+    pub(crate) entry_annotations: BTreeSet<String>,
+    pub(crate) entry_prefixes: BTreeSet<String>,
+    pub(crate) ignore_module_entries: bool,
 }
 impl Profile {
     pub fn read(p: &Project, budget: &Budget) -> Result<Self> {
         let mut profile = Self::default();
+        if let Some(text) = p.snapshot(".idea/misc.xml")?
+            && text.contains("EntryPointsManager")
+            && let Ok(doc) = Document::parse_with_options(
+                &text,
+                ParsingOptions {
+                    nodes_limit: 100_000,
+                    ..Default::default()
+                },
+            )
+        {
+            for component in doc.descendants().filter(|n| {
+                n.has_tag_name("component") && n.attribute("name") == Some("EntryPointsManager")
+            }) {
+                for item in component
+                    .children()
+                    .filter(|n| n.has_tag_name("list"))
+                    .flat_map(|list| list.children())
+                    .filter(|n| n.has_tag_name("item"))
+                {
+                    budget.check()?;
+                    if let Some(name) = item.attribute("itemvalue") {
+                        if let Some(prefix) = name.strip_suffix(".*") {
+                            profile.entry_prefixes.insert(prefix.to_owned());
+                        } else {
+                            profile.entry_annotations.insert(name.to_owned());
+                        }
+                    }
+                }
+            }
+        }
         let paths = p.direct_files(".idea/inspectionProfiles", budget)?;
         let selected =
             if let Some(text) = p.snapshot(".idea/inspectionProfiles/profiles_settings.xml")? {
@@ -63,6 +96,13 @@ impl Profile {
                             _ => Some(Severity::Warning),
                         }
                     };
+                    if id == "unused" {
+                        profile.ignore_module_entries = tool.children().any(|n| {
+                            n.attribute("name")
+                                == Some("ADD_EXPORTED_PACKAGES_AND_SERVICES_TO_ENTRIES")
+                                && n.attribute("value") == Some("false")
+                        });
+                    }
                     if id == "JavadocDeclaration" {
                         for option in tool
                             .children()

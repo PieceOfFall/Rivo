@@ -73,7 +73,11 @@ pub fn record<'t>(x: &mut Extractor<'_>, n: Node<'t>, p: Node<'t>, owner: Option
                 }
                 UseKind::Value
             }
-            "annotation" | "marker_annotation" | "user_type" => UseKind::Type,
+            "annotation"
+            | "marker_annotation"
+            | "user_type"
+            | "provides_module_directive"
+            | "uses_module_directive" => UseKind::Type,
             "element_value_pair" if field(p, "key") == Some(n) => {
                 let Some(ann) = p
                     .parent()
@@ -89,10 +93,15 @@ pub fn record<'t>(x: &mut Extractor<'_>, n: Node<'t>, p: Node<'t>, owner: Option
             }
             "scoped_identifier" => {
                 let (target, outer) = qualifier(x, n, p);
-                if !outer
-                    .parent()
-                    .is_some_and(|v| matches!(v.kind(), "marker_annotation" | "annotation"))
-                {
+                if !outer.parent().is_some_and(|v| {
+                    matches!(
+                        v.kind(),
+                        "marker_annotation"
+                            | "annotation"
+                            | "provides_module_directive"
+                            | "uses_module_directive"
+                    )
+                }) {
                     return;
                 }
                 if outer.end_byte() != n.end_byte() && x.text(n).starts_with(char::is_lowercase) {
