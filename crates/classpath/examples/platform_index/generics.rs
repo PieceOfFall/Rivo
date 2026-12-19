@@ -29,7 +29,11 @@ impl Index {
         };
         *group.entry(format!("{kind} {signature}")).or_default() |= mask;
         for member in &api.members {
-            if member.flags & 1 == 0 || (!api.public && member.name == "<init>") {
+            let protected = member.flags & 4 != 0;
+            if protected && (member.name == "<init>" || !member.descriptor.starts_with('(')) {
+                continue;
+            }
+            if !protected && (member.flags & 1 == 0 || (!api.public && member.name == "<init>")) {
                 continue;
             }
             if !member.descriptor.starts_with('(') {
@@ -45,8 +49,11 @@ impl Index {
             // Only static, abstract and variable arity influence projection.
             let flags = member.flags & (0x08 | 0x400 | 0x80);
             let signature = member.signature.unwrap_or(member.descriptor);
-            let mut row = format!("M {flags:x} {} {signature}", member.name);
-            if !member.exceptions.is_empty() {
+            let kind = if protected { "P" } else { "M" };
+            let mut row = format!("{kind} {flags:x} {} {signature}", member.name);
+            // Keep the public call-site prefilter independent of inherited
+            // protected methods. Their throws clauses still belong to the row.
+            if !protected && !member.exceptions.is_empty() {
                 let spelling = if member.name == "<init>" {
                     name.rsplit('.').next().unwrap_or(name)
                 } else {
@@ -59,10 +66,10 @@ impl Index {
                     // An unsupported descriptor cannot rule out any arity.
                     counts.0 = u64::MAX;
                 }
-                for ty in &member.exceptions {
-                    row.push(' ');
-                    row.push_str(&ty.replace(['/', '$'], "."));
-                }
+            }
+            for ty in &member.exceptions {
+                row.push(' ');
+                row.push_str(&ty.replace(['/', '$'], "."));
             }
             *group.entry(row).or_default() |= mask;
         }

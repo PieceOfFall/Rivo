@@ -57,7 +57,8 @@ pub(super) struct Checks {
     arrays: bool,
     characters: bool,
     unnecessary_modifier: bool,
-    final_static_method: bool,
+    method_modifiers: bool,
+    protected_member: bool,
     field_may_be_final: bool,
     missing_serial: bool,
     diamond: bool,
@@ -127,7 +128,8 @@ impl Checks {
             arrays: enabled(ARRAY),
             characters: enabled(CHARACTERS) && !text.is_ascii(),
             unnecessary_modifier: enabled(modifiers::UNNECESSARY_MODIFIER),
-            final_static_method: enabled(modifiers::FINAL_STATIC_METHOD),
+            method_modifiers: modifiers::METHOD_RULES.into_iter().any(enabled),
+            protected_member: enabled(modifiers::PROTECTED_IN_FINAL),
             field_may_be_final: enabled(modifiers::FIELD_MAY_BE_FINAL),
             missing_serial: enabled(modifiers::MISSING_SERIAL),
             diamond: enabled(diamond::RULE),
@@ -270,20 +272,12 @@ impl Checks {
             | "constructor_declaration"
             | "annotation_type_element_declaration"
                 if self.unnecessary_modifier
-                    || self.final_static_method
+                    || self.method_modifiers
                     || self.wrapper_primitive
                     || self.class_escapes =>
             {
-                if self.unnecessary_modifier || self.final_static_method {
-                    modifiers::check_method(
-                        report,
-                        node,
-                        kind,
-                        text,
-                        self.level,
-                        self.unnecessary_modifier,
-                        self.final_static_method,
-                    )?;
+                if self.unnecessary_modifier || self.method_modifiers {
+                    modifiers::check_method(report, resolver, file, node, text, self)?;
                 }
                 if self.class_escapes && kind != "annotation_type_element_declaration" {
                     visibility::check_member(report, resolver, file, node, kind, text)?;
@@ -304,12 +298,17 @@ impl Checks {
             }
             "field_declaration" | "constant_declaration"
                 if self.unnecessary_modifier
+                    || self.protected_member
                     || self.field_may_be_final
                     || self.missing_serial
                     || self.class_escapes
                     || self.static_init_subclass =>
             {
-                if self.unnecessary_modifier || self.field_may_be_final || self.missing_serial {
+                if self.unnecessary_modifier
+                    || self.protected_member
+                    || self.field_may_be_final
+                    || self.missing_serial
+                {
                     modifiers::check_field(
                         report,
                         resolver,

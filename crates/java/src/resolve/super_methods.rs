@@ -15,6 +15,16 @@ impl platform::View {
         actual: &'a [Ty],
         raw: bool,
     ) -> impl Iterator<Item = &'a generics::Method> {
+        self.matching_signatures(name, actual, raw, false)
+    }
+
+    fn matching_signatures<'a>(
+        &'a mut self,
+        name: &'a str,
+        actual: &'a [Ty],
+        raw: bool,
+        is_static: bool,
+    ) -> impl Iterator<Item = &'a generics::Method> {
         if raw && self.args.is_empty() {
             for variable in &self.decl.parameters {
                 let erased = variable
@@ -27,8 +37,10 @@ impl platform::View {
             }
         }
         let args = &self.args;
-        self.decl.methods(name).filter(move |m| {
-            !m.is_static
+        let interface = self.decl.interface;
+        self.decl.super_methods(name).filter(move |m| {
+            m.is_static == is_static
+                && !(is_static && interface)
                 && m.signature().is_some_and(|sig| {
                     sig.inputs.len() == actual.len()
                         && sig.inputs.iter().zip(actual).all(|(param, argument)| {
@@ -40,6 +52,32 @@ impl platform::View {
 }
 
 impl Resolver<'_> {
+    /// Check the full source/ABI ancestry, including transitive unresolved
+    /// parents. An incomplete hierarchy cannot prove the absence of a member.
+    pub fn hierarchy_resolved(&self, owner: SymbolId) -> bool {
+        let hierarchy = self.lineage(&self.declaration_type(owner));
+        !hierarchy.is_empty()
+            && hierarchy.iter().all(|(base, ty, _)| {
+                self.immediate_parents(*base, ty).into_iter().all(|parent| {
+                    if let Some(resolved) = self.class(&parent) {
+                        return hierarchy.iter().any(|(id, _, _)| *id == resolved);
+                    }
+                    let name = if parent.name.contains('.') {
+                        parent.name
+                    } else {
+                        format!("java.lang.{}", parent.name)
+                    };
+                    generics::class_for_inheritance(&name, self.db.release(owner.file)).is_some()
+                })
+            })
+    }
+
+    /// A PSI hierarchical signature includes inherited static methods from
+    /// classes. Interfaces do not pass their static methods to implementors.
+    pub fn has_super_signature(&self, id: SymbolId) -> bool {
+        self.matching_super(id, |_| true, |_| true, Some(&|_| true))
+    }
+
     pub(crate) fn has_navigation_super(
         &self,
         id: SymbolId,
@@ -47,14 +85,24 @@ impl Resolver<'_> {
         matches: impl Fn(&str) -> bool,
     ) -> bool {
         let method = self.db.symbol(id);
-        if method.kind != Kind::Method || method.has_flag("static") || method.has_flag("private") {
+        !method.has_flag("static") && self.matching_super(id, in_scope, matches, self.catalog)
+    }
+
+    fn matching_super(
+        &self,
+        id: SymbolId,
+        in_scope: impl Fn(SymbolId) -> bool,
+        matches: impl Fn(&str) -> bool,
+        known: Option<&(dyn Fn(&str) -> bool + Sync)>,
+    ) -> bool {
+        let method = self.db.symbol(id);
+        if method.kind != Kind::Method || method.has_flag("private") {
             return false;
         }
-        if self.has_matching_override_base(id, |base| in_scope(base) && matches(&self.db.fqn(base)))
-        {
+        if self.has_matching_super_base(id, |base| in_scope(base) && matches(&self.db.fqn(base))) {
             return true;
         }
-        let (Some(known), Some(owner)) = (self.catalog, self.db.owner_type(id)) else {
+        let (Some(known), Some(owner)) = (known, self.db.owner_type(id)) else {
             return false;
         };
         if self.db.unit(id.file).lang != Lang::Java {
@@ -63,7 +111,7 @@ impl Resolver<'_> {
         let release = self.db.release(id.file);
         let actual = std::cell::OnceCell::new();
         let visible = |mut view: platform::View, raw| {
-            if !known(&view.name) || view.decl.methods(&method.name).next().is_none() {
+            if !known(&view.name) || view.decl.super_methods(&method.name).next().is_none() {
                 return false;
             }
             let params = actual.get_or_init(|| {
@@ -74,7 +122,10 @@ impl Resolver<'_> {
                     .collect::<Vec<_>>()
             });
             matches(&format!("{}.{}", view.name, method.name))
-                && view.overridden(&method.name, params, raw).next().is_some()
+                && view
+                    .matching_signatures(&method.name, params, raw, method.has_flag("static"))
+                    .next()
+                    .is_some()
         };
         // PsiClassImplUtil.getSuperTypes inserts Object when there is no
         // extends list, including for an interface. Follow the owner chain

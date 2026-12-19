@@ -241,3 +241,27 @@ fn nested_class_signatures_preserve_each_qualifiers_own_arguments() {
     assert!(ty.arguments.is_empty());
     assert_eq!(ty.to_string(), "java.util.TreeMap<K, V>.EntrySet");
 }
+
+#[test]
+fn protected_methods_are_available_only_for_super_signature_lookup() {
+    for release in [8, 17, 21, 25] {
+        let object = generics::class("java.lang.Object", Some(release)).unwrap();
+        assert!(object.methods("clone").next().is_none());
+        let clone = object.super_methods("clone").next().unwrap();
+        assert!(clone.signature().unwrap().inputs.is_empty());
+        assert_eq!(
+            clone.exceptions().collect::<Vec<_>>(),
+            ["java.lang.CloneNotSupportedException"]
+        );
+        let map = generics::class("java.util.LinkedHashMap", Some(release)).unwrap();
+        assert!(map.methods("removeEldestEntry").next().is_none());
+        let method = map.super_methods("removeEldestEntry").next().unwrap();
+        let entry = &method.signature().unwrap().inputs[0];
+        assert_eq!(entry.name, "java.util.Map.Entry");
+        assert_eq!(entry.arguments.len(), 2);
+        assert_eq!(
+            object.methods("toString").count(),
+            object.super_methods("toString").count()
+        );
+    }
+}

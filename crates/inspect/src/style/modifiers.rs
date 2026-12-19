@@ -1,14 +1,24 @@
 //! Modifier and field-level core Java inspections modeled after IDEA's
 //! `UnnecessaryModifierInspection`, `FinalStaticMethodInspection`,
 //! `FieldMayBeFinalInspection`, and `MissingSerialAnnotationInspection`.
-use super::warn;
+mod members;
+use super::{Checks, warn};
 use crate::Collector;
 use anyhow::Result;
 use rivo_java::Resolver;
 use tree_sitter::Node;
 
 pub(super) const UNNECESSARY_MODIFIER: &str = "UnnecessaryModifier";
-pub(super) const FINAL_STATIC_METHOD: &str = "FinalStaticMethod";
+const FINAL_STATIC_METHOD: &str = "FinalStaticMethod";
+const FINAL_PRIVATE_METHOD: &str = "FinalPrivateMethod";
+const FINAL_METHOD_IN_FINAL: &str = "FinalMethodInFinalClass";
+pub(super) const METHOD_RULES: [&str; 5] = [
+    FINAL_STATIC_METHOD,
+    FINAL_PRIVATE_METHOD,
+    FINAL_METHOD_IN_FINAL,
+    PROTECTED_IN_FINAL,
+    SAFE_VARARGS_REIFIABLE,
+];
 pub(super) const FIELD_MAY_BE_FINAL: &str = "FieldMayBeFinal";
 pub(super) const MISSING_SERIAL: &str = "MissingSerialAnnotation";
 pub(super) const PROTECTED_IN_FINAL: &str = "ProtectedMemberInFinalClass";
@@ -80,8 +90,7 @@ fn has_annotation_named(node: Node<'_>, text: &str, simple: &str) -> bool {
 }
 
 fn enclosing_type_kind(node: Node<'_>) -> Option<&'static str> {
-    let body = node.parent()?;
-    let owner = body.parent()?;
+    let owner = members::owner(node)?;
     match owner.kind() {
         "interface_declaration" | "annotation_type_declaration" => Some("interface"),
         "enum_declaration" => Some("enum"),
@@ -151,34 +160,23 @@ pub(super) fn check_type(
 
 pub(super) fn check_method(
     report: &mut Collector<'_>,
+    r: &Resolver<'_>,
+    file: u32,
     node: Node<'_>,
-    kind: &str,
     text: &str,
-    level: Option<u16>,
-    unnecessary: bool,
-    final_static: bool,
+    checks: &Checks,
 ) -> Result<()> {
+    let kind = node.kind();
+    let level = checks.level;
     let mods = modifier_nodes(node);
     if mods.is_empty() {
         return Ok(());
     }
     let parent_kind = enclosing_type_kind(node);
     let strictfp_redundant = level.is_some_and(|v| v >= 17);
-    let mut has_static = false;
-    let mut has_abstract = false;
-    let mut final_node = None;
-    let mut protected_node = None;
-
-    for &m in &mods {
-        let kw = &text[m.byte_range()];
-        match kw {
-            "static" => has_static = true,
-            "abstract" => has_abstract = true,
-            "final" => final_node = Some(m),
-            "protected" => protected_node = Some(m),
-            _ => {}
-        }
-        if unnecessary {
+    if checks.unnecessary_modifier {
+        for &m in &mods {
+            let kw = &text[m.byte_range()];
             let msg = match kw {
                 "strictfp" if strictfp_redundant => {
                     Some("Modifier 'strictfp' is redundant on Java 17 and later")
@@ -207,40 +205,8 @@ pub(super) fn check_method(
         }
     }
 
-    if final_static
-        && kind == "method_declaration"
-        && has_static
-        && !has_abstract
-        && let Some(m) = final_node
-    {
-        warn(
-            report,
-            node,
-            text,
-            m.start_byte(),
-            FINAL_STATIC_METHOD,
-            "'static' method declared 'final'".to_owned(),
-        )?;
-    }
-
-    // `ProtectedMemberInFinalClass`: `protected` constructor/non-overriding method inside a `final` class.
-    if let Some(m) = protected_node
-        && parent_kind == Some("class")
-        && enclosing_class_is_final(node, text)
-        && !has_annotation_named(node, text, "Override")
-        && report
-            .profile
-            .level(PROTECTED_IN_FINAL, crate::Severity::Warning)
-            .is_some_and(|s| s >= report.minimum)
-    {
-        warn(
-            report,
-            node,
-            text,
-            m.start_byte(),
-            PROTECTED_IN_FINAL,
-            "Class member declared 'protected' in 'final' class".to_owned(),
-        )?;
+    if checks.method_modifiers {
+        members::method(report, r, file, node, text, &mods, level)?;
     }
 
     // `SafeVarargsOnReifiableType`: `@SafeVarargs` on a method/constructor whose varargs
@@ -269,18 +235,6 @@ pub(super) fn check_method(
         )?;
     }
     Ok(())
-}
-
-fn enclosing_class_is_final(node: Node<'_>, text: &str) -> bool {
-    let Some(body) = node.parent() else {
-        return false;
-    };
-    let Some(cls) = body.parent().filter(|p| p.kind() == "class_declaration") else {
-        return false;
-    };
-    modifier_nodes(cls)
-        .iter()
-        .any(|m| &text[m.byte_range()] == "final")
 }
 
 fn last_spread_parameter(node: Node<'_>) -> Option<Node<'_>> {
@@ -339,6 +293,9 @@ pub(super) fn check_field(
     missing_serial: bool,
 ) -> Result<()> {
     let mods = modifier_nodes(node);
+    if let Some(&token) = mods.iter().find(|m| m.kind() == "protected") {
+        members::protected(report, r, file, node, text, token)?;
+    }
     let parent_kind = enclosing_type_kind(node);
     let mut has_private = false;
     let mut has_static = false;

@@ -61,6 +61,9 @@ pub struct Problem {
     pub column: usize,
     #[serde(skip)]
     through: Position,
+    /// Distinct PSI declarations may share a modifier and public range.
+    #[serde(skip)]
+    subject: Option<usize>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -262,7 +265,10 @@ impl<'a> Analyzer<'a> {
             )
         });
         report.problems.dedup_by(|a, b| {
-            a.description == b.description && a.line == b.line && a.column == b.column
+            a.subject == b.subject
+                && a.description == b.description
+                && a.line == b.line
+                && a.column == b.column
         });
         budget.check()?;
         Ok(report.problems)
@@ -301,6 +307,18 @@ impl Collector<'_> {
         default: Severity,
         id: Option<&str>,
         description: String,
+    ) {
+        self.add_from(at, through, default, id, description, None);
+    }
+
+    fn add_from(
+        &mut self,
+        at: Position,
+        through: Position,
+        default: Severity,
+        id: Option<&str>,
+        description: String,
+        subject: Option<usize>,
     ) {
         if self.problems.len() >= 1000 {
             return;
@@ -344,6 +362,7 @@ impl Collector<'_> {
             line: at.line,
             column: at.column,
             through,
+            subject,
         });
     }
 }

@@ -13,6 +13,7 @@ mod control;
 mod declarations;
 mod discarded;
 mod effects;
+mod final_members;
 mod guarded_reads;
 mod loops;
 mod nullability;
@@ -36,6 +37,23 @@ fn workspace(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, Arc<Engine>)>
     }
     let e = Engine::new(&[root.path().into()], Config::default())?;
     Ok((root, e))
+}
+
+fn at(rows: &[Value], id: &str) -> Vec<(u64, u64)> {
+    let mut positions = rows
+        .iter()
+        .filter(|d| d["inspectionId"] == id)
+        .map(|d| (d["line"].as_u64().unwrap(), d["column"].as_u64().unwrap()))
+        .collect::<Vec<_>>();
+    positions.sort_unstable();
+    positions
+}
+
+async fn findings_at_level(file: &str, code: &str, level: &str) -> Result<Vec<Value>> {
+    let (root, engine) = workspace(&[(&format!("{file}.java"), code)])?;
+    let misc = root.path().join(".idea/misc.xml");
+    fs::write(&misc, fs::read_to_string(&misc)?.replace("JDK_1_8", level))?;
+    findings(&engine, file, "warning").await
 }
 
 async fn findings(e: &Arc<Engine>, file: &str, level: &str) -> Result<Vec<Value>> {

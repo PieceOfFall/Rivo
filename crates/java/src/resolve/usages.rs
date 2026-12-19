@@ -74,6 +74,13 @@ impl Resolver<'_> {
     /// Checks override compatibility after projecting inherited type variables
     /// along the actual class path (e.g. Comparable<String>).
     pub fn overrides(&self, implementation: SymbolId, declaration: SymbolId) -> bool {
+        !self.db.symbol(implementation).has_flag("static")
+            && self.matches_super_method(implementation, declaration)
+    }
+
+    // A hierarchical signature can also represent a hidden static method.
+    // Ordinary usages and navigation only include true overrides.
+    fn matches_super_method(&self, implementation: SymbolId, declaration: SymbolId) -> bool {
         let db = self.db;
         let a = db.symbol(implementation);
         let b = db.symbol(declaration);
@@ -81,9 +88,9 @@ impl Resolver<'_> {
             || a.kind != Kind::Method
             || b.kind != Kind::Method
             || a.params.len() != b.params.len()
-            || [a, b]
-                .iter()
-                .any(|s| s.has_flag("private") || s.has_flag("static"))
+            || a.has_flag("private")
+            || b.has_flag("private")
+            || a.has_flag("static") != b.has_flag("static")
             || b.has_flag("final")
         {
             return false;
@@ -92,7 +99,7 @@ impl Resolver<'_> {
         else {
             return false;
         };
-        if sub == base {
+        if sub == base || (b.has_flag("static") && db.symbol(base).kind == Kind::Interface) {
             return false;
         }
         if db.symbol(base).kind != Kind::Interface
@@ -130,10 +137,18 @@ impl Resolver<'_> {
     pub(crate) fn has_matching_override_base(
         &self,
         method: SymbolId,
+        matches: impl FnMut(SymbolId) -> bool,
+    ) -> bool {
+        !self.db.symbol(method).has_flag("static") && self.has_matching_super_base(method, matches)
+    }
+
+    pub(super) fn has_matching_super_base(
+        &self,
+        method: SymbolId,
         mut matches: impl FnMut(SymbolId) -> bool,
     ) -> bool {
         let symbol = self.db.symbol(method);
-        if symbol.kind != Kind::Method || symbol.has_flag("private") || symbol.has_flag("static") {
+        if symbol.kind != Kind::Method || symbol.has_flag("private") {
             return false;
         }
         let Some(owner) = self.db.owner_type(method) else {
@@ -158,7 +173,7 @@ impl Resolver<'_> {
                     file: base.file,
                     local: local as u32,
                 };
-                if matches(target) && self.overrides(method, target) {
+                if matches(target) && self.matches_super_method(method, target) {
                     return true;
                 }
             }

@@ -1,0 +1,41 @@
+# 第十轮 Java 工具对照
+
+## 复核条件
+
+Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 25，独立配置、插件、用户目录和索引。项目使用 Temurin 21.0.13.1+2，英文消息。等待 MCP 无头服务器完成项目配置和索引，再通过回环地址上的 SSE 执行 direct 调用。Rivo 使用严格模式 stdio。比较时保留整个结构化返回值或文本块和错误标记，数组顺序、列号、签名和 Markdown 都参与比较。仅在单独计算诊断召回率时忽略排列顺序，按带重复次数的完整诊断匹配。
+
+参考包 `idea-2026.3.1.tar.gz` 的 SHA-256 为 `4c7d26bd9241e188f6a419c22d22ce08510fd0a769489573626987bed15ea4f5`。沿用[导航复核](navigation/verification.md)的 REA 7.1.0 归档和成员校验，按类名选取每次检查所需的类及其内部类。使用包内 Fernflower 跟踪调用关系，再用 javap 核对关键比较指令。本文用归档的 SHA-256 前 12 位标识来源。保留测试用例和条件，原始工程、录制、归档和反编译文本只在本地使用。
+
+## 未使用成员的搜索成本
+
+* `intellij.java.analysis.impl.jar`（`fd11dec28f82`）中 `UnusedSymbolUtil.processUsages` 对全局作用域查询成员名。若查询代价过大，public 或 protected 成员不再报告未使用。公开属性访问器还可能触发针对属性名的查询，按包含文件的作用域计算。调用者决定是否排除声明文件。另一个入口 `UnusedReturnValueLocalInspection.checkMethod`（`d0b43c839e01`）传入空的忽略文件，并要求引用位于无返回值需求的上下文。
+* `intellij.platform.indexing.impl.jar`（`13a0806c2226`）中 `PsiSearchHelperImpl.isCheapEnoughToSearch` 使用 `TextIndexQuery.fromWord`，查询所有上下文，先限定作用域再按虚拟文件计数。匿名处理器 `PsiSearchHelperImpl$2.process` 排除指定文件后累加文件数和文件长度。偏移 73 的 `if_icmpge` 和 84 的 `ifge` 在达到阈值时停止。默认阈值为 10 个文件和 524,288 字节，任一达到即返回 TOO_MANY_OCCURRENCES。
+* `JavaFilterLexer.advance`（`decc532f5e71`）也向索引提供注释和字符串中的词。同一文件重复出现的词不增加文件数。语义引用表无法替代这一步。候选文件只影响是否值得进一步分析，不直接证明某个重载被使用。
+* 在 IDEA 中给无调用方的公开方法增加 9、10、11 个只在注释里提到它的文件，只有第一种报告未使用。把命中的 4 个文件总长从 524,287 改到 524,288 字节，诊断由有变无。单文件重复 40 次仍然报告。源版本 `cdd23a2` 在 10 个文件时多报一条，比较条件为大于。对应[接口回归](../../crates/engine/tests/analysis/java_inspections/usage_cost.rs)还在同一个进程内改动 Java、文本、XML 和忽略规则。
+
+## 源码 Javadoc
+
+* `JavaDocInfoGenerator`（`decc532f5e71`）先处理注释和标签，再由 `HtmlToMarkdownConverter`（`1c6966fad65d`）通过 HTML 解析器回调生成文档。列表编号在入栈时分别从 0（项目符号）和 1（有序）开始。每层嵌套缩进四格，列表项保证换行，列表结束补段间隔。正文、继承说明和表格单元格都经过这些回调。转义文本和行内代码里的标签不能重新解析成列表。
+* `handleStartTag` 和 `handleEndTag` 在 PRE 处只改变保留空白的层数。CODE 在其中生成围栏，在外面生成行内反引号。空白来自文档内容，标签两侧不自行插入空格。原版把 `Code:<pre>x</pre>.` 输出为 `Code: x .`，IDEA 输出为 `Code:x.`。
+* `JavaDocUtil` 和 `PsiDocMethodOrFieldRef`（`894950f4c796`）分别处理目标与显示文本。无参数表时依次检查字段、内部类和同名方法。提供参数表时，普通类型按擦除后签名匹配，带参数化类型的引用需更严格地匹配。链接地址取目标声明的拥有类和擦除后的规范参数类型，保留可变参数。显示名由上下文能否解析到同一类决定。见[接口用例](../../crates/engine/tests/analysis/documentation/markup.rs)和[输入](../../tests/fixtures/navigation/javadoc/Series.java)。
+
+## 调用树的限定名与重写
+
+* Jackson 第 208 项的项目类与依赖的同名类都实现了一个接口。IDEA 选中项目方法，原版 Rivo 报出两个候选。检查 `CallHierarchyAnalyzer.resolveTargetPsiElements`（`1c6966fad65d`）可见限定名提供器、完整模式、按最后一个字面点切分的短模式独立运行。短模式的匹配标记为假，仍可能通过名称变体比较进入优先列表。详见[目标合并过程](navigation/call-target.md)。
+* `DefaultMethodNavigationContributor.processElementsWithName`（`decc532f5e71`）首先按模式选取方法。其 `hasSuperMethod` 在带点模式且注册项开启时保留重写。普通短模式在索引就绪时，排除有匹配且在搜索范围内父签名的非私有、非静态方法。此处使用层次签名而非方法的注解。首次分歧在 Rivo 补齐声明的阶段，限定查询直接进入窄范围的选择，短模式的竞争者未连接到依赖父类，导致判断为没有父方法。
+* 独立对照将同名类分别放入项目和带源码的库，改变哪一侧实现接口，并增加没有声明该方法的中间抽象类。库方法重写时 `local.Twin.status` 只返回本地实现。仅本地重写、双方均不重写、同名静态方法均保留歧义。`Twin.status` 和 `local.Twin#status` 也保留歧义。前者由完整模式命中，后者的短模式仍含所有者。见[公开调用测试](../../crates/engine/tests/analysis/calls/candidates/archives.rs)。
+
+### 词边界与索引键
+
+`TextIndexQuery.getWordEntries` 通过 `StringUtil.getWordsInStringLongestFirst`（`c54bc7c1665f`）按 Java 标识符组成字符切出查询词，每个词按区分大小写的模式生成一个键。默认 `IdIndexEntry.useStrongerHash` 为真，`toFileBasedIndexQueries` 在这个分支只检查 IdIndex。建表时 `IdDataConsumer.addOccurrence` 分别对 UTF-16 原文及逐个 char 转小写的结果做 Java 31 倍累加，散列相同的词指向同一候选文件。查询 `lowercase` 能命中 `LowerCase`，反向查询不一定命中。两个字符的 `Ea` 与 `FB`、`BB` 与 `Aa` 分别共用键，已用只在注释里写前者的 11 个文件确认。
+
+`JavaFilterLexer` 将标识符和字符字面量作为整段加入索引。注释和普通文本经 `IdTableBuilding.scanWords`，把 ASCII 数字、Java 标识符起始字符（去掉美元符号）作为词组成字符，长度超过 100 个 UTF-16 单元的词不加入。普通字符串的转义处理另由 `BaseFilterLexer` 传入开关。独立工程验证了代码中的 `price$usd` 不计入 `usd`，注释中的 `before$token$after` 计入 `token`，字符串内的非 ASCII 前缀不能当作分隔符。`PlainTextIdIndexer` 也走这一分词入口。特殊资源类型插件有独立的词法器，不能从纯文本的验证推及全部文件类型。
+
+## 成员修饰符
+
+对照分别用 JDK 21 的 Java 8、17、21 语言级别。原实现只看显式 final 类和方法的 Override 短名。去掉 Override、增加同名重载、隐藏父类静态方法、遮蔽 java.lang.SafeVarargs 以及引入解析失败的父类，能分离各个分支。
+
+* `ProtectedMemberInFinalClassInspection.checkMember`（`decc532f5e71`）访问每个字段及方法。首先检查类本身 final 且非 protected，再经 `IncompleteModelUtil.isHierarchyResolved` 检查所有可达父类型。非构造方法如有层次签名则跳过。`PsiSuperMethodImplUtil`（`894950f4c796`）合并可继承签名，包括父类同签名静态方法，排除私有方法和接口静态方法。泛型父类按实际类型替换。两个字段共用一个修饰符时，IDEA 的两个接口都保留两个相同位置的结果。
+* `PsiModifierListImpl` 给 record 和没有常量专属类体的 enum 隐式 final。后者在 `FinalMethodInFinalClassInspection` 内单独排除。这个检查定位每个显式 final，非静态且有 java.lang.SafeVarargs 时排除。`FinalPrivateMethodInspection` 仅在语言级别低于 9 时应用该注解例外。`FinalStaticMethodInspection` 与前两者独立。后两者还要求 `JavaPsiModifierUtil.isLegalModifierCombination` 成立。独立工程验证同一 private static final 方法同时收到三种提示，分别设置 SuppressWarnings 不互相影响。
+
+使用与旧表完全相同的 Temurin 25.0.5.1 和原生成器，先重现原表的 SHA-256。内置表的泛型声明原先只保留 public 方法，导致没有 Override 时找不到 Object.clone 等 protected 签名。增加仅供父签名使用的 P 行，连续两次从 ct.sym 生成同一份文件。逐个 ZIP 条目比对，去掉新增的 2,771 行后全部与原表字节相同。格式和校验值见[元数据](../../crates/java-se/data/README.md)。[接口复测](../../crates/engine/tests/analysis/java_inspections/final_members.rs)包括多层父类、参数化 Map.Entry、同名不同参数及不可解析的父类。

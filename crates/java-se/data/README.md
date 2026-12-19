@@ -18,7 +18,7 @@ The checked-in table was derived from [Eclipse Temurin](https://adoptium.net/) O
 | File | SHA-256 |
 |---|---|
 | lib/ct.sym | 9cd195ce99c96c3e0e9f22df37906a6a56bce37030574bb4ce00d3c399d942c0 |
-| java-se-8-25.zip | ad983dbebc186803b80685e9601a7ef60403ff5b90b9ca0cd153cdfecdf2aa9d |
+| java-se-8-25.zip | bb1cde1e51cfcab6ce2eaa066e294f7ed45d62b0b5dce5810e4af568a3bdd5ce |
 
 ## Format and scope
 
@@ -28,7 +28,7 @@ Each of 64 deflated text entries contains blank-line-separated groups. The first
 
 The separate `hierarchy.txt` entry encodes public ancestor reachability for 4,486 types. Each row starts with a qualified type name, its public availability mask and an incomplete-ancestry mask. Each remaining word pairs an ancestor's zero-based row number with the mask of releases where that relation holds. Masks are hexadecimal, with bit N set for release N. The graph follows package-private intermediate types when the input exposes them. Incomplete paths, unknown types and relationships that depend on an unspecified release provide no negative evidence. The 64 member shards and this hierarchy are byte-identical to the earlier 523,102-byte archive.
 
-The additional 64 entries under `types/` use the same class hash. Each class block stores release masks for its class or interface declaration and 38,372 distinct public method records. Of these, 4,246 are constructors and 5,464 have declared exceptions. An M row stores the static, abstract and varargs bits, the method name, and a JVM Signature attribute or descriptor. C and I rows hold the class signature or direct parents. An F row stores the static bit, field name and generic signature or erased descriptor. The 6,613 public field names on public classes include 6,400 static fields. Two fields in the Image I/O API have a raw array type on Java 8 and a generic array type from Java 9 onwards. Separate release masks preserve these differences in 6,615 rows. The complete archive occupies 1,059,906 bytes.
+The additional 64 entries under `types/` use the same class hash. Each class block stores release masks for its class or interface declaration and 38,372 distinct public method records. Of these, 4,246 are constructors and 5,464 have declared exceptions. An M row stores the static, abstract and varargs bits, the method name, and a JVM Signature attribute or descriptor. The 2,771 P rows store protected methods in the same format. Only super signature lookup reads them. Public method enumeration, field lookup and the public exception prefilter exclude these rows. C and I rows hold the class signature or direct parents. An F row stores the static bit, field name and generic signature or erased descriptor. The 6,613 public field names on public classes include 6,400 static fields. Two fields in the Image I/O API have a raw array type on Java 8 and a generic array type from Java 9 onwards. Separate release masks preserve these differences in 6,615 rows. The complete archive occupies 1,087,894 bytes.
 
 Lowercase `c` and `i` mark 11 non-public ancestors on public inheritance paths. Each record is limited to releases that actually reach it. The member resolver can follow those edges to read 85 public method and 40 field records, including StringBuilder's inherited substring methods. Top-level type lookup, constructor resolution and the public hierarchy exclude these types.
 
