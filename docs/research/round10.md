@@ -39,3 +39,11 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 * `PsiModifierListImpl` 给 record 和没有常量专属类体的 enum 隐式 final。后者在 `FinalMethodInFinalClassInspection` 内单独排除。这个检查定位每个显式 final，非静态且有 java.lang.SafeVarargs 时排除。`FinalPrivateMethodInspection` 仅在语言级别低于 9 时应用该注解例外。`FinalStaticMethodInspection` 与前两者独立。后两者还要求 `JavaPsiModifierUtil.isLegalModifierCombination` 成立。独立工程验证同一 private static final 方法同时收到三种提示，分别设置 SuppressWarnings 不互相影响。
 
 使用与旧表完全相同的 Temurin 25.0.5.1 和原生成器，先重现原表的 SHA-256。内置表的泛型声明原先只保留 public 方法，导致没有 Override 时找不到 Object.clone 等 protected 签名。增加仅供父签名使用的 P 行，连续两次从 ct.sym 生成同一份文件。逐个 ZIP 条目比对，去掉新增的 2,771 行后全部与原表字节相同。格式和校验值见[元数据](../../crates/java-se/data/README.md)。[接口复测](../../crates/engine/tests/analysis/java_inspections/final_members.rs)包括多层父类、参数化 Map.Entry、同名不同参数及不可解析的父类。
+
+## 泛型可变参数
+
+`PossibleHeapPollutionVarargsInspection` 的短名是 `SafeVarargsDetector`，抑制 ID 为 `unchecked`。`HeapPollutionVisitor` 检查 Java 7 及以后最后一个可变参数，排除带标准 SafeVarargs 的方法。根据 `JavaGenericsUtil.isReifiableType` 检查去掉省略号的元素类型，递归处理数组、类型变量、无界通配符及非静态内部类的外部类型。`PsiUtil.isAccessedForReading` 跳过圆括号，只将简单赋值左侧的直接引用视为纯写。独立样本中同名字段、数组元素赋值仍报告，读取参数再重新赋值时不报告。
+
+方法和构造器以名字为位置。record 的规范构造器如果只有隐式声明则定位 record 名，有显式或紧凑构造器则定位构造器名。反向检查 `SafeVarargsOnNonReifiableTypeInspection` 的实际短名含 Non，位置是参数类型。它只在 `GenericsUtil.isSafeVarargsNoOverridingCondition` 成立时检查带注解的可具体化元素类型，private 方法从 Java 9 开始符合该条件。原实现按少数类名识别类型，且在没有修饰符时提前返回。
+
+公开测试暴露了更早的分歧。合法的 `(names) = null` 和 `((names)) = null` 被 tree-sitter-java 当作错误，导致整份文件不再执行检查。在已有的二次解析入口中，仅当首次解析有错、左侧子树完整且为可赋值变量时，暂时用等宽空格屏蔽外层括号。只有全文件无语法错误才采纳，源码、换行和位置不变。单测覆盖字段、数组、非 ASCII 名字、字符串和非法左值。三组[公开回归](../../crates/engine/tests/analysis/java_inspections/varargs.rs)已通过。

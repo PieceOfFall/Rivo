@@ -23,6 +23,7 @@ mod strings;
 mod style;
 mod type_use;
 mod usage_cost;
+mod varargs;
 
 fn workspace(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, Arc<Engine>)> {
     let root = tempfile::tempdir()?;

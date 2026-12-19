@@ -59,6 +59,7 @@ pub(super) struct Checks {
     unnecessary_modifier: bool,
     method_modifiers: bool,
     protected_member: bool,
+    varargs: bool,
     field_may_be_final: bool,
     missing_serial: bool,
     diamond: bool,
@@ -130,6 +131,7 @@ impl Checks {
             unnecessary_modifier: enabled(modifiers::UNNECESSARY_MODIFIER),
             method_modifiers: modifiers::METHOD_RULES.into_iter().any(enabled),
             protected_member: enabled(modifiers::PROTECTED_IN_FINAL),
+            varargs: modifiers::VARARGS_RULES.into_iter().any(enabled),
             field_may_be_final: enabled(modifiers::FIELD_MAY_BE_FINAL),
             missing_serial: enabled(modifiers::MISSING_SERIAL),
             diamond: enabled(diamond::RULE),
@@ -188,6 +190,9 @@ impl Checks {
             }
         }
         match kind {
+            "spread_parameter" if self.varargs => {
+                modifiers::check_varargs(report, resolver, file, node, text, self.level)
+            }
             "binary_expression" => {
                 if self.sizes {
                     sizes::check(report, resolver, file, node, text)?;

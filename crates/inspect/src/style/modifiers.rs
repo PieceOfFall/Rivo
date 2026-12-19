@@ -2,27 +2,27 @@
 //! `UnnecessaryModifierInspection`, `FinalStaticMethodInspection`,
 //! `FieldMayBeFinalInspection`, and `MissingSerialAnnotationInspection`.
 mod members;
+mod varargs;
 use super::{Checks, warn};
 use crate::Collector;
 use anyhow::Result;
 use rivo_java::Resolver;
 use tree_sitter::Node;
+pub(super) use varargs::{RULES as VARARGS_RULES, check as check_varargs};
 
 pub(super) const UNNECESSARY_MODIFIER: &str = "UnnecessaryModifier";
 const FINAL_STATIC_METHOD: &str = "FinalStaticMethod";
 const FINAL_PRIVATE_METHOD: &str = "FinalPrivateMethod";
 const FINAL_METHOD_IN_FINAL: &str = "FinalMethodInFinalClass";
-pub(super) const METHOD_RULES: [&str; 5] = [
+pub(super) const METHOD_RULES: [&str; 4] = [
     FINAL_STATIC_METHOD,
     FINAL_PRIVATE_METHOD,
     FINAL_METHOD_IN_FINAL,
     PROTECTED_IN_FINAL,
-    SAFE_VARARGS_REIFIABLE,
 ];
 pub(super) const FIELD_MAY_BE_FINAL: &str = "FieldMayBeFinal";
 pub(super) const MISSING_SERIAL: &str = "MissingSerialAnnotation";
 pub(super) const PROTECTED_IN_FINAL: &str = "ProtectedMemberInFinalClass";
-pub(super) const SAFE_VARARGS_REIFIABLE: &str = "SafeVarargsOnReifiableType";
 
 fn modifier_nodes<'a>(node: Node<'a>) -> Vec<Node<'a>> {
     let mut cursor = node.walk();
@@ -209,74 +209,7 @@ pub(super) fn check_method(
         members::method(report, r, file, node, text, &mods, level)?;
     }
 
-    // `SafeVarargsOnReifiableType`: `@SafeVarargs` on a method/constructor whose varargs
-    // parameter has a primitive or non-parameterized reifiable element type (e.g. `int...`).
-    if has_annotation_named(node, text, "SafeVarargs")
-        && report
-            .profile
-            .level(SAFE_VARARGS_REIFIABLE, crate::Severity::Warning)
-            .is_some_and(|s| s >= report.minimum)
-        && let Some(spread) = last_spread_parameter(node)
-        && is_reifiable_spread_type(spread, text)
-    {
-        let mut c = spread.walk();
-        let at = spread
-            .named_children(&mut c)
-            .find(|n| n.kind() != "modifiers")
-            .map(|n| n.start_byte())
-            .unwrap_or_else(|| spread.start_byte());
-        warn(
-            report,
-            node,
-            text,
-            at,
-            SAFE_VARARGS_REIFIABLE,
-            "@SafeVarargs is not applicable to reifiable types".to_owned(),
-        )?;
-    }
     Ok(())
-}
-
-fn last_spread_parameter(node: Node<'_>) -> Option<Node<'_>> {
-    let params = node.child_by_field_name("parameters")?;
-    let mut c = params.walk();
-    params
-        .named_children(&mut c)
-        .filter(|n| n.kind() == "spread_parameter")
-        .last()
-}
-
-fn is_reifiable_spread_type(spread: Node<'_>, text: &str) -> bool {
-    let mut c = spread.walk();
-    for ch in spread.named_children(&mut c) {
-        if matches!(
-            ch.kind(),
-            "integral_type" | "floating_point_type" | "boolean_type"
-        ) {
-            return true;
-        }
-        if ch.kind() == "type_identifier" {
-            let raw = text[ch.byte_range()].trim();
-            if matches!(
-                raw,
-                "String"
-                    | "Object"
-                    | "Integer"
-                    | "Long"
-                    | "Double"
-                    | "Float"
-                    | "Boolean"
-                    | "Byte"
-                    | "Short"
-                    | "Character"
-                    | "Number"
-                    | "CharSequence"
-            ) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -8,7 +8,7 @@ pub(super) fn matches(part: &str, id: &str) -> bool {
         "EmptyStatementBody" => "StatementWithEmptyBody",
         "Deprecation" => "deprecation",
         "UnnecessaryReturn" => "UnnecessaryReturnStatement",
-        "UNCHECKED_WARNING" => "unchecked",
+        "UNCHECKED_WARNING" | "SafeVarargsDetector" => "unchecked",
         "UnusedDeclaration" => "unused",
         other => other,
     };
