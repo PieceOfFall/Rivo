@@ -12,7 +12,7 @@ pub fn syntax_tree(lang: Lang, src: &str, budget: &Budget) -> Result<Tree> {
     );
     let first = parse_once(lang, src, budget)?;
     if first.root_node().has_error()
-        && let Some(adjusted) = crate::recovery::retry(lang, src, &first)
+        && let Some(adjusted) = crate::recovery::retry(lang, src, &first, budget)?
         && let recovered = parse_once(lang, &adjusted, budget)?
         && !recovered.root_node().has_error()
     {
@@ -60,6 +60,8 @@ pub(crate) fn field<'a>(node: Node<'a>, kind: &str) -> Option<Node<'a>> {
 pub(crate) struct Extractor<'s> {
     pub src: &'s str,
     pub unit: Unit,
+    pub references: bool,
+    pub pending_doc: Option<(u32, u32, usize)>,
 }
 impl<'s> Extractor<'s> {
     pub fn text(&self, node: Node<'_>) -> &'s str {
@@ -108,6 +110,11 @@ impl<'s> Extractor<'s> {
             end_line: end.row as u32 + 1,
             end_column,
         };
+        let doc_deprecated = self.unit.lang == Lang::Java
+            && first.start_byte() < node.start_byte()
+            && self.src[first.start_byte()..node.start_byte()].contains("@deprecated")
+            && crate::javadoc::attached(&self.unit, self.src, node.start_byte(), None).is_some_and(
+                |doc| crate::javadoc::block_tags(&doc).any(|tag| tag.name == "deprecated"));
         Symbol {
             declaration,
             name: self.text(name).trim_matches('`').to_owned(),
@@ -120,30 +127,71 @@ impl<'s> Extractor<'s> {
             type_params: vec![],
             parents: vec![],
             annotations: vec![],
+            doc_deprecated,
             flags: vec![],
             value: Default::default(),
         }
     }
     pub fn add(&mut self, symbol: Symbol) -> u32 {
         let id = self.unit.symbols.len() as u32;
+        // A declaration can own a leading doc comment even though the
+        // comment was visited first. Dangling comments keep lexical scope.
+        if let Some((line, column, first)) = self.pending_doc.take()
+            && (
+                symbol.declaration.start_line,
+                symbol.declaration.start_column) == (line, column)
+        {
+            for site in &mut self.unit.doc_references[first..] {
+                site.context = Some(id);
+            }
+        }
         self.unit.symbols.push(symbol);
         id
     }
 }
 
+enum View {
+    Complete,
+    Declarations,
+    Callers,
+}
+
 pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
+    extract_unit(lang, source, budget, View::Complete)
+}
+
+/// A transient Java caller view after method selection. Never put this
+/// view in a project or declaration index used to locate a search target.
+pub fn parse_call_source(source: &str, budget: &Budget) -> Result<Unit> {
+    extract_unit(Lang::Java, source, budget, View::Callers)
+}
+
+/// Equivalent to parsing a source file then calling Unit::discard_references.
+/// Use only for declaration views. Attached sources used as callers need
+/// the reference model from [parse_call_source].
+pub fn parse_library(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
+    extract_unit(lang, source, budget, View::Declarations)
+}
+
+fn extract_unit(lang: Lang, source: &str, budget: &Budget, view: View) -> Result<Unit> {
     let tree = syntax_tree(lang, source, budget)?;
+    let references = !matches!(view, View::Declarations);
     let unit = Unit {
         lang,
         hash: *blake3::hash(source.as_bytes()).as_bytes(),
         package: String::new(),
+        module: None,
         imports: vec![],
         hidden_instance_members: false,
         binary_inners: Box::default(),
         binary_source: None,
         binary_version: None,
         binary_methods: Vec::new(),
-        owner_positions: if lang == Lang::Java {
+        doc_references: Vec::new(),
+        result_contexts: Vec::new(),
+        method_arguments: Vec::new(),
+        java_text: Vec::new(),
+        owner_positions: if lang == Lang::Java && !matches!(view, View::Callers) {
             crate::java::visits::index(tree.root_node(), source, budget)?
         } else {
             Box::default()
@@ -152,6 +200,7 @@ pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
         parameter_attrs: Default::default(),
         type_bounds: Default::default(),
         local_types: Vec::new(),
+        pattern_scopes: Default::default(),
         anonymous_sites: Default::default(),
         symbols: vec![],
         functions: Default::default(),
@@ -163,7 +212,12 @@ pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
         refs: vec![],
         diagnostics: vec![],
     };
-    let mut extract = Extractor { src: source, unit };
+    let mut extract = Extractor {
+        src: source,
+        unit,
+        references,
+        pending_doc: None,
+    };
     // Keep the parent alongside the declaration scope. Asking Tree-sitter
     // for Node::parent() on every visit walks from the root each time.
     struct Scope<'a> {
@@ -172,6 +226,7 @@ pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
         fields: std::ops::Range<usize>,
     }
     let mut stack = Vec::<Scope<'_>>::new();
+    let mut patterns = crate::java::patterns::Flow::default();
     let mut cursor = tree.walk();
     let mut steps = 0;
     'walk: loop {
@@ -205,14 +260,27 @@ pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
             let at = extract.at(node);
             extract.unit.diagnostics.push(Diagnostic { at, message });
         }
-        if let Some(parent) = stack.last()
+        if references
+            && let Some(parent) = stack.last()
             && matches!(node.kind(), "identifier" | "type_identifier")
         {
-            crate::uses::record(&mut extract, node, parent.node, owner);
+            crate::uses::record(
+                &mut extract,
+                node,
+                parent.node,
+                owner,
+                stack.iter().rev().skip(1).map(|ancestor| ancestor.node),
+            );
         }
         let before = extract.unit.symbols.len();
         let next = match lang {
-            Lang::Java => crate::java::visit(&mut extract, node, owner),
+            Lang::Java => crate::java::visit(
+                &mut extract,
+                node,
+                owner,
+                &mut patterns,
+                stack.iter().rev().map(|p| p.node),
+            ),
             Lang::Kotlin => crate::kotlin::visit(&mut extract, node, owner),
         };
         // A Java field declaration can contain multiple declarators.
@@ -225,7 +293,10 @@ pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
             } else {
                 0..0
             };
-            stack.push(Scope { node, owner: next, fields });
+            stack.push(Scope {
+                node,
+                owner: next,
+                fields });
         } else if !next_sibling(&mut cursor, &mut stack) {
             break;
         }
@@ -244,14 +315,45 @@ pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
         true
     }
 
+    patterns.finish(&mut extract.unit, budget)?;
     // A method reference is visited before any lambdas in its qualifier.
     extract
         .unit
         .functions
         .sort_unstable_by_key(|&(offset, _)| offset);
     extract.unit.functions.shrink_to_fit();
+    extract.unit.result_contexts.shrink_to_fit();
+    extract.unit.method_arguments.shrink_to_fit();
     if lang == Lang::Java && source.contains("\\u") {
         crate::java_identifiers::normalize(&mut extract.unit, budget)?;
     }
     Ok(extract.unit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transient_callers_keep_every_fact_except_target_search_positions() -> Result<()> {
+        let budget = Budget::seconds(10);
+        let fields = (0..800)
+            .map(|i| format!("int x{i};\n"))
+            .collect::<String>();
+        let text = format!(
+            "class Wide {{ {fields} /** See {{@link #end}} */ void end(Object x) {{
+                if (x instanceof String s) s.trim();
+                Runnable r = () -> x.toString();
+                new Object() {{ int n = x.hashCode(); }};
+            }} }}"
+        );
+        let mut full = parse(Lang::Java, &text, &budget)?;
+        let source = parse_call_source(&text, &budget)?;
+        let last = full.symbols.iter().find(|s| s.name == "end").unwrap();
+        assert!(full.owner_position(last.at.start).unwrap() >= crate::OWNER_VISIT_LIMIT);
+        assert!(source.owner_positions.is_empty());
+        full.owner_positions = Box::default();
+        assert_eq!(format!("{source:?}"), format!("{full:?}"));
+        Ok(())
+    }
 }

@@ -60,7 +60,7 @@ fn dimensions(x: &Extractor<'_>, node: Node<'_>, result: &mut TypeAnnotations) {
 /// Keep annotation paths and declaration offsets in their own structures.
 /// A Java type used for resolution or presentation has no annotation
 /// argument expressions, even when a value contains commas or brackets.
-pub(super) fn spelling(x: &Extractor<'_>, node: Node<'_>) -> String {
+pub(crate) fn spelling(x: &Extractor<'_>, node: Node<'_>) -> String {
     let source = x.text(node);
     if !source.contains(['@', '/']) {
         return source.to_owned();

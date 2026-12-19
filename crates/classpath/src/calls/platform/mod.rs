@@ -18,7 +18,7 @@ pub(super) enum Query {
     Member(CallKey),
     /// Include references to overridden SDK declarations, excluding
     /// calls on sibling implementations.
-    Contracts(Vec<SymbolId>),
+    Contracts(SymbolId, Vec<SymbolId>),
 }
 
 pub(super) struct Session {
@@ -159,20 +159,23 @@ impl Session {
             }
             Ok(())
         };
-        let contract = matches!(query, Query::Contracts(_));
+        let original = match query {
+            Query::Contracts(id, _) => Some(id),
+            _ => None,
+        };
         let keys: Vec<u32> = match query {
             Query::Member(CallKey::External(key)) => vec![key],
             Query::Member(CallKey::Symbol(id)) => graph.key(db, id).into_iter().collect(),
-            Query::Contracts(contracts) => contracts
+            Query::Contracts(_, contracts) => contracts
                 .into_iter()
                 .filter_map(|id| graph.key(db, id))
                 .collect(),
         };
-        for &key in &keys {
-            if let Some(&method) = graph.methods.get(key as usize) {
-                if contract {
-                    graph.contract(method, budget, &mut add)?;
-                } else {
+        if let Some(id) = original {
+            self.contracts(db, id, &keys, p, budget, &mut add)?;
+        } else {
+            for &key in &keys {
+                if graph.methods.get(key as usize).is_some() {
                     graph.visit(key, direction, budget, &mut add)?;
                 }
             }
@@ -193,7 +196,7 @@ impl Session {
             }
         }
         if direction == Direction::Incoming && self.catalog.sdk_sources && !keys.is_empty() {
-            self.append_sources(&keys, contract, p, budget, &mut result, bytes)?;
+            self.append_sources(&keys, original.is_some(), p, budget, &mut result, bytes)?;
         }
         Ok(result)
     }

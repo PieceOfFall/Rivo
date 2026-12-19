@@ -78,31 +78,47 @@ impl Resolver<'_> {
 }
 
 impl crate::Snapshot {
-    // The IDEA outgoing tree visits method bodies nested in a creation
-    // inside the enclosing method. Direct usage and change plans never do.
-    pub(in crate::resolve) fn is_callback_in(&self, member: SymbolId, target: SymbolId) -> bool {
-        if member == target || member.file != target.file {
+    /// Select the same body during classpath discovery and resolution.
+    /// The Java outgoing tree recursively visits local class bodies. A
+    /// direct usage search keeps the original lexical owner instead.
+    pub fn visits_outgoing_body(
+        &self,
+        target: SymbolId,
+        reference: &rivo_syntax::Reference,
+        strict: bool) -> bool {
+        let Some(mut current) = reference.owner() else {
+            return false
+        };
+        if current == target.local {
+            return true;
+        }
+        let unit = self.unit(target.file);
+        let kind = self.symbol(target).kind;
+        if !strict {
+            // Enhanced implicit constructors run instance field initializers.
+            let member = &unit.symbols[current as usize];
+            return kind.is_type()
+                && member.owner == Some(target.local)
+                && member.kind == Kind::Field
+                && !member.has_flag("static");
+        }
+        if unit.lang != Lang::Java || !kind.callable() || current < target.local {
             return false;
         }
-        let mut current = member;
-        for _ in 0..32 {
-            let Some(class) = self.owner_type(current) else {
+        for _ in 0..64 {
+            let Some(outer) = unit.symbols[current as usize]
+                .owner
+                .filter(|&o| o < current)
+            else {
                 return false;
             };
-            let decl = self.symbol(class);
-            if !decl.is_anonymous() {
-                return false;
-            }
-            let Some(outer) = decl.owner.filter(|&o| o < class.local) else {
-                return false;
-            };
-            current = SymbolId {
-                file: member.file,
-                local: outer,
-            };
-            if current == target {
+            if outer == target.local {
                 return true;
             }
+            if outer < target.local {
+                return false;
+            }
+            current = outer;
         }
         false
     }

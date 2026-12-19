@@ -6,7 +6,7 @@ use crate::{
 };
 use tree_sitter::Node;
 
-pub(crate) fn type_token(creation: Node<'_>) -> Option<Node<'_>> {
+pub fn type_token(creation: Node<'_>) -> Option<Node<'_>> {
     terminal_type(field(creation, "type")?)
 }
 
@@ -30,7 +30,7 @@ pub(super) fn declare(x: &mut Extractor<'_>, body: Node<'_>, owner: Option<u32>)
     let (base, call) = match parent.kind() {
         "object_creation_expression" => {
             let ty = field(parent, "type")?;
-            (x.text(ty).to_owned(), type_token(parent))
+            (super::type_annotations::spelling(x, ty), type_token(parent))
         }
         "enum_constant" => (x.unit.fqn(x.unit.enclosing_type(owner)?), None),
         _ => return None,

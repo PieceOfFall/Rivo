@@ -141,6 +141,9 @@ pub struct Symbol {
     pub parents: Vec<String>,
     pub type_params: Vec<String>,
     pub annotations: Vec<Annotation>,
+    /// A top-level @deprecated tag on the bound documentation comment.
+    /// This is independent of any annotation with a similar name.
+    pub doc_deprecated: bool,
     pub flags: Vec<String>,
     pub value: Expr,
 }
@@ -274,11 +277,30 @@ pub struct BinaryMethod {
     pub source: Option<u32>,
 }
 
+/// Non-code spans that need different word boundaries from Java identifiers.
+/// Offsets refer to the original bytes, including delimiters.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, Eq, PartialEq)]
+pub enum JavaText {
+    Comment,
+    String,
+    TextBlock,
+    Character,
+}
+
+/// Source names only. Resolving service types depends on the current set
+/// of project classes and the imports of this descriptor.
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct JavaModule {
+    pub exports: std::collections::BTreeSet<String>,
+    pub services: Vec<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Unit {
     pub lang: Lang,
     pub hash: [u8; 32],
     pub package: String,
+    pub module: Option<Box<JavaModule>>,
     pub imports: Vec<Import>,
     pub symbols: Vec<Symbol>,
     /// The ABI omits private fields and methods, but a class containing
@@ -298,12 +320,20 @@ pub struct Unit {
     /// declaration id. The source index never persists library signatures.
     #[serde(skip)]
     pub binary_methods: Vec<BinaryMethod>,
+    pub doc_references: Vec<crate::javadoc::DocReference>,
+    // Sparse call metadata keyed by identifier offsets in traversal order.
+    pub(crate) result_contexts: Vec<(u32, crate::ResultContext)>,
+    pub(crate) method_arguments: Vec<(u32, Box<[String]>)>,
+    pub(crate) java_text: Vec<(Range<u32>, JavaText)>,
     pub(crate) owner_positions: Box<[(u32, u32)]>,
     pub(crate) type_attrs: std::collections::BTreeMap<u32, TypeAnnotations>,
     pub(crate) parameter_attrs: std::collections::BTreeMap<u32, Vec<Annotation>>,
     pub(crate) type_bounds: std::collections::BTreeMap<u32, Vec<(String, String)>>,
     /// Declaration and exclusive end of the enclosing block (JLS 6.3).
     pub(crate) local_types: Vec<(u32, u32)>,
+    /// Disjoint regions where the result of a Java pattern is known.
+    /// Even a declaration with no reachable uses needs an empty entry.
+    pub(crate) pattern_scopes: std::collections::BTreeMap<u32, Box<[Range<u32>]>>,
     /// Terminal type identifier of a Java anonymous creation -> local type.
     pub(crate) anonymous_sites: std::collections::BTreeMap<u32, u32>,
     /// Target contexts are stored only for files containing functional expressions.
@@ -319,6 +349,10 @@ pub struct Unit {
     pub diagnostics: Vec<Diagnostic>,
 }
 impl Unit {
+    pub fn java_text(&self) -> &[(Range<u32>, JavaText)] {
+        &self.java_text
+    }
+
     /// Local class names have no canonical name. Sibling blocks may
     /// legally declare classes with identical enclosing names and members.
     pub fn local_type_at(&self, name: &str, at: u32) -> Option<u32> {
@@ -341,6 +375,44 @@ impl Unit {
         self.anonymous_sites.get(&type_start).copied()
     }
 
+    /// The base type and arguments are children of the anonymous class
+    /// in Java PSI, even though the arguments resolve in the outer scope.
+    pub fn in_anonymous_header(&self, owner: u32, offset: u32) -> bool {
+        if self.anonymous_sites.is_empty() {
+            return false;
+        }
+        // An argument can itself construct another anonymous class. Its
+        // body has a different owner and cannot hide a later argument.
+        let start = self.symbols[owner as usize].at.start.min(offset);
+        self.anonymous_sites
+            .range(start..=offset)
+            .rev()
+            .any(|(_, &id)| {
+                let class = &self.symbols[id as usize];
+                class.at.start > offset && class.owner == Some(owner)
+            })
+    }
+
+    pub fn is_pattern_variable(&self, id: u32) -> bool {
+        self.pattern_scopes.contains_key(&id)
+    }
+
+    pub fn pattern_variable_at(&self, at: u32) -> Option<u32> {
+        self.pattern_scopes
+            .keys()
+            .copied()
+            .find(|&id| self.symbols[id as usize].at.start == at)
+    }
+
+    /// Test lexical or flow scope at the reference, after name and owner match.
+    pub fn local_visible(&self, id: u32, at: u32) -> bool {
+        if let Some(regions) = self.pattern_scopes.get(&id) {
+            regions.iter().any(|region| region.contains(&at))
+        } else {
+            self.symbols[id as usize].extent.contains(&at)
+        }
+    }
+
     pub fn is_local_type(&self, id: u32) -> bool {
         self.local_types
             .binary_search_by_key(&id, |&(local, _)| local)
@@ -354,17 +426,23 @@ impl Unit {
             lang: Lang::Java,
             hash: *blake3::hash(bytes).as_bytes(),
             package,
+            module: None,
             symbols,
             hidden_instance_members: false,
             binary_inners: Box::default(),
             binary_source: None,
             binary_version: None,
             binary_methods: Vec::new(),
+            doc_references: Vec::new(),
+            result_contexts: Vec::new(),
+            method_arguments: Vec::new(),
+            java_text: Vec::new(),
             owner_positions: Box::default(),
             type_attrs: Default::default(),
             parameter_attrs: Default::default(),
             type_bounds: Default::default(),
             local_types: Vec::new(),
+            pattern_scopes: Default::default(),
             anonymous_sites: Default::default(),
             imports: vec![],
             functions: Default::default(),
@@ -473,9 +551,36 @@ impl Unit {
             .map(|n| &self.lookups[n].1)
     }
 
+    /// The syntactic context is immutable within a source snapshot. The
+    /// target interface of a lambda or reference is still resolved per use.
+    pub fn result_context(&self, reference: &Reference) -> crate::ResultContext {
+        use crate::ResultContext;
+        match reference.kind {
+            UseKind::MethodRef => ResultContext::Functional(reference.at.start),
+            UseKind::Call => self
+                .result_contexts
+                .binary_search_by_key(&reference.at.start, |entry| entry.0)
+                .map(|i| self.result_contexts[i].1)
+                .unwrap_or(ResultContext::Value),
+            _ => ResultContext::Value,
+        }
+    }
+
+    /// Explicit method type arguments belong to the invocation site, with
+    /// its own imports and lexical scope, independently of the receiver.
+    pub fn method_type_arguments(&self, at: u32) -> &[String] {
+        self.method_arguments
+            .binary_search_by_key(&at, |entry| entry.0)
+            .map(|i| self.method_arguments[i].1.as_ref())
+            .unwrap_or_default()
+    }
+
     /// Keep declarations from a source attachment without its internal call graph.
     pub fn discard_references(&mut self) {
         self.refs = Vec::new();
+        self.doc_references = Vec::new();
+        self.result_contexts = Vec::new();
+        self.method_arguments = Vec::new();
         self.lookups = Vec::new();
         self.simple_bodies = Vec::new();
         self.functions = Vec::new();
@@ -576,6 +681,15 @@ pub enum Expr {
     Operation(Box<crate::Operation>),
     /// A Java qualified this expression (JLS 15.8.4).
     EnclosingThis(arcstr::ArcStr),
+    /// An immediate superinterface or the enclosing class whose parent
+    /// is selected. Keep the super dispatch distinct from a type name.
+    QualifiedSuper(arcstr::ArcStr),
+}
+
+impl Expr {
+    pub fn is_super(&self) -> bool {
+        matches!(self, Self::Super | Self::QualifiedSuper(_))
+    }
 }
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum UseKind {

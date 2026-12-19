@@ -16,6 +16,7 @@ mod source;
 mod style;
 mod suppression;
 mod unused;
+mod variables;
 
 pub use flow::verify_java_method;
 pub use imports::unnecessary_imports;
@@ -61,6 +62,13 @@ pub struct Problem {
     pub column: usize,
     #[serde(skip)]
     through: Position,
+    /// A declaration visitor reports its descriptors together, after its
+    /// children. Its highlight ranges can start well before those children.
+    #[serde(skip)]
+    owner_end: Option<Position>,
+    /// Distinct PSI declarations may share a modifier and public range.
+    #[serde(skip)]
+    subject: Option<usize>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -192,7 +200,7 @@ impl<'a> Analyzer<'a> {
             index: self.index,
             project: self.project,
             problems: vec![],
-            comments: None,
+            suppressions: None,
             lines: Lines::new(&text),
             profile: &self.profile,
             minimum: level,
@@ -252,17 +260,23 @@ impl<'a> Analyzer<'a> {
             }
         }
         report.problems.sort_by_key(|p| {
+            let visit = p.owner_end.unwrap_or(p.through);
             (
                 p.severity != Severity::Error,
+                visit.line,
+                std::cmp::Reverse(p.owner_end.map_or(p.line, |_| 0)),
+                visit.column,
                 p.through.line,
-                std::cmp::Reverse(p.line),
                 p.through.column,
                 p.column,
                 p.severity,
             )
         });
         report.problems.dedup_by(|a, b| {
-            a.description == b.description && a.line == b.line && a.column == b.column
+            a.subject == b.subject
+                && a.description == b.description
+                && a.line == b.line
+                && a.column == b.column
         });
         budget.check()?;
         Ok(report.problems)
@@ -272,7 +286,7 @@ struct Collector<'a> {
     index: &'a Index,
     project: &'a Project,
     lines: Lines<'a>,
-    comments: Option<suppression::Comments>,
+    suppressions: Option<suppression::Scopes>,
     profile: &'a Profile,
     minimum: Severity,
     enhanced: bool,
@@ -302,6 +316,18 @@ impl Collector<'_> {
         id: Option<&str>,
         description: String,
     ) {
+        self.add_from(at, through, default, id, description, None);
+    }
+
+    fn add_from(
+        &mut self,
+        at: Position,
+        through: Position,
+        default: Severity,
+        id: Option<&str>,
+        description: String,
+        subject: Option<usize>,
+    ) {
         if self.problems.len() >= 1000 {
             return;
         }
@@ -309,7 +335,7 @@ impl Collector<'_> {
             let Some(level) = self.profile.level(id, default) else {
                 return;
             };
-            let suppressed = if let Some(scopes) = &self.comments {
+            let suppressed = if let Some(scopes) = &self.suppressions {
                 scopes.covers(&self.lines, at, id)
             } else {
                 self.lines
@@ -344,6 +370,8 @@ impl Collector<'_> {
             line: at.line,
             column: at.column,
             through,
+            owner_end: None,
+            subject,
         });
     }
 }

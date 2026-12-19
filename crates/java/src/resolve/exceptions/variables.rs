@@ -1,7 +1,7 @@
 //! A generic throws type is constrained by its declaration at a throw
 //! statement and by the selected method's argument substitutions at calls.
 use super::{Bindings, Resolver, display};
-use crate::{RefId, SymbolId, resolve::applicability::infer};
+use crate::{RefId, SymbolId};
 
 impl Resolver<'_> {
     pub(super) fn call_declarations(
@@ -61,7 +61,7 @@ impl Resolver<'_> {
         let args = self.arguments(call.file, self.db.reference(call));
         for (param, arg) in symbol.params.iter().zip(args) {
             let formal = self.ty(method.file, symbol.owner, &param.ty, &Bindings::new());
-            infer(symbol, &formal, &arg, &mut map);
+            self.infer_input(symbol, &formal, &arg, &mut map, self.db.release(call.file));
         }
         for ty in &mut declared {
             if symbol.type_params.contains(ty) {

@@ -40,23 +40,23 @@ impl Labels {
         let Some(loc) = catalog.location(&name) else {
             return Ok(None);
         };
-        let loc = if catalog.archives.roots[loc.root].sdk() {
+        let sdk = catalog.archives.roots[loc.root].sdk();
+        let loc = if sdk {
             catalog.attached_location(&name, loc, lookup.budget)?
-        } else if method.source.is_some() {
-            let Some(source) = binary.binary_source.as_deref().and_then(|n| catalog.get(n)) else {
-                return Ok(None);
-            };
-            source.clone()
         } else {
-            // No matching Java declaration. A compact index still needs
-            // the complete binary when this is the selected root.
+            // A source mirror supplies a navigation element, never the
+            // class used for dispatch. Only compact candidates need the
+            // rest of their class loaded after selection.
             if !self.compact {
                 return Ok(None);
             }
-            catalog.indexed_binary(&name, &loc).unwrap_or(loc)
+            let Some(binary) = catalog.indexed_binary(&name, &loc) else {
+                return Ok(None);
+            };
+            binary
         };
         if self.current.as_ref().is_none_or(|(prev, _)| prev != &loc) {
-            let Some(source) = catalog.call_declaration(
+            let Some(mut source) = catalog.call_declaration(
                 lookup.project,
                 &name,
                 loc.clone(),
@@ -66,6 +66,15 @@ impl Labels {
             else {
                 return Ok(None);
             };
+            if !sdk {
+                catalog.bind_mirror(
+                    lookup.project,
+                    &name,
+                    &mut source,
+                    &mut self.bytes,
+                    lookup.budget
+                )?;
+            }
             self.bytes += source.bytes;
             ensure!(
                 self.bytes <= MAX_READ,
@@ -76,8 +85,14 @@ impl Labels {
         let Some((_, source)) = &self.current else {
             return Ok(None);
         };
-        if let Some(local) = method.source {
-            return Ok(Some((source, SymbolId { file: 0, local })));
+        if !sdk {
+            let full = source.unit(0);
+            let selected = scope.symbol(id);
+            let hit = full.binary_methods.iter().find(|m| {
+                let s = &full.symbols[m.local as usize];
+                s.kind == selected.kind && s.name == selected.name && m.descriptor == *descriptor
+            });
+            return Ok(hit.map(|m| (source, SymbolId { file: 0, local: m.local })));
         }
         let signatures =
             Signatures::new(catalog, source.unit(0)).with_version(binary.binary_version);

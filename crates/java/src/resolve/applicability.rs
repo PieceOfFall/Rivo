@@ -1,8 +1,19 @@
 //! Type-variable inference and invocation applicability within a source overload set.
 use super::{Bindings, Resolver, SymbolId, Ty};
-use rivo_syntax::{Expr, Lang, Symbol};
+use rivo_syntax::{Expr, Lang, Reference, ResultContext, Symbol};
 
-type SourceArguments<'a> = Option<(u32, &'a [Expr])>;
+#[derive(Clone, Copy)]
+pub(super) struct SourceArguments<'a> {
+    pub file: u32,
+    pub expressions: &'a [Expr],
+    pub site: Option<&'a Reference>,
+}
+
+impl<'a> SourceArguments<'a> {
+    pub fn invocation(file: u32, r: &'a Reference) -> Self {
+        Self { file, expressions: &r.args, site: Some(r) }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Phase {
@@ -19,6 +30,33 @@ pub(super) struct Applicable {
 }
 
 impl Resolver<'_> {
+    /// Method arguments are resolved in the caller, prior to substituting
+    /// the signature in the declaration's own scope.
+    pub(super) fn bind_explicit<'a>(
+        &self,
+        file: u32,
+        r: &Reference,
+        names: impl ExactSizeIterator<Item = &'a str>,
+        map: &mut Bindings,
+    ) -> Option<bool> {
+        let types = self.db.unit(file).method_type_arguments(r.at.start);
+        if types.is_empty() || names.len() == 0 {
+            return Some(false);
+        }
+        if names.len() != types.len() {
+            return None;
+        }
+        for (name, text) in names.zip(types) {
+            let ty = self.checked_ty_at(file, r.owner(), text, r.at.start).ok()?;
+            if ty.unknown() || ty.primitive()
+                || ty.variance != rivo_java_se::generics::Variance::Exact {
+                return None;
+            }
+            map.insert(name.to_owned(), ty);
+        }
+        Some(true)
+    }
+
     pub(super) fn applicable(
         &self,
         id: SymbolId,
@@ -59,6 +97,17 @@ impl Resolver<'_> {
         let mut score = 0;
         let mut map = class_params.clone();
         map.retain(|name, _| !s.type_params.contains(name));
+        let explicit = if let Some(r) = source.site
+            && !s.type_params.is_empty()
+        {
+            self.bind_explicit(
+                source.file,
+                r,
+                s.type_params.iter().map(String::as_str),
+                &mut map)?
+        } else {
+            false
+        };
         let mut uncertain = false;
         for (i, actual) in args.iter().enumerate() {
             let formal = params.get(i).or_else(|| params.last())?;
@@ -67,16 +116,15 @@ impl Resolver<'_> {
             } else {
                 formal.ty.as_str()
             };
-            let mut target = self.ty(id.file, s.owner, text, &map);
-            if !s.type_params.is_empty() {
-                infer(s, &target, actual, &mut map);
-                target = self.ty(id.file, s.owner, text, &map);
+            let mut target = self.ty(id.file, Some(id.local), text, &map);
+            if !explicit && !s.type_params.is_empty() {
+                self.infer_input(s, &target, actual, &mut map, release);
+                target = self.ty(id.file, Some(id.local), text, &map);
             }
             if actual.name == "<lambda>"
-                && let Some((file, expressions)) = source
-                && self.db.unit(file).lang == Lang::Java
-                && let Some(Expr::Functional(offset)) = expressions.get(i)
-                && !self.possible_functional_target(file, *offset, &target, release)
+                && self.db.unit(source.file).lang == Lang::Java
+                && let Some(Expr::Functional(offset)) = source.expressions.get(i)
+                && !self.possible_functional_target(source.file, *offset, &target, release)
             {
                 return None;
             }
@@ -92,10 +140,20 @@ impl Resolver<'_> {
         // Erasure uses the leftmost bound only. Invocation applicability
         // requires all bounds after substituting every inferred variable.
         let unit = self.db.unit(id.file);
+        if !explicit
+            && !s.type_params.is_empty()
+            && let Some(r) = source.site
+            && matches!(
+                self.db.unit(source.file).result_context(r),
+                ResultContext::Standalone | ResultContext::Discarded
+            )
+        {
+            self.complete_bounds(id, &mut map);
+        }
         for var in &s.type_params {
             let Some(actual) = map.get(var) else { continue };
             for text in unit.upper_bounds(s, var) {
-                let bound = self.ty(id.file, s.owner, text, &map);
+                let bound = self.ty(id.file, Some(id.local), text, &map);
                 if self.conversion_at(actual, &bound, release).is_some() {
                     continue;
                 }
@@ -110,7 +168,7 @@ impl Resolver<'_> {
                 uncertain = true;
             }
         }
-        let mut result = self.ty(id.file, s.owner, &s.ty, &map);
+        let mut result = self.ty(id.file, Some(id.local), &s.ty, &map);
         if s.type_params.contains(&result.name) && !map.contains_key(&result.name) {
             result = Ty::default();
         }
@@ -121,10 +179,16 @@ impl Resolver<'_> {
             uncertain,
         })
     }
-}
-pub(super) fn infer(method: &Symbol, formal: &Ty, actual: &Ty, map: &mut Bindings) {
-    if method.type_params.contains(&formal.name) && !actual.unknown() {
-        // Match the parameter's explicit dimensions first. For T[] and
+    pub(super) fn infer_input(
+        &self,
+        method: &Symbol,
+        formal: &Ty,
+        actual: &Ty,
+        map: &mut Bindings,
+        release: Option<u16>) {
+        if method.type_params.contains(&formal.name) && !actual.unknown() && actual.name != "<null>"
+        {
+            // Match the parameter's explicit dimensions first. For T[] and
         // int[][], T is int[], itself a reference type. The substituted
         // parameter still goes through normal applicability checks.
         if let Some(dims) = actual.dims.checked_sub(formal.dims) {
@@ -134,9 +198,10 @@ pub(super) fn infer(method: &Symbol, formal: &Ty, actual: &Ty, map: &mut Binding
                 item.boxed()
             });
         }
-    } else if formal.name == actual.name {
-        for (f, a) in formal.args.iter().zip(&actual.args) {
-            infer(method, f, a, map);
+    } else if let Some(actual) = self.inference_input(formal, actual, release) {
+            for (f, a) in formal.args.iter().zip(&actual.args) {
+                self.infer_input(method, f, a, map, release);
+            }
         }
     }
 }

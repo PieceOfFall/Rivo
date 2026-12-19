@@ -17,6 +17,23 @@ pub(crate) struct Mirror {
 }
 
 impl Mirror {
+    pub fn method(
+        &self,
+        catalog: &Catalog,
+        name: &str,
+        kind: Kind,
+        descriptor: &str,
+    ) -> Option<u32> {
+        let unit = &self.file.unit;
+        let signatures = Signatures::new(catalog, unit).with_version(self.version);
+        unit.symbols.iter().position(|s| {
+            s.owner == Some(self.owner as u32)
+                && s.kind == kind
+                && s.name == name
+                && signatures.matches(s, descriptor)
+        }).map(|i| i as u32)
+    }
+
     pub fn lookup(
         project: &Project,
         db: &Catalog,
@@ -62,17 +79,16 @@ impl Mirror {
         let Some(target) = member else {
             return Some(unit.symbols[self.owner].declaration);
         };
-        let signatures = Signatures::new(catalog, unit).with_version(self.version);
+        if target.descriptor.starts_with('(') {
+            let id = self.method(catalog, target.name, Kind::Method, target.descriptor)?;
+            return Some(unit.symbols[id as usize].declaration);
+        }
         unit.symbols
             .iter()
             .find(|s| {
                 s.owner == Some(self.owner as u32)
                     && s.name == target.name
-                    && if target.descriptor.starts_with('(') {
-                        s.kind == Kind::Method && signatures.matches(s, target.descriptor)
-                    } else {
-                        matches!(s.kind, Kind::Field | Kind::Constant)
-                    }
+                    && matches!(s.kind, Kind::Field | Kind::Constant)
             })
             .map(|s| s.declaration)
     }

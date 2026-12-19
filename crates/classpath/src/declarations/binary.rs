@@ -1,5 +1,6 @@
 //! Turn actual field and method descriptors into a read-only declaration unit.
 //! No class loading, bytecode execution, javap or source generation.
+use super::View;
 use crate::classfile;
 use anyhow::{Result, ensure};
 use rivo_core::Budget;
@@ -37,6 +38,7 @@ fn symbol(name: &str, kind: Kind, flags: usize) -> Symbol {
         parents: vec![],
         type_params: vec![],
         annotations: vec![],
+        doc_deprecated: false,
         value: Default::default(),
     }
 }
@@ -143,14 +145,14 @@ fn member_with_descriptor(
     })
 }
 
-pub(super) fn unit(fqn: &str, bytes: &[u8], budget: &Budget) -> Result<Unit> {
-    parse_unit(fqn, bytes, budget, false, None)
+pub(super) fn unit(fqn: &str, bytes: &[u8], view: View, budget: &Budget) -> Result<Unit> {
+    parse_unit(fqn, bytes, budget, view, None)
 }
 
 /// Private methods and generated enum constructors can be navigation
 /// targets. They remain outside the binding and completion view.
 pub(crate) fn call_unit(fqn: &str, bytes: &[u8], budget: &Budget) -> Result<Unit> {
-    parse_unit(fqn, bytes, budget, true, None)
+    parse_unit(fqn, bytes, budget, View::CallTarget, None)
 }
 
 /// Only signatures competing for a slot enter the temporary name index.
@@ -160,14 +162,14 @@ pub(crate) fn call_index(
     budget: &Budget,
     pattern: &CallPattern<'_>,
 ) -> Result<Unit> {
-    parse_unit(fqn, bytes, budget, true, Some(pattern))
+    parse_unit(fqn, bytes, budget, View::CallTarget, Some(pattern))
 }
 
 fn parse_unit(
     fqn: &str,
     bytes: &[u8],
     budget: &Budget,
-    call_scope: bool,
+    view: View,
     pattern: Option<&CallPattern<'_>>,
 ) -> Result<Unit> {
     let (header, fields, details) = classfile::view::parse(bytes)?;
@@ -175,6 +177,7 @@ fn parse_unit(
         header.name.replace(['/', '$'], ".") == fqn,
         "Class and archive entry disagree"
     );
+    let call_scope = view != View::Binding;
     let source = if call_scope {
         header.source_class()
     } else {
@@ -188,7 +191,12 @@ fn parse_unit(
     } else {
         Kind::Class
     };
-    let mut ty = symbol(name, kind, header.flags);
+    let flags = if view == View::Documentation {
+        details.inner_flags.unwrap_or(header.flags)
+    } else {
+        header.flags
+    };
+    let mut ty = symbol(name, kind, flags);
     let superclass = header.parents.first().copied();
     ty.parents = header
         .parents
@@ -229,7 +237,10 @@ fn parse_unit(
         }
         if item.flags & 2 != 0 {
             unit.hidden_instance_members |= item.flags & 8 == 0 && item.name != "<init>";
-            if !call_scope || (pattern.is_none() && !item.descriptor.starts_with('(')) {
+            if view != View::Documentation
+                && (view != View::CallTarget
+                    || (pattern.is_none() && !item.descriptor.starts_with('(')))
+            {
                 continue;
             }
         }
@@ -249,6 +260,14 @@ fn parse_unit(
             throws,
         }) = member_with_descriptor(&item, name, &visible)
         {
+            // Retain the type of an evaluable compiled initializer. A
+            // source reference to the constant reads its value separately.
+            if view == View::Documentation && s.kind == Kind::Field
+                && let Some(index) = info.constant
+                && details.non_finite(index, item.descriptor).is_none()
+            {
+                s.value = rivo_syntax::Expr::Typed(s.ty.as_str().into());
+            }
             let mut inferred = Vec::new();
             classfile::names::assign_visible(&mut s, info, hidden, |index| {
                 if call_scope {

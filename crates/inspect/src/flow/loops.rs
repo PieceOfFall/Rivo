@@ -35,7 +35,7 @@ impl<'tree> Inputs<'tree> {
         match n.kind() {
             "identifier" => {
                 let name = flow.raw(n);
-                if flow.lookup(name).is_none() {
+                if flow.lookup(name, n.start_byte()).is_none() {
                     return false;
                 }
                 if !self.reads.iter().any(|m| flow.raw(*m) == name) {
@@ -53,7 +53,7 @@ impl<'tree> Inputs<'tree> {
                 n.child_by_field_name("field")
                     .is_some_and(|f| flow.raw(f) == "length")
                     && flow
-                        .lookup(flow.raw(base))
+                        .lookup(flow.raw(base), base.start_byte())
                         .is_some_and(|s| flow.locals[s].ty.trim_end().ends_with("[]"))
                     && self.collect(flow, base, depth + 1)
             }

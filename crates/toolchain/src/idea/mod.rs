@@ -75,6 +75,23 @@ fn visible(
     Ok(sets)
 }
 
+/// Production modules reachable from a source set, in the same compile
+/// scope used for class paths and exported library dependencies.
+pub fn compile_modules(
+    model: &ProjectModel,
+    module: &str,
+    tests: bool,
+    budget: &Budget,
+) -> Result<BTreeSet<String>> {
+    let root = SourceSet {
+        module: module.to_owned(),
+        tests };
+    Ok(visible(model, &root, false, budget)?
+        .into_iter()
+        .map(|s| s.module)
+        .collect())
+}
+
 pub(crate) fn compile_paths(
     p: &Project,
     model: &ProjectModel,

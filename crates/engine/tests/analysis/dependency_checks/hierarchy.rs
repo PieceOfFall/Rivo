@@ -173,3 +173,42 @@ async fn incoming_queries_still_resolve_arguments_supplied_by_a_binary_dependenc
     }
     Ok(())
 }
+
+// The leaf file does not directly import or name the binary class. Its
+// parent resolves the dependency using the parent's own import scope.
+#[tokio::test]
+async fn member_inspections_follow_source_parents_into_the_active_jar() -> Result<()> {
+    let Some(home) = rivo_toolchain::jdk::java_home() else {
+        return Ok(())
+    };
+    let temp = tempfile::tempdir()?;
+    library(&home, &temp.path().join("lib/storage.jar"), "Exception")?;
+    let source = r#"package client;
+final class Leaf extends Middle {
+    protected String data;
+    protected void configure(String name) {data=name;}
+    protected void configure(int count) {}
+}
+"#;
+    fs::write(temp.path().join("Leaf.java"), source)?;
+    let base = temp.path().join("Middle.java");
+    for (import, parent, expected) in [
+        ("ext.*", "Storage", vec![3, 5]),
+        ("ext.Storage", "Storage", vec![3, 5]),
+        ("ext.*", "Missing", vec![]),
+    ] {
+        fs::write(&base, format!(
+            "package client; import {import}; class Middle extends {parent} {{}}"
+        ))?;
+        let e = open(temp.path())?;
+        let out = e.call("get_file_problems",
+            json!({"filePath":"Leaf.java", "errorsOnly":false}), Default::default()).await?;
+        let actual = out["errors"].as_array().unwrap().iter()
+            .filter(
+                |row| row["description"] == "Class member declared 'protected' in 'final' class"
+            )
+            .map(|row| row["line"].as_u64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(actual, expected, "{import} {parent}: {out}");
+    }
+    Ok(())
+}

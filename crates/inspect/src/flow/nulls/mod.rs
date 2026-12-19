@@ -140,7 +140,7 @@ impl Flow<'_> {
     fn slot(&self, n: Node<'_>) -> Option<usize> {
         let n = bare(n);
         if n.kind() == "identifier" {
-            self.lookup(self.raw(n))
+            self.lookup(self.raw(n), n.start_byte())
         } else {
             None
         }

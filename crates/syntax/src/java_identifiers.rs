@@ -5,6 +5,22 @@ use crate::{Expr, Unit};
 use anyhow::Result;
 use rivo_core::Budget;
 use std::borrow::Cow;
+use icu_properties::{
+    CodePointMapData,
+    props::{GeneralCategory as Category, GeneralCategoryGroup}};
+
+/// Character.isJavaIdentifierStart on an entire code point.
+pub fn java_identifier_start(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphabetic() || matches!(c, '_' | '$');
+    }
+    let category = CodePointMapData::<Category>::new().get(c);
+    GeneralCategoryGroup::Letter.contains(category)
+        || matches!(
+            category,
+            Category::CurrencySymbol | Category::ConnectorPunctuation | Category::LetterNumber
+        )
+}
 
 pub fn java_keyword(name: &str) -> bool {
     const KEYWORDS: &str = "abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile while true false null";
@@ -102,7 +118,7 @@ fn decode(value: &mut String) {
 
 fn expression(expr: &mut Expr) {
     match expr {
-        Expr::Typed(ty) | Expr::EnclosingThis(ty) => {
+        Expr::Typed(ty) | Expr::EnclosingThis(ty) | Expr::QualifiedSuper(ty) => {
             if let Cow::Owned(s) = java_identifier(ty) {
                 *ty = s.into()
             }
@@ -117,6 +133,11 @@ fn expression(expr: &mut Expr) {
 
 pub(super) fn normalize(unit: &mut Unit, budget: &Budget) -> Result<()> {
     decode(&mut unit.package);
+    for site in &mut unit.doc_references {
+        if let Cow::Owned(normalized) = java_identifier(&site.text) {
+            site.text = normalized.into_boxed_str();
+        }
+    }
     for import in &mut unit.imports {
         decode(&mut import.path);
     }

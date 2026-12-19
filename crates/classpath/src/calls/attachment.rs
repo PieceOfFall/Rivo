@@ -138,7 +138,7 @@ impl Catalog {
         let view = if query.is_some() {
             View::CallTarget
         } else {
-            View::Binding
+            View::CallBinding
         };
         let source = self
             .archives

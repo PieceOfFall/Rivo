@@ -57,7 +57,9 @@ pub(super) struct Checks {
     arrays: bool,
     characters: bool,
     unnecessary_modifier: bool,
-    final_static_method: bool,
+    method_modifiers: bool,
+    protected_member: bool,
+    varargs: bool,
     field_may_be_final: bool,
     missing_serial: bool,
     diamond: bool,
@@ -66,6 +68,7 @@ pub(super) struct Checks {
     javadoc_dangling: bool,
     javadoc_blank_lines: bool,
     javadoc_ref: bool,
+    doc_links: Option<rivo_classpath::DocLinks>,
     field_can_be_local: bool,
     default_anno_param: bool,
     wrapper_primitive: bool,
@@ -90,12 +93,19 @@ pub(super) struct Checks {
 }
 
 impl Checks {
-    pub(super) fn new(report: &Collector<'_>, text: &str, level: Option<u16>) -> Option<Self> {
+    pub(super) fn new(
+        report: &Collector<'_>,
+        text: &str,
+        level: Option<u16>,
+        has_doc_refs: bool
+    ) -> Option<Self> {
         let javadoc_ref = report
             .profile
             .level(javadoc::REFERENCE, Severity::Error)
             .is_some_and(|severity| severity >= report.minimum);
-        if report.minimum == Severity::Error && !report.profile.promotes_warnings() && !javadoc_ref
+        if report.minimum == Severity::Error && !report
+            .profile
+            .promotes_warnings() && !javadoc_ref && !has_doc_refs
         {
             return None;
         }
@@ -127,7 +137,9 @@ impl Checks {
             arrays: enabled(ARRAY),
             characters: enabled(CHARACTERS) && !text.is_ascii(),
             unnecessary_modifier: enabled(modifiers::UNNECESSARY_MODIFIER),
-            final_static_method: enabled(modifiers::FINAL_STATIC_METHOD),
+            method_modifiers: modifiers::METHOD_RULES.into_iter().any(enabled),
+            protected_member: enabled(modifiers::PROTECTED_IN_FINAL),
+            varargs: modifiers::VARARGS_RULES.into_iter().any(enabled),
             field_may_be_final: enabled(modifiers::FIELD_MAY_BE_FINAL),
             missing_serial: enabled(modifiers::MISSING_SERIAL),
             diamond: enabled(diamond::RULE),
@@ -136,6 +148,7 @@ impl Checks {
             javadoc_dangling: enabled(javadoc::DANGLING),
             javadoc_blank_lines: enabled(javadoc::BLANK_LINES),
             javadoc_ref,
+            doc_links: None,
             field_can_be_local: enabled(field_local::RULE),
             default_anno_param: enabled(annotations::RULE),
             wrapper_primitive: enabled(wrapper::RULE),
@@ -186,6 +199,12 @@ impl Checks {
             }
         }
         match kind {
+            "modifiers" if self.protected_member => {
+                modifiers::protected(report, resolver, file, node, text, classpath)
+            }
+            "spread_parameter" if self.varargs => {
+                modifiers::check_varargs(report, resolver, file, node, text, self.level)
+            }
             "binary_expression" => {
                 if self.sizes {
                     sizes::check(report, resolver, file, node, text)?;
@@ -262,7 +281,7 @@ impl Checks {
                 if self.field_can_be_local
                     && matches!(kind, "class_declaration" | "enum_declaration")
                 {
-                    field_local::check_class(report, node, text)?;
+                    field_local::check_class(report, resolver, file, node, text)?;
                 }
                 Ok(())
             }
@@ -270,19 +289,12 @@ impl Checks {
             | "constructor_declaration"
             | "annotation_type_element_declaration"
                 if self.unnecessary_modifier
-                    || self.final_static_method
+                    || self.method_modifiers
                     || self.wrapper_primitive
                     || self.class_escapes =>
             {
-                if self.unnecessary_modifier || self.final_static_method {
-                    modifiers::check_method(
-                        report,
-                        node,
-                        kind,
-                        text,
-                        self.level,
-                        self.unnecessary_modifier,
-                        self.final_static_method,
+                if self.unnecessary_modifier || self.method_modifiers {
+                    modifiers::check_method(report, resolver, file, node, text, self,
                     )?;
                 }
                 if self.class_escapes && kind != "annotation_type_element_declaration" {
@@ -309,7 +321,8 @@ impl Checks {
                     || self.class_escapes
                     || self.static_init_subclass =>
             {
-                if self.unnecessary_modifier || self.field_may_be_final || self.missing_serial {
+                if self.unnecessary_modifier || self.protected_member
+                    || self.field_may_be_final || self.missing_serial {
                     modifiers::check_field(
                         report,
                         resolver,
@@ -339,21 +352,9 @@ impl Checks {
                     || self.javadoc_link
                     || self.javadoc_dangling
                     || self.javadoc_blank_lines
-                    || self.javadoc_ref =>
+                    || self.javadoc_ref || !resolver.db.unit(file).doc_references.is_empty() =>
             {
-                javadoc::check_comment(
-                    report,
-                    resolver,
-                    classpath,
-                    file,
-                    node,
-                    text,
-                    self.javadoc_decl,
-                    self.javadoc_link,
-                    self.javadoc_dangling,
-                    self.javadoc_blank_lines,
-                    self.javadoc_ref,
-                )
+                javadoc::check_comment(report, resolver, classpath, file, node, text, self)
             }
             "method_invocation"
                 if self.strings

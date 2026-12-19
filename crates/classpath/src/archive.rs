@@ -151,6 +151,17 @@ impl Set {
             .with_context(|| format!("Archive entry not found: {}", loc.entry))
     }
     pub fn optional(&self, loc: &Location, budget: &Budget) -> Result<Option<Vec<u8>>> {
+        self.with_entry(loc, budget, |jar| read(jar, &loc.entry, budget))
+    }
+    pub fn contains(&self, loc: &Location, budget: &Budget) -> Result<bool> {
+        Ok(self.with_entry(loc, budget, |_| Ok(()))?.is_some())
+    }
+    fn with_entry<T>(
+        &self,
+        loc: &Location,
+        budget: &Budget,
+        access: impl FnOnce(&mut Archive) -> Result<T>,
+    ) -> Result<Option<T>> {
         budget.check()?;
         validate(&loc.entry)?;
         let mut cache = self
@@ -168,7 +179,7 @@ impl Set {
         if jar.index_for_name(&loc.entry).is_none() {
             return Ok(None);
         }
-        read(jar, &loc.entry, budget).map(Some)
+        access(jar).map(Some)
     }
     pub fn archive_entry(&self, path: &Path, entry: &str) -> Option<Location> {
         self.roots

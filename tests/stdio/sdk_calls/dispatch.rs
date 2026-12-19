@@ -131,3 +131,166 @@ fn a_bare_inherited_call_uses_the_base_declaration_in_other_branches() -> Result
     assert_eq!(other.matches("treePath=[\"").count(), 3, "{other}");
     Ok(())
 }
+
+#[test]
+fn project_overrides_use_sdk_receiver_types_before_counting_inherited_sites() -> Result<()> {
+    let Some(home) = std::env::var_os("JAVA_HOME") else {
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    let sdk = fixture::Sdk::new(Path::new(&home), dir.path())?;
+    sdk.install_source(
+        "Family.java",
+        include_str!("../../fixtures/navigation/call-sdk-views/Family.java"),
+    )?;
+    let app = dir.path().join("app");
+    fs::create_dir(&app)?;
+    fs::write(
+        app.join("Client.java"),
+        include_str!("../../fixtures/navigation/call-sdk-views/Client.java"),
+    )?;
+    let mut client = sdk.start(&app)?;
+    for (i, (class, expected, calls)) in [
+        ("Fixed", "bare both branch many mid parent root rootParam self", 1),
+        (
+            "Open",
+            "any bare base both branch generic many mid other parent root rootParam self throughThis wrong",
+            2
+        ),
+        ("Via", "any branch generic many mid other root rootParam wrong", 2),
+        (
+            "Raw",
+            "any bare base both branch generic many mid other parent root rootParam self throughThis wrong",
+            2
+        ),
+        ("Fixed", "bare both branch many mid parent root rootParam self", 1)
+    ].iter().enumerate() {
+        let tree = incoming(&mut client, 2 + i as i32, &format!("local.{class}.amount"), &[])?;
+        let actual: Vec<_> = tree.lines().skip(1)
+            .filter_map(|l| l.split_once('(')?.0.split_whitespace().last()).collect();
+        assert_eq!(actual, expected.split_whitespace().collect::<Vec<_>>(), "{tree}");
+        assert_eq!(tree.matches("2 usages").count(), *calls - 1, "{tree}");
+        if *calls == 2 {
+            assert!(tree.lines().any(|l| l.contains("many(") && l.contains("2 usages")), "{tree}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn inherited_class_methods_and_refined_interfaces_resolve_before_searching_sdk_roots() -> Result<()> {
+    let Some(home) = std::env::var_os("JAVA_HOME") else {
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    let sdk = fixture::Sdk::new(Path::new(&home), dir.path())?;
+    sdk.install_source(
+        "Tree.java",
+        include_str!("../../fixtures/navigation/call-sdk-selection/Tree.java"),
+    )?;
+    let app = dir.path().join("app");
+    fs::create_dir(&app)?;
+    fs::write(
+        app.join("Client.java"),
+        include_str!("../../fixtures/navigation/call-sdk-selection/Client.java"),
+    )?;
+    let mut client = sdk.start(&app)?;
+    for (i, (class, expected)) in [
+        ("local.Fixed", "base both combo parent plain root same"),
+        ("local.Other", "combo*2 root side"),
+        ("local.Via", "combo dual mid root typed"),
+        (
+            "local.Open",
+            "base both*2 combo*2 explicitBase mid parent plain root same"),
+        (
+            "sample.Tree.Mid",
+            "bound*2 combo*3 dual*2 mid*2 root typed*2"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let tree = incoming(&mut client, 2 + i as i32, &format!("{class}.amount"), &[])?;
+        let actual: Vec<_> = tree
+            .lines()
+            .skip(1)
+            .filter_map(|l| {
+                let name = l.split_once('(')?.0.split_whitespace().last()?;
+                let suffix = l
+                    .split_once(" usages")
+                    .and_then(|(start, _)| start.rsplit_once('['))
+                    .map(|(_, count)| format!("*{count}"))
+                    .unwrap_or_default();
+                Some(format!("{name}{suffix}"))
+            })
+            .collect();
+        assert_eq!(&actual.join(" "), expected, "{tree}");
+    }
+    Ok(())
+}
+#[test]
+fn implicit_object_contracts_include_interface_redeclarations_but_skip_overloads() -> Result<()> {
+    check_object_contracts(false)
+}
+
+#[test]
+fn object_contracts_reach_the_same_qualifiers_in_attached_library_sources() -> Result<()> {
+    check_object_contracts(true)
+}
+
+fn check_object_contracts(dependency: bool) -> Result<()> {
+    let Some(home) = std::env::var_os("JAVA_HOME") else {
+        return Ok(())
+    };
+    let dir = tempfile::tempdir()?;
+    let sdk = fixture::Sdk::new(Path::new(&home), dir.path())?;
+    let app = dir.path().join("app");
+    sdk.install_object(dependency.then_some(app.as_path()))?;
+    let source = if dependency {
+        app.join("src")
+    } else {
+        app.clone()
+    };
+    fs::create_dir_all(&source)?;
+    fs::write(
+        source.join("Client.java"),
+        include_str!("../../fixtures/navigation/call-sdk-object/Client.java"))?;
+    let mut client = sdk.start(&app)?;
+    let equals = "aaaBoth aaaImplicit aaaInline aaaOnly aaaReference aaaRepeated aaaVariable";
+    for (i, (name, expected)) in [
+        ("Bare.equals", equals),
+        ("Bare.hashCode", "aaaHash"),
+        ("Bare.toString", "aaaString"),
+        ("Child.equals", equals),
+        ("ReDeclare.equals", equals),
+        ("ViaInterface.equals", equals),
+        ("Overload.equals", ""),
+        ("Overload.hashCode", ""),
+        ("Overload.toString", ""),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let tree = incoming(&mut client, 2 + i as i32, &format!("check.{name}"), &[])?;
+        let actual: Vec<_> = tree
+            .lines()
+            .skip(1)
+            .filter_map(|l| l.split_once('(')?.0.split_whitespace().last())
+            .collect();
+        assert_eq!(&actual.join(" "), expected, "{name}: {tree}");
+        if dependency && !expected.is_empty() {
+            assert!(
+                tree.contains("deps/api-sources.jar!/sample/Aaa.java"),
+                "{tree}"
+            );
+        }
+        assert_eq!(
+            tree.matches("usages").count(),
+            usize::from(*expected == equals),
+            "{tree}"
+        );
+        if *expected == equals {
+            assert!(tree.contains("aaaRepeated(Object) [2 usages"), "{tree}");
+        }
+    }
+    Ok(())
+}

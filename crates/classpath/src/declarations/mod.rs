@@ -7,7 +7,7 @@ use crate::archive::{Location, Set};
 use anyhow::{Context, Result};
 use rivo_core::{Budget, Project, slash};
 use rivo_java::Source;
-use rivo_syntax::{Lang, Unit, parse};
+use rivo_syntax::{Lang, Unit, parse_library};
 use std::path::Path;
 use std::{collections::HashMap, sync::Arc};
 
@@ -21,7 +21,13 @@ pub(super) const MAX_ENTRY: u64 = 2 << 20;
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum View {
     Binding,
+    /// Keep the same access boundary as Binding, with enough JVM
+    /// information to find the matching navigation element afterwards.
+    CallBinding,
     CallTarget,
+    /// Javadoc first resolves private members, including fields, and
+    /// subsequently checks accessibility at the documented declaration.
+    Documentation,
 }
 
 #[derive(Default)]
@@ -117,14 +123,15 @@ impl Set {
         }
         let mut unit = if loc.binary() {
             match view {
-                View::Binding => binary::unit(name, &data, budget)?,
+                View::Binding | View::CallBinding
+                    | View::Documentation => binary::unit(name, &data, view, budget)?,
                 View::CallTarget => binary::call_unit(name, &data, budget)?,
             }
         } else {
             let Some(lang) = Lang::for_path(&loc.entry) else {
                 return Ok(None);
             };
-            parse(lang, std::str::from_utf8(&data)?, budget)?
+            parse_library(lang, std::str::from_utf8(&data)?, budget)?
         };
         budget.check()?;
         // A library's internal calls must never become project usages.

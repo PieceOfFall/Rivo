@@ -1,5 +1,9 @@
 //! Strict Java quick documentation, checked at both sides of each binding.
+mod markup;
+mod declarations;
+mod inheritance;
 mod sdk;
+mod snippets;
 
 use anyhow::Result;
 use rivo_engine::{Config, Engine};
@@ -648,3 +652,4 @@ public class Round8Doc<T extends Comparable<T>> implements Computable<T, String>
 
     Ok(())
 }
+

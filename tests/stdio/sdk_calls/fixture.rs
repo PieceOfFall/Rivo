@@ -35,17 +35,25 @@ impl<'a> Sdk<'a> {
     }
 
     fn archive(&self, dir: &Path, dest: &str) -> Result<()> {
+        let mut packages = vec!["sample"];
+        if dir.join("java").is_dir() {
+            packages.push("java");
+        }
+        self.pack(dir, &self.home.join(dest), &packages)
+    }
+
+    fn pack(&self, dir: &Path, dest: &Path, packages: &[&str]) -> Result<()> {
         let temp = dir.join("replacement.jar");
         assert!(
             Command::new(self.jdk.join("bin/jar"))
                 .current_dir(dir)
                 .arg("cf")
                 .arg(&temp)
-                .arg("sample")
+                .args(packages)
                 .status()?
                 .success()
         );
-        fs::rename(temp, self.home.join(dest))?;
+        fs::rename(temp, dest)?;
         Ok(())
     }
 
@@ -173,5 +181,55 @@ class Child extends Parent implements Other {{}}"
         self.archive(&out, "jre/lib/rt.jar")?;
         // Add the source-only tool after compiling the runtime classes.
         self.attach(name, "sourceOnly")
+    }
+}
+
+impl Sdk<'_> {
+    pub fn install_object(&self, dependency: Option<&Path>) -> Result<()> {
+        let src = self.work.join("source");
+        fs::create_dir_all(src.join("java/lang"))?;
+        fs::create_dir_all(src.join("sample"))?;
+        fs::write(
+            src.join("java/lang/Object.java"),
+            include_str!("../../fixtures/navigation/call-sdk-object/Object.java"))?;
+        fs::write(
+            src.join("sample/Aaa.java"),
+            include_str!("../../fixtures/navigation/call-sdk-object/Aaa.java"))?;
+        // Compile a minimal Java 8 boot class path. Loading these classes
+        // into the test JVM would not be permitted or required.
+        assert!(
+            Command::new(self.jdk.join("bin/javac"))
+                .current_dir(self.work)
+                .args([
+                    "-proc:none",
+                    "-source",
+                    "8",
+                    "-target",
+                    "8",
+                    "-Xlint:-options",
+                    "-d",
+                    ".",
+                    "source/java/lang/Object.java",
+                    "source/sample/Aaa.java"
+                ])
+                .status()?
+                .success()
+        );
+        if let Some(app) = dependency {
+            self.pack(self.work, &self.home.join("jre/lib/rt.jar"), &["java"])?;
+            self.pack(&src, &self.home.join("src.zip"), &["java"])?;
+            fs::create_dir_all(app.join("deps"))?;
+            fs::create_dir_all(app.join(".idea"))?;
+            fs::write(
+                app.join(".idea/modules.xml"),
+                include_str!("../../fixtures/navigation/call-attachments/modules.xml"))?;
+            fs::write(
+                app.join("sample.iml"),
+                include_str!("../../fixtures/navigation/call-attachments/module.xml"))?;
+            self.pack(self.work, &app.join("deps/api.jar"), &["sample"])?;
+            return self.pack(&src, &app.join("deps/api-sources.jar"), &["sample"]);
+        }
+        self.archive(self.work, "jre/lib/rt.jar")?;
+        self.archive(&src, "src.zip")
     }
 }

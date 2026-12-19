@@ -29,6 +29,7 @@ impl Snapshot {
             paths: self.paths.clone(),
             by_name: self.by_name.clone(),
             refs: self.refs.clone(),
+            source_refs: self.source_refs.clone(),
             types: self.types.clone(),
         };
         for source in extra {
@@ -56,6 +57,29 @@ impl Snapshot {
         Ok(next)
     }
 
+    /// A code fragment can resolve references in the host scope. It has a
+    /// distinct file id and no reverse postings, path or editable symbols.
+    pub(crate) fn with_injection(
+        &self,
+        host: u32,
+        unit: rivo_syntax::Unit,
+        budget: &Budget) -> Result<(Self, u32)> {
+        budget.check()?;
+        let mut view = self.with_declarations(Vec::new(), budget)?;
+        let file = u32::try_from(view.files.len())?;
+        view.files.push(Source {
+            path: self.path(host).to_owned(),
+            unit: Arc::new(unit),
+            bytes: 0 });
+        if let Some(release) = self.release(host) {
+            let mut releases = view.releases.to_vec();
+            releases.resize(file as usize, None);
+            releases.push(Some(release));
+            view.releases = releases.into();
+        }
+        Ok((view, file))
+    }
+
     pub(super) fn reconcile(
         &self,
         files: Vec<Source>,
@@ -78,6 +102,7 @@ impl Snapshot {
         if changed.len() > 64
             || self.by_name.needs_rebuild()
             || self.refs.needs_rebuild()
+            || self.source_refs.needs_rebuild()
             || self.types.needs_rebuild()
         {
             let mut next = Self::build(files, stats, budget)?;
@@ -102,6 +127,7 @@ impl Snapshot {
             paths: self.paths.clone(),
             by_name: self.by_name.clone(),
             refs: self.refs.clone(),
+            source_refs: self.source_refs.clone(),
             types: self.types.clone(),
         };
         for file in changed {
@@ -168,6 +194,10 @@ impl Snapshot {
             .apply(file, |id| id.file, declarations, budget)?;
         self.types.apply(file, |id| id.file, types, budget)?;
         self.refs.apply(file, |id| id.file, references, budget)?;
+        // Appended library declarations do not contribute project usages.
+        if let Some(old) = old {
+            self.replace_source_refs(file, &old.unit, budget)?;
+        }
         Ok(())
     }
 }

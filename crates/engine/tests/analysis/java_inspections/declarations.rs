@@ -218,3 +218,113 @@ public class ArraysOut {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn pattern_references_keep_their_own_declaration_including_same_named_field_reads() -> Result<()> {
+    use super::findings_at_level;
+    for (file, source, expected) in [
+        ("Names", include_str!(
+            "../../../../../tests/fixtures/navigation/pattern-inspections/Names.java"
+        ), &[(5, 40), (8, 36)][..]),
+        ("Cases", include_str!(
+            "../../../../../tests/fixtures/navigation/pattern-inspections/Cases.java"
+        ), &[(6, 63), (7, 68), (14, 64)][..]),
+        ("Hide", include_str!(
+            "../../../../../tests/fixtures/navigation/pattern-inspections/Hide.java"
+        ), &[(23, 36)][..]),
+        ("Bindings", include_str!(
+            "../../../../../tests/fixtures/navigation/pattern-inspections/Bindings.java"
+        ), &[(4, 40), (10, 36)][..]),
+    ] {
+        let rows = findings_at_level(file, source, "JDK_17").await?;
+        let mut unused: Vec<_> = rows.iter()
+            .filter(|p| p["inspectionId"] == "unused" && p["description"].as_str().is_some_and(
+                |s| s.starts_with("Pattern variable '") && s.ends_with("' is never used")
+            ))
+            .map(|p| (p["line"].as_u64().unwrap(), p["column"].as_u64().unwrap())).collect();
+        unused.sort_unstable();
+        assert_eq!(unused, expected, "{file}: {rows:#?}");
+        assert!(!rows.iter().any(|p|p["description"]=="Variable 'text' is never used"), "{file}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn hidden_fields_must_be_visible_from_the_lexical_class_and_static_context() -> Result<()> {
+    let rows = super::findings_at_level("Hide", include_str!(
+        "../../../../../tests/fixtures/navigation/pattern-inspections/Hide.java"
+    ), "JDK_17").await?;
+    assert_eq!(
+        super::at(&rows, "PatternVariableHidesField"),
+        [(10, 72), (13, 83), (14, 72), (16, 76), (20, 76)],
+        "{rows:#?}"
+    );
+    for row in rows.iter().filter(|p| p["inspectionId"] == "PatternVariableHidesField") {
+        assert!(
+            row["description"].as_str().unwrap().ends_with("hides field in class 'Hide'"),
+            "{row}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn narrow_field_scope_only_counts_references_bound_to_the_field() -> Result<()> {
+    let rows = super::findings_at_level("Data", include_str!(
+        "../../../../../tests/fixtures/navigation/pattern-inspections/Data.java"
+    ), "JDK_17").await?;
+    assert_eq!(
+        super::at(&rows, "FieldCanBeLocal"),
+        [(3, 20), (5, 20), (6, 20), (7, 20)],
+        "{rows:#?}"
+    );
+    assert_eq!(
+        super::at(&rows, "PatternVariableHidesField"),
+        [(8, 61), (9, 61), (10, 63), (12, 62)]
+    );
+    let rows = super::findings_at_level("Usages", include_str!(
+        "../../../../../tests/fixtures/navigation/pattern-inspections/Usages.java"
+    ), "JDK_17").await?;
+    assert!(super::at(&rows, "FieldCanBeLocal").is_empty(), "{rows:#?}");
+    assert!(rows.iter().any(
+        |p|p["inspectionId"]=="unused" && p["description"]=="Private field 'text' is never used"
+    ), "{rows:#?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pattern_value_can_be_dead_even_when_the_variable_is_used() -> Result<()> {
+    let rows = super::findings_at_level("Cases", include_str!(
+        "../../../../../tests/fixtures/navigation/pattern-inspections/Cases.java"
+    ), "JDK_17").await?;
+    assert_eq!(super::at(&rows, "UnusedAssignment"), [(11, 60), (11, 66), (12, 60)], "{rows:#?}");
+    let rows = super::findings_at_level("Bindings", include_str!(
+        "../../../../../tests/fixtures/navigation/pattern-inspections/Bindings.java"
+    ), "JDK_17").await?;
+    assert_eq!(super::at(&rows, "UnusedAssignment"), [(18, 36)], "{rows:#?}");
+    assert!(
+        rows.iter().any(|p|p["description"]=="The value of pattern variable 'text' is never used")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn field_scope_checks_reads_before_writes_across_control_flow_and_initializers() -> Result<()> {
+    let rows = super::findings_at_level("Fields", include_str!(
+        "../../../../../tests/fixtures/navigation/pattern-inspections/Fields.java"
+    ), "JDK_17").await?;
+    assert_eq!(
+        super::at(&rows, "FieldCanBeLocal"),
+        [(4, 17), (5, 17), (8, 17), (11, 17), (12, 17), (14, 17), (16, 17), (20, 17)],
+        "{rows:#?}"
+    );
+    let rows = super::findings_at_level("More", include_str!(
+        "../../../../../tests/fixtures/navigation/pattern-inspections/More.java"
+    ), "JDK_17").await?;
+    assert_eq!(
+        super::at(&rows, "FieldCanBeLocal"),
+        [(3, 17), (4, 17), (5, 17), (9, 20), (10, 17), (11, 24), (12, 23)],
+        "{rows:#?}"
+    );
+    Ok(())
+}

@@ -9,37 +9,73 @@ use std::{
     sync::Arc,
 };
 
-fn size(ty: &Ty) -> usize {
-    1 + ty.args.iter().map(size).sum::<usize>()
+pub(in crate::resolve) fn expand(template: &Type, map: &Bindings) -> Option<Ty> {
+    expand_with::<false>(template, map)
 }
 
-pub(in crate::resolve) fn expand(template: &Type, map: &Bindings) -> Option<Ty> {
-    fn visit(ty: &Type, bindings: &Bindings, remaining: &mut usize) -> Option<Ty> {
+pub(in crate::resolve) fn signature_type(template: &Type, map: &Bindings) -> Option<Ty> {
+    expand_with::<true>(template, map)
+}
+
+fn expand_with<const SIGNATURE: bool>(template: &Type, map: &Bindings) -> Option<Ty> {
+    fn visit<const SIGNATURE: bool>(
+        ty: &Type,
+        bindings: &Bindings,
+        remaining: &mut usize
+    ) -> Option<Ty> {
         *remaining = remaining.checked_sub(1)?;
         if ty.variable {
             let Some(value) = bindings.get(&ty.name) else {
                 return Some(Ty::default());
             };
-            *remaining = remaining.checked_sub(size(value))?;
+            *remaining = remaining.checked_sub(value.size())?;
             let mut projected = value.clone();
             projected.dims += ty.dimensions;
+            if SIGNATURE && ty.variance != Variance::Exact {
+                projected.variance = ty.variance;
+            }
             return (projected.dims <= 255).then_some(projected);
         }
         if ty.variance == Variance::Any {
+            if SIGNATURE {
+                return Some(Ty {
+                    variance: Variance::Extends,
+                    ..Ty::named("Object")
+                });
+            }
             return Some(Ty::default());
+        }
+        let mut enclosing = None;
+        if SIGNATURE {
+            for part in &ty.qualifiers {
+                if part.arguments.is_empty() && enclosing.is_none() {
+                    continue;
+                }
+                *remaining = remaining.checked_sub(1)?;
+                enclosing = Some(Box::new(Ty {
+                    name: implicit_java_name(ty.name.get(..part.end)?).to_string(),
+                    args: part.arguments.iter().map(
+                        |t| visit::<SIGNATURE>(t, bindings, remaining)
+                    ).collect::<Option<_>>()?,
+                    enclosing,
+                    ..Ty::default()
+                }));
+            }
         }
         Some(Ty {
             name: implicit_java_name(&ty.name).to_owned(),
             dims: ty.dimensions,
-            local: None,
+            variance: if SIGNATURE { ty.variance } else { Variance::Exact },
+            enclosing,
             args: ty
                 .arguments
                 .iter()
-                .map(|t| visit(t, bindings, remaining))
+                .map(|t| visit::<SIGNATURE>(t, bindings, remaining))
                 .collect::<Option<_>>()?,
+            ..Ty::default()
         })
     }
-    visit(template, map, &mut 256)
+    visit::<SIGNATURE>(template, map, &mut 256)
 }
 
 pub(in crate::resolve) struct View {
@@ -50,17 +86,29 @@ pub(in crate::resolve) struct View {
 }
 
 pub(in crate::resolve) fn views(ty: &Ty, release: Option<u16>) -> impl Iterator<Item = View> {
-    traverse(ty, release, false)
+    traverse::<false>(ty, release, false)
 }
 
 pub(in crate::resolve) fn member_views(
     ty: &Ty,
     release: Option<u16>,
 ) -> impl Iterator<Item = View> {
-    traverse(ty, release, true)
+    traverse::<false>(ty, release, true)
 }
 
-fn traverse(ty: &Ty, release: Option<u16>, include_object: bool) -> impl Iterator<Item = View> {
+pub(in crate::resolve) fn signature_views(
+    ty: &Ty,
+    release: Option<u16>,
+    include_object: bool
+) -> impl Iterator<Item = View> {
+    traverse::<true>(ty, release, include_object)
+}
+
+fn traverse<const SIGNATURE: bool>(
+    ty: &Ty,
+    release: Option<u16>,
+    include_object: bool
+) -> impl Iterator<Item = View> {
     let mut todo = VecDeque::from([(ty.clone(), 0)]);
     let mut visited = HashSet::new();
     std::iter::from_fn(move || {
@@ -94,7 +142,11 @@ fn traverse(ty: &Ty, release: Option<u16>, include_object: bool) -> impl Iterato
                 .zip(ty.args)
                 .collect();
             for parent in &decl.parents {
-                if let Some(next) = expand(parent, &args) {
+                if let Some(mut next) = expand_with::<SIGNATURE>(parent, &args) {
+                    if SIGNATURE && args.is_empty() && !decl.parameters.is_empty() {
+                        next.args.clear();
+                        next.enclosing = None;
+                    }
                     todo.push_back((next, level + 1));
                 }
             }

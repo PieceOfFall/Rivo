@@ -11,9 +11,13 @@ mod containers;
 mod contracts;
 mod control;
 mod declarations;
+mod final_members;
 mod discarded;
 mod effects;
+mod entry_points;
 mod guarded_reads;
+mod injected_usage;
+mod javadoc_tags;
 mod loops;
 mod nullability;
 mod parameter_flow;
@@ -21,6 +25,11 @@ mod spring_reflection;
 mod strings;
 mod style;
 mod type_use;
+mod unused_returns;
+mod unused_signatures;
+mod usage_cost;
+mod usage_search;
+mod varargs;
 
 fn workspace(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, Arc<Engine>)> {
     let root = tempfile::tempdir()?;
@@ -35,6 +44,23 @@ fn workspace(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, Arc<Engine>)>
     }
     let e = Engine::new(&[root.path().into()], Config::default())?;
     Ok((root, e))
+}
+
+fn at(rows: &[Value], id: &str) -> Vec<(u64, u64)> {
+    let mut positions = rows
+        .iter()
+        .filter(|d| d["inspectionId"] == id)
+        .map(|d| (d["line"].as_u64().unwrap(), d["column"].as_u64().unwrap()))
+        .collect::<Vec<_>>();
+    positions.sort_unstable();
+    positions
+}
+
+async fn findings_at_level(file: &str, code: &str, level: &str) -> Result<Vec<Value>> {
+    let (root, engine) = workspace(&[(&format!("{file}.java"), code)])?;
+    let misc = root.path().join(".idea/misc.xml");
+    fs::write(&misc, fs::read_to_string(&misc)?.replace("JDK_1_8", level))?;
+    findings(&engine, file, "warning").await
 }
 
 async fn findings(e: &Arc<Engine>, file: &str, level: &str) -> Result<Vec<Value>> {
@@ -116,7 +142,6 @@ public class Entry implements Runnable {
     assert!(rows.is_empty(), "{rows:?}");
     Ok(())
 }
-
 #[tokio::test]
 async fn unused_members_respect_java8_entry_points_overloads_and_overrides() -> Result<()> {
     let (_root, e) = workspace(&[

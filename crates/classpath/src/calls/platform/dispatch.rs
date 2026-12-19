@@ -31,7 +31,7 @@ impl Graph {
         Ok(seen)
     }
 
-    fn matches(&self, target: Method, owner: u32, descriptor: u32) -> bool {
+    pub(super) fn matches(&self, target: Method, owner: u32, descriptor: u32) -> bool {
         target.descriptor == descriptor
             || (target.virtual_method()
                 && (descriptor::parameters(self.text(descriptor))
@@ -40,7 +40,7 @@ impl Graph {
                         == Some(&descriptor)))
     }
 
-    fn bases(&self, target: Method, budget: &Budget) -> Result<Vec<Method>> {
+    pub(super) fn bases(&self, target: Method, budget: &Budget) -> Result<Vec<Method>> {
         if !target.virtual_method() || self.text(target.name).starts_with('<') {
             return Ok(Vec::new());
         }
@@ -136,28 +136,7 @@ impl Graph {
         Ok(())
     }
 
-    pub(super) fn contract(
-        &self,
-        target: Method,
-        budget: &Budget,
-        mut add: impl FnMut(u32) -> Result<()>,
-    ) -> Result<()> {
-        self.references(target, budget, &mut add)?;
-        for (i, site) in self.invoking(target.name).iter().enumerate() {
-            if i % 256 == 0 {
-                budget.check()?;
-            }
-            if !site.special()
-                && site.owner == target.owner
-                && self.matches(target, site.owner, site.descriptor())
-            {
-                add(site.caller)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn references(
+    pub(super) fn references(
         &self,
         target: Method,
         budget: &Budget,

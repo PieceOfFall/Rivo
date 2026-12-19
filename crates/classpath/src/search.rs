@@ -20,6 +20,7 @@ struct Lookup<'a> {
     budget: &'a Budget,
     scope: Scope,
     strict: bool,
+    parents: overrides::Parents,
 }
 
 impl Lookup<'_> {
@@ -62,7 +63,7 @@ impl Lookup<'_> {
         }
     }
 
-    fn map(&self, hit: Candidate, page: &mut SymbolPage) -> Result<()> {
+    fn map(&mut self, hit: Candidate, page: &mut SymbolPage) -> Result<()> {
         let db = self.catalog;
         let bytes = db.archives.content(&hit.location, self.budget)?;
         let (header, members, info) = classfile::view::for_navigation(&bytes)?;
@@ -105,7 +106,7 @@ impl Lookup<'_> {
                 .iter()
                 .filter(|s| s.name == name && s.flags & 0x1000 == 0)
             {
-                if hierarchy.inherited(db, item, self.query, self.budget)? {
+                if hierarchy.inherited(db, item, &mut self.parents, self.query, self.budget)? {
                     continue;
                 }
                 visible.push(item);
@@ -204,13 +205,14 @@ impl Libraries {
         let resolver = Resolver::new(db).with_type_catalog(&known);
         let mut page = query.project(&resolver, budget)?;
         let mut failed = catalog.skipped;
-        let lookup = Lookup {
+        let mut lookup = Lookup {
             project,
             catalog: &catalog,
             query: &query,
             budget,
             scope,
             strict: request.idea_compat,
+            parents: Default::default(),
         };
         let window = Window::collect(&catalog, &query, page.capacity(), budget)?;
         let mut partial = window.incomplete;
@@ -241,7 +243,8 @@ impl Libraries {
         }
         partial |= window.omitted.is_some_and(|rank| page.may_enter(&rank));
         let reason = if partial {
-            Some("Library member search was incomplete. Qualify the name or retry as indexes warm up.".to_string())
+            Some("Library member search was incomplete. Qualify the name or retry as indexes warm up."
+                .to_string())
         } else if failed > 0 {
             Some(format!(
                 "Could not read {failed} library archives or entries"

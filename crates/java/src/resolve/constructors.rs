@@ -28,7 +28,7 @@ impl Resolver<'_> {
                 args,
                 &map,
                 self.db.release(file),
-                Some((file, expressions)),
+                super::applicability::SourceArguments { file, expressions, site: None },
             ) {
                 choices.push(Candidate { id, level: 0, call });
             }

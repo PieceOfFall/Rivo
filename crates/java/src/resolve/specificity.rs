@@ -102,6 +102,17 @@ impl Resolver<'_> {
                 if left != right {
                     return !left;
                 }
+                if left {
+                    // A shorter path through another direct superinterface
+                    // cannot bring back a declaration that is overridden
+                    // on the longer path (JLS 9.4.1).
+                    if self.overrides(choices[i].id, choices[j].id) {
+                        return true;
+                    }
+                    if self.overrides(choices[j].id, choices[i].id) {
+                        return false;
+                    }
+                }
                 return choices[i].level < choices[j].level;
             }
             if incomplete || a.len() != b.len() {

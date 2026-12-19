@@ -282,3 +282,49 @@ class Client {
     )
     .await
 }
+
+#[tokio::test]
+async fn compiled_meta_annotations_drive_entry_points_across_imports_and_qualified_uses() -> Result<()> {
+    let Some(jdk) = rivo_toolchain::jdk::java_home() else {
+        return Ok(());
+    };
+    let root = tempfile::tempdir()?;
+    let input = tempfile::tempdir()?;
+    let mut files = Vec::new();
+    for (name, source) in [
+        (
+            "Testable",
+            "package org.junit.platform.commons.annotation; public @interface Testable {}"
+        ),
+        (
+            "Template",
+            "package hooks; @org.junit.platform.commons.annotation.Testable public @interface Template {}"
+        ),
+        ("Exercise", "package hooks; @Template public @interface Exercise {}"),
+        ("Test", "package org.junit.jupiter.api; public @interface Test {}"),
+    ] {
+        let path = input.path().join(format!("{name}.java"));
+        fs::write(&path, source)?;
+        files.push(path);
+    }
+    compile(&jdk, root.path(), files)?;
+    fs::write(root.path().join("Client.java"), "import hooks.Exercise;
+class Client {
+    @Exercise void imported() {}
+    @hooks.Template void qualified() {}
+    @org.junit.jupiter.api.Test void unrelated() {}
+    @Exercise private void hidden() {}
+    @Exercise static void utility() {}
+}")?;
+    let engine = Engine::new(&[root.path().into()], Config::default())?;
+    let out = engine.call("lint_files", json!(
+        {"files":["Client.java"], "min_severity":"warning"}
+    ), Default::default()).await?;
+    let mut lines = out["items"][0]["problems"].as_array().unwrap().iter()
+        .filter(|r| r["inspectionId"] == "unused").map(
+            |r| r["line"].as_u64().unwrap()
+        ).collect::<Vec<_>>();
+    lines.sort();
+    assert_eq!(lines, [5, 6, 7], "{out}");
+    Ok(())
+}

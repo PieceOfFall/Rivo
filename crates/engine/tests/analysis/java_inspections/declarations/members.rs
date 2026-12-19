@@ -274,9 +274,9 @@ public class Contract {
 }
 
 #[tokio::test]
-async fn constructor_injection_recognizes_imports_and_keeps_custom_annotations_opaque() -> Result<()>
+async fn enhanced_constructor_injection_recognizes_imports_and_keeps_custom_annotations_opaque() -> Result<()>
 {
-    let (_root, engine) = workspace(&[
+    let (root, _) = workspace(&[
         (
             "Wired.java",
             r#"package tester;
@@ -293,6 +293,12 @@ public class Managed {
 }"#,
         ),
     ])?;
+    // The IDEA path is tested independently with the recorded warnings
+    // for both unresolved and source-defined constructor annotations.
+    let engine = rivo_engine::Engine::new(&[root.path().into()], rivo_engine::Config {
+        enhanced: true,
+        ..Default::default()
+    })?;
     for (file, expected) in [("Wired", 2), ("Managed", 0)] {
         let rows = findings(&engine, file, "warning").await?;
         assert_eq!(

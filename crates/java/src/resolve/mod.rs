@@ -9,10 +9,16 @@ mod call_target;
 mod casts;
 mod constructors;
 mod conversion;
+mod diamond;
 mod dispatch;
+pub use dispatch::CallQualifier;
+mod doc_links;
+pub(crate) mod doc_parents;
+pub(crate) use doc_links::doc_parameter;
 mod exceptions;
 mod functional;
 mod hierarchy;
+mod injected;
 pub use call_target::{CallQuery, display_call_parameters, display_type as display_call_type};
 pub use hierarchy::{CallKey, CallNode, CallOptions, CallProvider, ExternalCall};
 mod enclosing;
@@ -22,11 +28,14 @@ mod members;
 mod qualified;
 mod references;
 mod reflection;
+mod signatures;
+mod source_refs;
 mod specificity;
 mod standalone;
 mod super_methods;
 
 mod types;
+pub(crate) use types::erase_arguments;
 mod usages;
 pub use usages::{Direction, Usages};
 
@@ -77,9 +86,11 @@ impl Resolved {
 #[derive(Default)]
 pub(crate) struct ResolutionCache {
     bindings: references::BindingCache,
+    injected: injected::InjectedCache,
     exceptions: exceptions::ExceptionCache,
     contracts: arity::ArityCache,
     names: types::qualification::Cache,
+    members: members::Cache,
 }
 
 pub struct Resolver<'a> {
@@ -220,7 +231,8 @@ impl<'a> Resolver<'a> {
     }
 
     fn receiver(&mut self, file: u32, r: &Reference) -> Ty {
-        self.expr_ty_at(file, r.owner(), &r.receiver, r.at.start)
+        let receiver = self.expr_ty_at(file, r.owner(), &r.receiver, r.at.start);
+        self.read_receiver(receiver)
     }
 
     fn expr_ty(&mut self, file: u32, owner: Option<u32>, expr: &Expr) -> Ty {
@@ -263,7 +275,7 @@ impl<'a> Resolver<'a> {
                 if let Some(local) = self.db.unit(file).anonymous_at(*start) {
                     let id = SymbolId { file, local };
                     let mut ty = Ty::named(self.db.fqn(id));
-                    ty.local = Some(id);
+                    ty.identity = types::Identity::Local(id);
                     ty
                 } else if let Some(id) = self.db.reference_at(file, *start) {
                     self.resolve(id).ty
@@ -272,7 +284,9 @@ impl<'a> Resolver<'a> {
                 }
             }
             Expr::EnclosingThis(name) => self.enclosing_this(file, owner, name),
-            Expr::This | Expr::Super => {
+            Expr::QualifiedSuper(name) => self.super_expression_type(file, owner, Some(name)),
+            Expr::Super => self.super_expression_type(file, owner, None),
+            Expr::This => {
                 let Some(local) = self.db.unit(file).enclosing_type(owner) else {
                     return Ty::default();
                 };
@@ -280,15 +294,7 @@ impl<'a> Resolver<'a> {
                     file,
                     local: local as u32,
                 };
-                let t = self.declaration_type(id);
-                if *expr == Expr::Super {
-                    self.immediate_parents(id, &t)
-                        .into_iter()
-                        .next()
-                        .unwrap_or_default()
-                } else {
-                    t
-                }
+                self.declaration_type(id)
             }
         }
     }
@@ -443,12 +449,12 @@ impl<'a> Resolver<'a> {
     fn local(&mut self, file: u32, owner: u32, r: &Reference) -> Option<Resolved> {
         let u = self.db.unit(file);
         let enclosing = &u.symbols[owner as usize];
-        let local = u.symbols.iter().enumerate().rfind(|(_, s)| {
+        let local = u.symbols.iter().enumerate().rfind(|&(local, s)| {
             s.kind == Kind::Local
                 && s.owner == Some(owner)
                 && s.name == r.name
                 && s.at.start < r.at.start
-                && s.extent.contains(&r.at.start)
+                && u.local_visible(local as u32, r.at.start)
         });
         if let Some((local, s)) = local {
             let ty = if s.ty == "var" || s.ty.is_empty() {

@@ -128,13 +128,14 @@ pub(super) fn sdk_path(
     budget: &Budget,
 ) -> Result<()> {
     let mut pending = VecDeque::from([base.to_owned()]);
+    let mut visited = BTreeSet::new();
     while let Some(name) = pending.pop_front() {
         budget.check()?;
         if classes.len() >= super::super::MAX_CLASSES {
             break;
         }
         if name == owner
-            || classes.contains(&name)
+            || !visited.insert(name.clone())
             || rivo_java_se::reference_assignable(&name, owner, release) != Some(true)
         {
             continue;
@@ -145,6 +146,15 @@ pub(super) fn sdk_path(
         }
     }
     Ok(())
+}
+
+pub(super) fn object_method(name: &str, arity: Option<usize>, release: Option<u16>) -> bool {
+    rivo_java_se::generics::class("java.lang.Object", release).is_some_and(|object| {
+        object.methods(name).any(|method| {
+            !method.is_static
+                && arity.is_none_or(|n| method.signature().is_some_and(|s| s.inputs.len() == n))
+        })
+    })
 }
 
 /// An incoming override may have no explicit receiver of its SDK base
@@ -166,10 +176,16 @@ pub(super) fn contracts(
     let Some(owner) = db.owner_type(id) else {
         return Ok(());
     };
+    let release = db.release(id.file);
+    if db.unit(id.file).lang == rivo_syntax::Lang::Java
+        && !classes.contains("java.lang.Object")
+        && object_method(&method.name, Some(method.params.len()), release)
+    {
+        classes.insert("java.lang.Object".into());
+    }
     if db.symbol(owner).parents.is_empty() {
         return Ok(());
     }
-    let release = db.release(id.file);
     let name = db.fqn(owner);
     let mut pending = VecDeque::new();
     for mut base in Resolver::new(db).assignable_types(&name) {
@@ -183,6 +199,15 @@ pub(super) fn contracts(
             pending.push_back((base.clone(), base));
         }
     }
+    // The declarations are read from the running SDK. Its intermediate
+    // interfaces may differ from those in the project's release catalog.
+    let release = if pending.is_empty() {
+        return Ok(());
+    } else {
+        rivo_toolchain::jdk::java_home().and_then(
+            |path| rivo_toolchain::jdk::major(&path)
+        ).or(release)
+    };
     let mut seen = BTreeSet::new();
     while let Some((start, name)) = pending.pop_front() {
         budget.check()?;

@@ -99,15 +99,17 @@ impl Collector<'_> {
         let tree = (unit.lang == Lang::Java)
             .then(|| syntax_tree(unit.lang, text, self.budget))
             .transpose()?;
+        let mut resolver = Resolver::new(db);
         if let Some(tree) = &tree {
-            self.comments = Some(crate::suppression::Comments::collect(
+            self.suppressions = Some(crate::suppression::Scopes::collect(
                 tree.root_node(),
                 text,
+                &resolver,
+                file,
                 self.budget,
             )?);
         }
         let mut defined = crate::declarations::Declarations::default();
-        let mut resolver = Resolver::new(db);
         let refs = unit
             .refs
             .iter()
@@ -122,6 +124,12 @@ impl Collector<'_> {
                 local: n as u32,
             };
             let at = position(s.at);
+            if s.kind == Kind::Local && unit.is_pattern_variable(id.local) {
+                if let Some(tree) = &tree {
+                    crate::variables::pattern(self, &mut resolver, id, tree.root_node(), text)?;
+                }
+                continue;
+            }
             if unit.lang == Lang::Java
                 && s.kind.is_type()
                 && s.owner.is_none()
@@ -350,7 +358,9 @@ impl Collector<'_> {
         let unit = r.db.unit(file);
         let results = self.result_check_enabled();
         let containers = crate::containers::enabled(self);
-        let mut style = crate::style::Checks::new(self, text, level);
+        let mut style = crate::style::Checks::new(self, text, level, !unit
+            .doc_references
+            .is_empty());
         let level = level.filter(|&v| v < crate::language::LATEST_FEATURE);
         let console = crate::console::enabled(self) && text.contains("print");
         let mut stack = vec![(root, None)];
@@ -469,22 +479,4 @@ impl Collector<'_> {
     }
 }
 
-pub(super) fn switch_statement(switch: Node<'_>) -> bool {
-    // The same syntax is also legal as a standalone switch statement.
-    switch.parent().is_some_and(|n| {
-        matches!(
-            n.kind(),
-            "block"
-                | "constructor_body"
-                | "switch_block_statement_group"
-                | "switch_rule"
-                | "labeled_statement"
-                | "if_statement"
-                | "while_statement"
-                | "for_statement"
-                | "enhanced_for_statement"
-                | "do_statement"
-        ) && n.child_by_field_name("condition") != Some(switch)
-            && n.child_by_field_name("value") != Some(switch)
-    })
-}
+pub(super) use rivo_syntax::switch_statement;

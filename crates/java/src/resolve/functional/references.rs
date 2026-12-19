@@ -4,7 +4,7 @@
 use super::{Resolver, Ty};
 use crate::{
     RefId,
-    resolve::{Resolved, specificity::Candidate},
+    resolve::{Resolved, applicability::SourceArguments, specificity::Candidate},
 };
 use rivo_syntax::{Expr, Kind, UseKind};
 
@@ -59,7 +59,7 @@ impl Resolver<'_> {
             Some(shape.inputs.as_slice())
         };
         for (class, ty, level) in self.lineage(receiver) {
-            let inherited = self.class_params(class, &ty);
+            let inherited = self.member_params(class, &ty);
             for &method in db.named(&r.name) {
                 if method.file != class.file {
                     continue;
@@ -85,7 +85,13 @@ impl Resolver<'_> {
                 } else {
                     continue;
                 };
-                let Some(call) = self.applicable(method, args, &inherited, release, None) else {
+                let Some(call) = self.applicable(
+                    method,
+                    args,
+                    &inherited,
+                    release,
+                    SourceArguments::invocation(id.file, r)
+                ) else {
                     continue;
                 };
                 let candidate = Candidate {

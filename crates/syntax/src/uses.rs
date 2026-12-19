@@ -12,7 +12,37 @@ pub(crate) fn reference_member(node: Node<'_>) -> Option<Node<'_>> {
         .last()
 }
 
-pub fn record<'t>(x: &mut Extractor<'_>, n: Node<'t>, p: Node<'t>, owner: Option<u32>) {
+fn method_arguments(x: &mut Extractor<'_>, name: Node<'_>, args: Option<Node<'_>>) {
+    let Some(args) = args else { return };
+    let spellings = args
+        .named_children(&mut args.walk())
+        .filter(|arg| !arg.is_extra())
+        .map(|arg| crate::java::type_annotations::spelling(x, arg))
+        .collect();
+    x.unit
+        .method_arguments
+        .push((name.start_byte() as u32, spellings));
+}
+
+fn access_receiver(x: &Extractor<'_>, access: Node<'_>, target: Node<'_>, name: Node<'_>) -> Expr {
+    // In a qualified super access, the grammar's object field covers
+    // only the qualifier. The super keyword is its named sibling.
+    if x.unit.lang == Lang::Java
+        && name.start_byte().saturating_sub(target.end_byte()) >= ".super.".len()
+        && target.kind() != "super"
+        && child(access, "super").is_some()
+    {
+        return Expr::QualifiedSuper(x.text(target).into());
+    }
+    expr(x, Some(target))
+}
+
+pub fn record<'t>(
+    x: &mut Extractor<'_>,
+    n: Node<'t>,
+    p: Node<'t>,
+    owner: Option<u32>,
+    ancestors: impl Iterator<Item = Node<'t>>) {
     let mut receiver = Expr::Unqualified;
     let mut args = vec![];
     let kind = match n.kind() {
@@ -46,15 +76,30 @@ pub fn record<'t>(x: &mut Extractor<'_>, n: Node<'t>, p: Node<'t>, owner: Option
         "identifier" => match p.kind() {
             "lambda_expression" if field(p, "parameters") == Some(n) => return,
             "method_invocation" if field(p, "name") == Some(n) => {
+                method_arguments(x, n, field(p, "type_arguments"));
+                let context = crate::ResultContext::call(x, p, ancestors);
+                if context != crate::ResultContext::Value {
+                    x.unit
+                        .result_contexts
+                        .push((n.start_byte() as u32, context));
+                }
                 if let Some(target) = field(p, "object") {
-                    receiver = expr(x, Some(target));
+                    receiver = access_receiver(x, p, target, n);
                 }
                 args = arguments(x, field(p, "arguments"));
                 UseKind::Call
             }
             "method_reference" if p.named_child(0) != Some(n) => {
+                method_arguments(x, n, child(p, "type_arguments"));
                 let qualifier = p.named_children(&mut p.walk()).find(|n| !n.is_extra());
                 receiver = match qualifier {
+                    Some(q)
+                        if q.kind() == "scoped_type_identifier"
+                            && reference_member(q).is_some_and(|last| x.text(last) == "super") =>
+                    {
+                        q.named_child(0)
+                            .map_or(Expr::Unknown, |n| Expr::QualifiedSuper(x.text(n).into()))
+                    }
                     Some(q)
                         if matches!(
                             q.kind(),
@@ -69,11 +114,15 @@ pub fn record<'t>(x: &mut Extractor<'_>, n: Node<'t>, p: Node<'t>, owner: Option
             }
             "field_access" if field(p, "field") == Some(n) => {
                 if let Some(target) = field(p, "object") {
-                    receiver = expr(x, Some(target));
+                    receiver = access_receiver(x, p, target, n);
                 }
                 UseKind::Value
             }
-            "annotation" | "marker_annotation" | "user_type" => UseKind::Type,
+            "annotation"
+            | "marker_annotation"
+            | "user_type"
+            | "provides_module_directive"
+            | "uses_module_directive" => UseKind::Type,
             "element_value_pair" if field(p, "key") == Some(n) => {
                 let Some(ann) = p
                     .parent()
@@ -89,9 +138,11 @@ pub fn record<'t>(x: &mut Extractor<'_>, n: Node<'t>, p: Node<'t>, owner: Option
             }
             "scoped_identifier" => {
                 let (target, outer) = qualifier(x, n, p);
-                if !outer
-                    .parent()
-                    .is_some_and(|v| matches!(v.kind(), "marker_annotation" | "annotation"))
+                if !outer.parent().is_some_and(|v| matches!(
+                    v.kind(),
+                    "marker_annotation" | "annotation"
+                            | "provides_module_directive"
+                            | "uses_module_directive"))
                 {
                     return;
                 }

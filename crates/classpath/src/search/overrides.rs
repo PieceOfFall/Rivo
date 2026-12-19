@@ -5,7 +5,39 @@ use super::{Budget, Catalog, Location, Result, SymbolSearch};
 use crate::classfile::{self, Header, Member, code::Instructions, view::Details};
 use anyhow::ensure;
 use rivo_java_se::descriptor;
-use std::collections::HashSet;
+use std::{collections::{HashMap, HashSet}, rc::Rc};
+
+/// A common unqualified name can visit the same ancestor from thousands of
+/// classes. Keep only the bytes (or a confirmed miss) in this search. The
+/// declaring root and JAR entry remain part of the key. Each inheritance
+/// walk still pays its original byte budget and checks its own descriptors.
+#[derive(Default)]
+pub(super) struct Parents {
+    entries: HashMap<Location, Option<Rc<Vec<u8>>>>,
+    bytes: usize,
+}
+
+impl Parents {
+    fn read(
+        &mut self,
+        catalog: &Catalog,
+        location: &Location,
+        budget: &Budget,
+    ) -> Result<Option<Rc<Vec<u8>>>> {
+        budget.check()?;
+        if let Some(cached) = self.entries.get(location) {
+            return Ok(cached.clone());
+        }
+        let data = catalog.archives.optional(location, budget)?.map(Rc::new);
+        let cost = location.entry.len() + data.as_ref().map_or(0, |bytes| bytes.capacity());
+        if self.entries.len() < 512 && self.bytes + cost <= 4 << 20 {
+            self.entries.insert(location.clone(), data.clone());
+            self.bytes += cost;
+        }
+        Ok(data)
+    }
+}
+
 
 fn bridge_to(bridge: &[u8], pool: &Details<'_>, owner: &str, target: &Member<'_>) -> bool {
     Instructions::new(bridge).any(|(_, op, index)| {
@@ -26,6 +58,7 @@ impl Hierarchy<'_, '_> {
         &self,
         db: &Catalog,
         member: &Member<'_>,
+        cache: &mut Parents,
         query: &SymbolSearch<'_>,
         budget: &Budget,
     ) -> Result<bool> {
@@ -75,7 +108,7 @@ impl Hierarchy<'_, '_> {
                 root: self.location.root,
                 entry: format!("{prefix}{parent}.class"),
             };
-            let data = match db.archives.optional(&loc, budget)? {
+            let data = match cache.read(db, &loc, budget)? {
                 Some(data) => data,
                 None => {
                     let Some(other) = db.get(&class).and_then(|p| {
@@ -87,7 +120,7 @@ impl Hierarchy<'_, '_> {
                     }) else {
                         continue;
                     };
-                    let Some(data) = db.archives.optional(&other, budget)? else {
+                    let Some(data) = cache.read(db, &other, budget)? else {
                         continue;
                     };
                     data

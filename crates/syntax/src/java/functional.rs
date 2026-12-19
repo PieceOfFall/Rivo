@@ -50,6 +50,11 @@ pub(super) fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) {
             add(p);
         }
     }
+    // Declaration-only units still need the parameter symbols above: local
+    // IDs must be identical to the full parse, even for nested declarations.
+    if !x.references {
+        return;
+    }
     let result = if body.kind() == "block" {
         let mut cursor = body.walk();
         let mut stmts = body.named_children(&mut cursor).filter(|n| !n.is_extra());

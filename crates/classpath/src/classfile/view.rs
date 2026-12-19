@@ -38,6 +38,9 @@ pub(crate) struct Details<'a> {
     pub(super) annotations: BTreeMap<Option<usize>, Vec<Record<'a>>>,
     pub local: Option<(&'a str, &'a str)>,
     pub enclosing: Option<&'a str>,
+    /// A class header cannot encode private and protected. A member
+    /// class's own InnerClasses entry carries its Java modifiers.
+    pub inner_flags: Option<usize>,
     pub enclosing_instance: bool,
     pub constant_predicate: bool,
     pub shared_predicate: bool,
@@ -243,6 +246,7 @@ impl<'a> Details<'a> {
             let flags = r.short()?;
             if inner == Some(owner) {
                 self.enclosing = outer.or_else(|| enclosing.and_then(|i| class(i as usize)));
+                self.inner_flags = outer.map(|_| flags);
             }
             // JVMS 4.7.6–7. A local class has no outer_class_info,
             // but unlike an anonymous one it has a declared simple name.

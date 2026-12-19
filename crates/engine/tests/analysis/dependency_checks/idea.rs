@@ -236,3 +236,100 @@ async fn reordering_identical_class_names_rebinds_the_first_matching_jar() -> Re
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn supertype_completeness_and_visible_signatures_have_different_scopes() -> Result<()> {
+    let Some(jdk) = rivo_toolchain::commands::java_home() else {
+        return Ok(())
+    };
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    library(&jdk, &root.join("deps/storage.jar"), "Exception")?;
+    fs::create_dir_all(root.join(".idea"))?;
+    let dep = |scope: &str, export: bool| format!(
+            r#"<orderEntry type="module-library" scope="{scope}" {}>
+        <library name="storage"><CLASSES><root url="jar://$MODULE_DIR$/../deps/storage.jar!/"/></CLASSES></library>
+    </orderEntry>"#,
+            if export { "exported=\"\"" } else { "" }
+        );
+    let module = |name: &str| format!(r#"<orderEntry type="module" module-name="{name}"/>"#);
+    let mut modules = String::new();
+    for (name, deps) in [
+        ("tests", dep("TEST", false)),
+        ("transit", dep("COMPILE", false)),
+        ("consumer", module("transit")),
+        ("exported", dep("COMPILE", true)),
+        ("linked", module("exported")),
+        ("other", String::new()),
+        ("base", String::new()),
+        ("via", module("base")),
+        ("endpoint", module("via")),
+    ] {
+        modules.push_str(&format!(
+            r#"<module filepath="$PROJECT_DIR$/{name}/{name}.iml"/>"#
+        ));
+        fs::create_dir_all(root.join(name))?;
+        fs::write(
+            root.join(format!("{name}/{name}.iml")),
+            format!(
+                r#"<module type="JAVA_MODULE" version="4">
+        <component name="NewModuleRootManager" LANGUAGE_LEVEL="JDK_17">
+        <content url="file://$MODULE_DIR$">
+        <sourceFolder url="file://$MODULE_DIR$/src" isTestSource="false"/>
+        <sourceFolder url="file://$MODULE_DIR$/spec" isTestSource="true"/>
+        </content>{deps}</component></module>"#
+            ))?;
+    }
+    fs::write(
+        root.join(".idea/modules.xml"),
+        format!("<project><modules>{modules}</modules></project>"))?;
+    fs::create_dir_all(root.join("base/src/front"))?;
+    fs::write(root.join("base/src/front/Storage.java"),
+        "package front; public class Storage { protected void configure(String name) {} }")?;
+    fs::create_dir_all(root.join("via/src/mid"))?;
+    fs::write(root.join("via/src/mid/Bridge.java"),
+        "package mid; public class Bridge extends front.Storage {}")?;
+    let mut files = Vec::new();
+    let mut expected = Vec::new();
+    for (module, source, pkg, base, lines) in [
+        ("tests", "spec", "testonly", "Middle", vec![3, 5]),
+        ("tests", "src", "production", "Middle", vec![]),
+        ("tests", "spec", "indirect", "production.Middle", vec![]),
+        ("transit", "src", "normal", "Middle", vec![3, 5]),
+        ("consumer", "src", "client", "normal.Middle", vec![3, 4, 5]),
+        ("exported", "src", "shared", "Middle", vec![3, 5]),
+        ("linked", "src", "linked", "shared.Middle", vec![3, 5]),
+        ("other", "src", "unrelated", "shared.Middle", vec![]),
+        ("via", "src", "near", "mid.Bridge", vec![3, 5]),
+        ("endpoint", "src", "far", "mid.Bridge", vec![3, 4, 5]),
+        ("endpoint", "src", "direct", "front.Storage", vec![]),
+        ("other", "src", "sibling", "front.Storage", vec![]),
+    ] {
+        let path = format!("{module}/{source}/{pkg}");
+        fs::create_dir_all(root.join(&path))?;
+        if base == "Middle" {
+            fs::write(
+                root.join(&path).join("Middle.java"),
+                format!("package {pkg}; import ext.*; public class Middle extends Storage {{}}"))?;
+        }
+        let leaf = format!("{path}/Leaf.java");
+        fs::write(
+            root.join(&leaf),
+            format!(
+                "package {pkg};\nfinal class Leaf extends {base} {{\n    protected String data;\n    protected void configure(String name) {{data=name;}}\n    protected void configure(int count) {{}}\n}}\n"
+            ))?;
+        files.push(leaf);
+        expected.push(lines);
+    }
+    let engine = open(root)?;
+    let results = engine.call("lint_files", json!(
+        {"files":files, "min_severity":"warning"}
+    ), Default::default()).await?;
+    let items = results["items"].as_array().unwrap();
+    assert_eq!(items.len(), files.len());
+    let actual = items.iter().map(|item| item["problems"].as_array().unwrap().iter()
+        .filter(|row| row["inspectionId"] == "ProtectedMemberInFinalClass")
+        .map(|row| row["line"].as_u64().unwrap()).collect::<Vec<_>>()).collect::<Vec<_>>();
+    assert_eq!(actual, expected, "{files:?}");
+    Ok(())
+}

@@ -19,6 +19,34 @@ pub enum Direction {
     Outgoing,
 }
 
+impl crate::Snapshot {
+    pub(super) fn call_site_owner(&self, site: RefId, idea_compat: bool) -> Option<SymbolId> {
+        let owner = SymbolId {
+            file: site.file,
+            local: self.reference(site).owner()? };
+        let enclosing = self.symbol(owner);
+        if idea_compat
+            && (enclosing.is_anonymous()
+                || self
+                    .unit(site.file)
+                    .in_anonymous_header(owner.local, self.reference(site).at.start))
+        {
+            // The incoming tree needs a presentable, named node. Preserve
+            // the lexical owner for resolution, usages and outgoing calls.
+            return None;
+        }
+        let kind = enclosing.kind;
+        if kind.callable()
+            || kind.is_type()
+            || (idea_compat && matches!(kind, Kind::Field | Kind::Constant))
+        {
+            Some(owner)
+        } else {
+            self.owner_type(owner)
+        }
+    }
+}
+
 impl Resolver<'_> {
     pub fn usages(&mut self, def: Definition, budget: &Budget) -> Result<Usages> {
         let db = self.db;
@@ -74,6 +102,13 @@ impl Resolver<'_> {
     /// Checks override compatibility after projecting inherited type variables
     /// along the actual class path (e.g. Comparable<String>).
     pub fn overrides(&self, implementation: SymbolId, declaration: SymbolId) -> bool {
+        !self.db.symbol(implementation).has_flag("static")
+            && self.matches_super_method(implementation, declaration)
+    }
+
+    // A hierarchical signature can also represent a hidden static method.
+    // Ordinary usages and navigation only include true overrides.
+    fn matches_super_method(&self, implementation: SymbolId, declaration: SymbolId) -> bool {
         let db = self.db;
         let a = db.symbol(implementation);
         let b = db.symbol(declaration);
@@ -81,9 +116,9 @@ impl Resolver<'_> {
             || a.kind != Kind::Method
             || b.kind != Kind::Method
             || a.params.len() != b.params.len()
-            || [a, b]
-                .iter()
-                .any(|s| s.has_flag("private") || s.has_flag("static"))
+            || a.has_flag("private")
+            || b.has_flag("private")
+            || a.has_flag("static") != b.has_flag("static")
             || b.has_flag("final")
         {
             return false;
@@ -92,7 +127,7 @@ impl Resolver<'_> {
         else {
             return false;
         };
-        if sub == base {
+        if sub == base || (b.has_flag("static") && db.symbol(base).kind == Kind::Interface) {
             return false;
         }
         if db.symbol(base).kind != Kind::Interface
@@ -105,24 +140,17 @@ impl Resolver<'_> {
         }
         let child_ty = self.declaration_type(sub);
         let Some((_, parent_ty, _)) = self
-            .lineage(&child_ty)
+            .signature_lineage(&child_ty)
             .into_iter()
             .find(|(id, _, _)| *id == base)
         else {
             return false;
         };
-        let params = self.class_params(base, &parent_ty);
-        a.params.iter().zip(&b.params).all(|(left, right)| {
-            let actual = self.ty(implementation.file, a.owner, &left.ty, &Bindings::new());
-            let expected = self.ty(declaration.file, b.owner, &right.ty, &params);
-            (actual.name == expected.name && actual.dims == expected.dims)
-                || (a
-                    .type_params
-                    .iter()
-                    .position(|v| *v == actual.name)
-                    .is_some_and(|i| b.type_params.get(i) == Some(&expected.name))
-                    && actual.dims == expected.dims)
-        })
+        self.matching_parameters(
+            implementation,
+            &Bindings::new(),
+            declaration,
+            &self.signature_bindings(base, &parent_ty))
     }
 
     /// Walk the declaring type's ancestry instead of comparing every
@@ -130,10 +158,18 @@ impl Resolver<'_> {
     pub(crate) fn has_matching_override_base(
         &self,
         method: SymbolId,
+        matches: impl FnMut(SymbolId) -> bool,
+    ) -> bool {
+        !self.db.symbol(method).has_flag("static") && self.has_matching_super_base(method, matches)
+    }
+
+    pub(super) fn has_matching_super_base(
+        &self,
+        method: SymbolId,
         mut matches: impl FnMut(SymbolId) -> bool,
     ) -> bool {
         let symbol = self.db.symbol(method);
-        if symbol.kind != Kind::Method || symbol.has_flag("private") || symbol.has_flag("static") {
+        if symbol.kind != Kind::Method || symbol.has_flag("private") {
             return false;
         }
         let Some(owner) = self.db.owner_type(method) else {
@@ -158,7 +194,7 @@ impl Resolver<'_> {
                     file: base.file,
                     local: local as u32,
                 };
-                if matches(target) && self.overrides(method, target) {
+                if matches(target) && self.matches_super_method(method, target) {
                     return true;
                 }
             }
@@ -262,19 +298,8 @@ impl Resolver<'_> {
                 if !eligible {
                     continue;
                 }
-                let Some(local) = r.owner() else { continue };
-                let owner = SymbolId {
-                    file: reference.file,
-                    local,
-                };
-                let kind = db.symbol(owner).kind;
-                if kind.callable()
-                    || kind.is_type()
-                    || (idea_compat && matches!(kind, Kind::Field | Kind::Constant))
-                {
+                if let Some(owner) = db.call_site_owner(reference, idea_compat) {
                     calls.entry(owner).or_default().push(reference);
-                } else if let Some(class) = db.owner_type(owner) {
-                    calls.entry(class).or_default().push(reference);
                 }
             }
         } else {
@@ -285,26 +310,8 @@ impl Resolver<'_> {
                 if !matches!(r.kind, UseKind::Call | UseKind::New | UseKind::MethodRef) {
                     continue;
                 }
-                let Some(local) = r.owner() else { continue };
-                let owner = SymbolId {
-                    file: target.file,
-                    local,
-                };
-                if owner != target {
-                    // An implicit constructor runs instance initializers. Methods
-                    // on the same class have independent call graphs.
-                    let member = db.symbol(owner);
-                    let included = if idea_compat {
-                        kind.callable() && db.is_callback_in(owner, target)
-                    } else {
-                        kind.is_type()
-                            && db.owner_type(owner) == Some(target)
-                            && member.kind == Kind::Field
-                            && !member.has_flag("static")
-                    };
-                    if !included {
-                        continue;
-                    }
+                if !db.visits_outgoing_body(target, r, idea_compat) {
+                    continue;
                 }
                 let reference = RefId {
                     file: target.file,

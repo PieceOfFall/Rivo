@@ -3,32 +3,38 @@
 use super::{Bindings, Resolver, Ty, platform};
 use rivo_syntax::{Expr, FunctionalTarget, Reference};
 
-fn infer(formal: &Ty, actual: &Ty, slots: &mut Bindings, values: &mut Bindings) {
-    if actual.unknown() || matches!(actual.name.as_str(), "<lambda>" | "<null>" | "void") {
-        return;
-    }
-    if slots.contains_key(&formal.name) {
-        let Some(dims) = actual.dims.checked_sub(formal.dims) else {
-            return;
-        };
-        let mut ty = actual.clone();
-        ty.dims = dims;
-        let ty = ty.boxed();
-        if values.get(&formal.name).is_some_and(|v| *v != ty) {
-            // A common supertype needs a full constraint solver.
-            values.remove(&formal.name);
-            slots.remove(&formal.name);
-        } else {
-            values.insert(formal.name.clone(), ty);
-        }
-    } else if formal.name == actual.name && formal.dims == actual.dims {
-        for (f, a) in formal.args.iter().zip(&actual.args) {
-            infer(f, a, slots, values);
-        }
-    }
-}
-
 impl Resolver<'_> {
+    fn infer_platform_input(
+        &self,
+        formal: &Ty,
+        actual: &Ty,
+        slots: &mut Bindings,
+        values: &mut Bindings,
+        release: Option<u16>) {
+        if actual.unknown() || matches!(actual.name.as_str(), "<lambda>" | "<null>" | "void") {
+            return;
+        }
+        if slots.contains_key(&formal.name) {
+            let Some(dims) = actual.dims.checked_sub(formal.dims) else {
+                return;
+            };
+            let mut ty = actual.clone();
+            ty.dims = dims;
+            let ty = ty.boxed();
+            if values.get(&formal.name).is_some_and(|v| *v != ty) {
+                // A common supertype needs a full constraint solver.
+                values.remove(&formal.name);
+                slots.remove(&formal.name);
+            } else {
+                values.insert(formal.name.clone(), ty);
+            }
+        } else if let Some(actual) = self.inference_input(formal, actual, release) {
+            for (f, a) in formal.args.iter().zip(&actual.args) {
+                self.infer_platform_input(f, a, slots, values, release);
+            }
+        }
+    }
+
     pub(in crate::resolve) fn project_call(
         &mut self,
         file: u32,
@@ -77,6 +83,13 @@ impl Resolver<'_> {
         let method = bound.signature();
         let mut bindings = bound.args.clone();
         if !method.parameters.is_empty() {
+            if self.bind_explicit(
+                file,
+                r,
+                method.parameters.iter().map(|p| p.name.as_ref()),
+                &mut bindings)? {
+                return Some(bindings);
+            }
             let mut slots = Bindings::new();
             for p in &method.parameters {
                 slots.insert(p.name.clone(), Ty::named(&p.name));
@@ -93,7 +106,8 @@ impl Resolver<'_> {
                         // T cannot stand for a primitive component. int[]
                         // binds T to int[] as one element of T..., while
                         // int[][] is already an array of reference values.
-                        || (formal.variable && actual.dims == template.dims && actual.primitive_element()))
+                        || (formal.variable && actual.dims == template.dims
+                        && actual.primitive_element()))
                 {
                     template.dims = template.dims.checked_sub(1)?;
                 }
@@ -116,9 +130,21 @@ impl Resolver<'_> {
                         continue;
                     }
                     let value = self.expr_ty(file, r.owner(), &site.result);
-                    infer(&shape.output, &value, &mut slots, &mut bindings);
+                    self.infer_platform_input(
+                        &shape.output,
+                        &value,
+                        &mut slots,
+                        &mut bindings,
+                        release
+                    );
                 } else {
-                    infer(&template, actual, &mut slots, &mut bindings);
+                    self.infer_platform_input(
+                        &template,
+                        actual,
+                        &mut slots,
+                        &mut bindings,
+                        release
+                    );
                 }
             }
         }

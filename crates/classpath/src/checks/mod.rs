@@ -1,6 +1,10 @@
 //! Read-only Java compilation context. The project snapshot stays available
 //! to search and refactoring unchanged, including during a multi-file check.
 mod directory;
+mod docs;
+pub use docs::{DocAccess, DocLinks, DocResolution, ValueError};
+mod hierarchy;
+pub use hierarchy::MemberHierarchy;
 pub(super) mod index;
 pub(super) use index::Cache;
 mod paths;
@@ -22,6 +26,8 @@ pub struct CheckClasspath {
     model: ProjectModel,
     imported: Option<gradle::Model>,
     last: Option<Selection>,
+    ancestors: hierarchy::Ancestors,
+    doc_source: Option<Arc<Snapshot>>,
     nonnull_cache:
         std::cell::RefCell<std::collections::HashMap<(String, String, String, usize), bool>>,
 }
@@ -40,6 +46,8 @@ impl Libraries {
             model,
             imported,
             last: None,
+            ancestors: Default::default(),
+            doc_source: None,
             nonnull_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
         })
     }
@@ -185,59 +193,6 @@ impl CheckClasspath {
         result
     }
 
-    /// Check whether a binary classpath type `fqn` (or any of its binary/JDK
-    /// supertypes) declares a method named `method_name`. Returns `Some(false)`
-    /// only when the entire supertype chain was resolved and none declared it.
-    pub fn binary_declares_method(
-        &self,
-        fqn: &str,
-        method_name: &str,
-        level: Option<u16>,
-        budget: &Budget,
-    ) -> Option<bool> {
-        let index = self.active()?;
-        let mut queue = std::collections::VecDeque::from([fqn.to_owned()]);
-        let mut visited = std::collections::HashSet::new();
-        while let Some(cur) = queue.pop_front() {
-            if budget.check().is_err() {
-                return None;
-            }
-            let norm = if !cur.contains('.') && rivo_java_se::is_platform_type(&cur) {
-                format!("java.lang.{cur}")
-            } else {
-                cur
-            };
-            if !visited.insert(norm.clone()) || norm == "java.lang.Object" {
-                continue;
-            }
-            if let Some(cls) = rivo_java_se::generics::class(&norm, level) {
-                if cls.methods(method_name).next().is_some() {
-                    return Some(true);
-                }
-                for sup in &cls.parents {
-                    queue.push_back(sup.name.clone());
-                }
-                continue;
-            }
-            let loc = index.locate(&norm)?;
-            if !loc.binary() {
-                return None;
-            }
-            let bytes = index.archives.content(&loc, budget).ok()?;
-            let (header, members, _) = crate::classfile::view::parse(&bytes).ok()?;
-            if members
-                .iter()
-                .any(|m| m.name == method_name && m.descriptor.starts_with('('))
-            {
-                return Some(true);
-            }
-            for &parent in &header.parents {
-                queue.push_back(parent.replace(['/', '$'], "."));
-            }
-        }
-        Some(false)
-    }
-
     /// Compute IDEA's `GlobalSearchScope.moduleWithDependentsScope` directory
     /// prefixes for a file in a multi-module project (`None` for single-module).
     pub fn module_with_dependents_dirs(&self, containing_path: &str) -> Option<Vec<String>> {
@@ -339,6 +294,35 @@ impl CheckClasspath {
         file: u32,
         budget: &Budget,
     ) -> Result<Arc<Snapshot>> {
+        self.ancestors = hierarchy::Ancestors::new(&self.model, db);
+        self.doc_source = (!db.unit(file).doc_references.is_empty()).then(|| db.clone());
+        self.overlay(project, db, file, scope::Purpose::Diagnostics, budget)
+    }
+
+    pub(crate) fn for_calls(
+        &mut self,
+        project: &Project,
+        db: &Arc<Snapshot>,
+        file: u32,
+        parents_only: bool,
+        budget: &Budget,
+    ) -> Result<Arc<Snapshot>> {
+        let purpose = if parents_only {
+            scope::Purpose::Override
+        } else {
+            scope::Purpose::CallSite
+        };
+        self.overlay(project, db, file, purpose, budget)
+    }
+
+    fn overlay(
+        &mut self,
+        project: &Project,
+        db: &Arc<Snapshot>,
+        file: u32,
+        purpose: scope::Purpose,
+        budget: &Budget,
+    ) -> Result<Arc<Snapshot>> {
         let unit = db.unit(file);
         if unit.lang != Lang::Java || !unit.diagnostics.is_empty() {
             return Ok(db.clone());
@@ -346,7 +330,21 @@ impl CheckClasspath {
         let Some(index) = self.for_path(project, Path::new(db.path(file)), budget)? else {
             return Ok(db.clone());
         };
-        scope::overlay(&index, project, db, file, budget)
+        scope::overlay(&index, project, db, file, purpose, budget)
+    }
+
+    fn catalog_for(
+        &self,
+        project: &Project,
+        module: &rivo_project::Module,
+        tests: bool,
+        budget: &Budget) -> Result<Option<Arc<index::Index>>> {
+        let roots = self.roots(project, module, tests, budget)?;
+        if roots.is_empty() {
+            Ok(None)
+        } else {
+            self.libraries.compile_index(roots, budget).map(Some)
+        }
     }
 
     pub(super) fn for_path(
@@ -374,12 +372,7 @@ impl CheckClasspath {
             .as_ref()
             .is_some_and(|s| s.module == module.name && s.tests == tests)
         {
-            let roots = self.roots(project, module, tests, budget)?;
-            let catalog = if roots.is_empty() {
-                None
-            } else {
-                Some(self.libraries.compile_index(roots, budget)?)
-            };
+            let catalog = self.catalog_for(project, module, tests, budget)?;
             self.last = Some(Selection {
                 module: module.name.clone(),
                 tests,

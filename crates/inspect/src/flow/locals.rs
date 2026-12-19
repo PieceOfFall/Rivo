@@ -6,6 +6,7 @@ pub(super) struct Local<'s> {
     pub(super) ty: &'s str,
     pub(super) at: usize,
     pub(super) binding: Option<usize>,
+    pattern: Option<u32>,
     group: usize,
     final_: bool,
     initialized: bool,
@@ -48,14 +49,19 @@ impl<'s> Flow<'s> {
         self.path.discard_locals(keep);
     }
 
-    pub(super) fn lookup(&self, name: &str) -> Option<usize> {
+    pub(super) fn lookup(&self, name: &str, at: usize) -> Option<usize> {
+        let visible = |local: &Local<'_>| local.pattern.is_none_or(|id| {
+            self.unit.is_some_and(|u| u.local_visible(id, at as u32))
+        });
         if !self.escaped_names {
-            return self.locals.iter().rposition(|local| local.name == name);
+            return self.locals.iter().rposition(|local| local.name == name && visible(local));
         }
         let spelling = rivo_syntax::java_identifier(name);
         self.locals
             .iter()
-            .rposition(|local| rivo_syntax::java_identifier(local.name) == spelling)
+            .rposition(
+                |local| rivo_syntax::java_identifier(local.name) == spelling && visible(local)
+            )
     }
 
     pub(super) fn original_value<'tree>(&self, i: usize, site: Node<'tree>) -> Option<Node<'tree>> {
@@ -86,7 +92,17 @@ impl<'s> Flow<'s> {
         if name == "_" || self.locals.len() >= 1024 {
             return;
         }
-        if let Some(index) = self.lookup(name)
+        let pattern = if group.kind() == "instanceof_expression" {
+            let Some(id) = self.unit.and_then(
+                |u| u.pattern_variable_at(id.start_byte() as u32)
+            ) else {
+                return;
+            };
+            Some(id)
+        } else {
+            None
+        };
+        if let Some(index) = self.lookup(name, id.start_byte())
             && !self.captures.iter().any(|c| c.class && index < c.keep)
         {
             let message = format!("Variable '{name}' is already defined in the scope");
@@ -120,6 +136,7 @@ impl<'s> Flow<'s> {
         let binding = self.declare_usage(id, group, parameter);
         self.locals.push(Local {
             binding,
+            pattern,
             name,
             ty,
             at: id.start_byte(),
@@ -175,7 +192,7 @@ impl<'s> Flow<'s> {
 
     pub(super) fn use_name(&mut self, node: Node<'_>, read: bool, write: bool) {
         let name = self.raw(node);
-        let Some(index) = self.lookup(name) else {
+        let Some(index) = self.lookup(name, node.start_byte()) else {
             return;
         };
         self.access(index, node, write);

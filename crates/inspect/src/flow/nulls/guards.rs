@@ -10,9 +10,12 @@ impl Flow<'_> {
         }
         let qualifier = n.child_by_field_name("object")?;
         match self.raw(qualifier) {
-            "java.util.Objects" if self.lookup("java").is_none() => {}
+            "java.util.Objects" if self.lookup("java", qualifier.start_byte()).is_none() => {}
             "Objects"
-                if self.checks.as_ref()?.simple_objects && self.lookup("Objects").is_none() => {}
+                if self.checks.as_ref()?.simple_objects && self.lookup(
+                    "Objects",
+                    qualifier.start_byte()
+                ).is_none() => {}
             _ => return None,
         }
         children(n.child_by_field_name("arguments")?).next()

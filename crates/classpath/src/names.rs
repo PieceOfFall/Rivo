@@ -63,6 +63,15 @@ impl Names {
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Location)> {
         self.entries.iter().map(|(name, loc)| (name, loc))
     }
+    pub fn has_package(&self, name: &str) -> bool {
+        let prefix = format!("{name}.");
+        let i = self
+            .entries
+            .partition_point(|(n, _)| n.as_str() < prefix.as_str());
+        self.entries
+            .get(i)
+            .is_some_and(|(n, _)| n.starts_with(&prefix))
+    }
     pub fn get(&self, name: &str) -> Option<&Location> {
         self.get_key_value(name).map(|(_, loc)| loc)
     }

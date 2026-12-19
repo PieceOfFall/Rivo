@@ -12,6 +12,7 @@ pub(super) struct Memo {
     guards: Vec<usize>,
     pub by_name: HashMap<u32, Vec<usize>>,
     pub matches: HashMap<(u32, bool), Arc<[Row]>>,
+    pub qualifiers: super::contracts::Facts,
     #[serde(skip)]
     pub bytes: usize,
 }
@@ -25,6 +26,7 @@ pub(super) fn size(rows: &[Row]) -> usize {
 impl Memo {
     fn checked(mut self, session: &Session, compiled: usize, detached: usize) -> Option<Self> {
         let graph = &session.data.graph;
+        self.qualifiers.check(graph)?;
         let valid_method = |k: u32| (k as usize) < graph.methods.len();
         let source_file = |k: u32| {
             k.checked_sub(scope::SOURCE)

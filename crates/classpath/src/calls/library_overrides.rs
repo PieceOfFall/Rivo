@@ -16,6 +16,7 @@ const MAX_SUPERTYPES: usize = 512;
 
 #[derive(Clone)]
 pub(super) struct LibMethod {
+    pub binding: Option<SymbolId>,
     pub owner_jvm: String,
     pub name: String,
     pub erased_params: Vec<String>,
@@ -33,6 +34,8 @@ pub(super) fn target_from_symbol(
     let owner_fqn = db.fqn(owner);
     let owner_jvm = catalog
         .get(&owner_fqn)
+        .and_then(|loc| catalog.indexed_binary(&owner_fqn, loc))
+        .as_ref()
         .and_then(|loc| {
             let entry = loc.entry.strip_suffix(".class")?;
             let stripped = entry.strip_prefix("classes/").unwrap_or(entry);
@@ -56,6 +59,7 @@ pub(super) fn target_from_symbol(
         })
         .collect();
     Some(LibMethod {
+        binding: Some(id),
         owner_jvm,
         name: method.name.clone(),
         erased_params: erased,
@@ -66,6 +70,7 @@ pub(super) fn target_from_symbol(
 pub(super) fn search(
     catalog: &Catalog,
     project: &Project,
+    db: &Snapshot,
     target: &LibMethod,
     store: &mut Vec<LibMethod>,
     budget: &Budget,
@@ -133,7 +138,7 @@ pub(super) fn search(
             }) else {
                 continue;
             };
-            let Some((_desc, cand_params)) = matched_desc else {
+            let Some((descriptor, cand_params)) = matched_desc else {
                 continue;
             };
             if header.name == target.owner_jvm {
@@ -162,25 +167,42 @@ pub(super) fn search(
                 false,
             );
             let signature = format!("{owner_display}.{}({params_display})", target.name);
-            let top_fqn = header
-                .name
-                .split('$')
-                .next()
-                .unwrap_or(header.name)
-                .replace('/', ".");
-            let file_path = catalog
-                .get(&top_fqn)
-                .filter(|loc| !loc.binary())
-                .map(|loc| {
-                    let src_root = &catalog.archives.roots[loc.root];
-                    format!(
-                        "{}!/{}",
-                        relative(project.root(), &src_root.path),
-                        loc.entry
-                    )
+            let mirror = crate::source_signature::Mirror::lookup(
+                project,
+                catalog,
+                header.source_class().as_deref(),
+                Some(header.version),
+                &owner_display,
+                budget,
+            )?;
+            // Resolving the project's parent classes may have loaded this
+            // declaration already. Bind by binary location and descriptor
+            // before mapping the node to its optional source attachment.
+            let binary_path = format!("{}!/{entry}", relative(project.root(), &root.path));
+            let binding = db.file(&binary_path).ok().and_then(|file| {
+                let unit = db.unit(file);
+                unit.binary_methods.iter().find_map(|m| {
+                    (m.descriptor.as_ref() == descriptor
+                        && unit.symbols[m.local as usize].name == target.name)
+                        .then_some(SymbolId { file, local: m.local })
                 })
-                .unwrap_or_else(|| format!("{}!/{entry}", relative(project.root(), &root.path)));
+            });
+            let file_path = match mirror {
+                Some(mirror) => {
+                    expanded += mirror.file.bytes as usize;
+                    mirror
+                        .method(
+                            catalog,
+                            &target.name,
+                            rivo_syntax::Kind::Method,
+                            &descriptor)
+                        .map(|_| mirror.file.path)
+                }
+                None => None
+            }
+            .unwrap_or(binary_path);
             let next_target = LibMethod {
+                binding,
                 owner_jvm: header.name.to_owned(),
                 name: target.name.clone(),
                 erased_params: cand_params,

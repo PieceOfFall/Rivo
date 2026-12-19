@@ -8,7 +8,7 @@ pub(super) fn matches(part: &str, id: &str) -> bool {
         "EmptyStatementBody" => "StatementWithEmptyBody",
         "Deprecation" => "deprecation",
         "UnnecessaryReturn" => "UnnecessaryReturnStatement",
-        "UNCHECKED_WARNING" => "unchecked",
+        "UNCHECKED_WARNING" | "SafeVarargsDetector" => "unchecked",
         "UnusedDeclaration" => "unused",
         other => other,
     };
@@ -90,15 +90,18 @@ pub(super) fn java(scope: Node<'_>, text: &str, byte: usize, id: &str) -> bool {
     false
 }
 
-/// A Java suppression comment belongs to the following syntactic construct.
+/// A generated declaration covers its body. A Java suppression comment
+/// belongs to the following syntactic construct.
 /// Several statements can share a physical line, or one can span many lines.
 #[derive(Default)]
-pub(super) struct Comments(Vec<(std::ops::Range<usize>, String)>);
+pub(super) struct Scopes(Vec<(std::ops::Range<usize>, String)>);
 
-impl Comments {
+impl Scopes {
     pub(super) fn collect(
         root: Node<'_>,
         text: &str,
+        resolver: &rivo_java::Resolver<'_>,
+        file: u32,
         budget: &rivo_core::Budget,
     ) -> anyhow::Result<Self> {
         let mut scopes = Vec::new();
@@ -118,6 +121,50 @@ impl Comments {
                 target.byte_range(),
                 text[offset + PREFIX.len()..comment.end_byte()].to_owned(),
             ));
+        }
+        // JavaSuppressionUtil treats @Generated on an enclosing declaration
+        // as suppressing inspections. A custom annotation of the same short
+        // name must not affect its owner or any neighbouring declaration.
+        if text.contains("Generated") {
+            let unit = resolver.db.unit(file);
+            for (index, symbol) in unit.symbols.iter().enumerate() {
+                if index.is_multiple_of(128) {
+                    budget.check()?;
+                }
+                let id = rivo_java::SymbolId {
+                    file,
+                    local: index as u32 };
+                let parameters = symbol
+                    .params
+                    .iter()
+                    .flat_map(|p| unit.parameter_annotations(p));
+                for annotation in symbol.annotations.iter().chain(parameters) {
+                    if rivo_java::annotations::short(&annotation.name) != "Generated" {
+                        continue;
+                    }
+                    let name = resolver.type_name(id, &annotation.name);
+                    if !matches!(
+                        name.as_str(),
+                        "javax.annotation.Generated"
+                            | "javax.annotation.processing.Generated"
+                            | "jakarta.annotation.Generated"
+                    ) {
+                        continue;
+                    }
+                    let range = annotation.at.range();
+                    let mut node = root.descendant_for_byte_range(range.start, range.end);
+                    while let Some(current) = node {
+                        if current.kind() == "modifiers" {
+                            if let Some(owner) = current.parent() {
+                                scopes.push((owner.byte_range(), "all".to_string()));
+                            }
+                            break;
+                        }
+                        node = current.parent();
+                    }
+                }
+            }
+            scopes.sort_unstable_by_key(|(range, _)| range.start);
         }
         Ok(Self(scopes))
     }

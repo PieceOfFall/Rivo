@@ -8,7 +8,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use rivo_core::{Budget, Project};
-use rivo_java::{Resolver, Snapshot, Source};
+use rivo_java::{RefId, Resolver, Snapshot, Source};
 use rivo_syntax::{Expr, UseKind};
 use std::collections::{BTreeSet, HashSet};
 
@@ -20,6 +20,37 @@ struct Declarations<'a> {
     entries: HashSet<&'a Location>,
     bytes: u64,
     symbols: usize,
+}
+
+/// Load declarations only for the inputs of unresolved qualifier
+/// expressions. A source file already in the snapshot must not also
+/// appear as a declaration overlay.
+pub(super) fn qualifier_inputs(
+    session: &Session,
+    project: &Project,
+    location: &Location,
+    mut db: Snapshot,
+    sites: &[RefId],
+    budget: &Budget,
+) -> Result<Snapshot> {
+    let mut scope = Declarations {
+        session,
+        project,
+        budget,
+        owners: HashSet::new(),
+        entries: HashSet::from([location]),
+        bytes: 0,
+        symbols: 0,
+    };
+    for _ in 0..3 {
+        let pending = scope.receivers(&db, sites, None)?;
+        let extra = scope.expand(pending, false)?;
+        if extra.is_empty() {
+            break;
+        }
+        db = db.with_declarations_at(extra, session.catalog.sdk_release, budget)?;
+    }
+    Ok(db)
 }
 
 pub(super) fn resolve(
@@ -52,7 +83,10 @@ pub(super) fn resolve(
         if pass == 3 || scope.entries.len() == MAX_CLASSES {
             break;
         }
-        pending = scope.receivers(&db, graph.text(method.name), &types)?;
+        pending = scope.receivers(
+            &db,
+            db.references_named(graph.text(method.name)),
+            Some(&types))?;
         if pending.is_empty() {
             break;
         }
@@ -116,38 +150,47 @@ impl Declarations<'_> {
         Ok(extra)
     }
 
-    fn receivers(&self, db: &Snapshot, name: &str, types: &HashSet<u32>) -> Result<Vec<u32>> {
+    fn receivers(
+        &self,
+        db: &Snapshot,
+        sites: &[RefId],
+        types: Option<&HashSet<u32>>
+    ) -> Result<Vec<u32>> {
         let catalog = &self.session.catalog;
         let known = |name: &str| catalog.get(name).is_some();
         let mut resolver = Resolver::new(db).with_type_catalog(&known);
         let mut pending = BTreeSet::new();
-        for &id in db.references_named(name).iter().take(8192) {
+        for &id in sites.iter().take(8192) {
             self.budget.check()?;
             if !matches!(db.reference(id).kind, UseKind::Call | UseKind::MethodRef) {
                 continue;
             }
             // A bare invocation may be inherited. Bring in the current
             // class's ancestors before checking the target's override chain.
-            if db.reference(id).receiver == Expr::Unqualified
-                && let Some(class) = db.unit(id.file).enclosing_type(db.reference(id).owner())
-            {
-                let owner = rivo_java::SymbolId {
-                    file: id.file,
-                    local: class as u32,
-                };
-                if let Some(ty) = self.session.data.graph.owner_id(db.fqn(owner))
-                    && types.contains(&ty)
-                {
-                    pending.insert(ty);
-                }
-            }
             let mut at = id;
             for _ in 0..5 {
+                let filter = if at == id { types } else { None };
+                if db.reference(at).receiver == Expr::Unqualified
+                    && let Some(class) = db.unit(at.file).enclosing_type(db.reference(at).owner())
+                {
+                    let owner = rivo_java::SymbolId {
+                        file: at.file,
+                    local: class as u32,
+                    };
+                if let Some(ty) = self.session.data.graph.owner_id(db.fqn(owner))
+                    && filter.is_none_or(|types| types.contains(&ty))
+                    {
+                        pending.insert(ty);
+                    }
+                }
                 if let Some(ty) = resolver.receiver_type(at) {
-                    self.collect(db, at.file, &ty, (at == id).then_some(types), &mut pending);
+                    if at != id || types.is_some() {
+                        self.collect(db, at.file, &ty, filter, &mut pending);
+                    }
                     break;
                 }
-                let Expr::Ref(start) = db.reference(at).receiver else {
+                let (Expr::Ref(start)
+                    | Expr::ArrayItem(start, _)) = db.reference(at).receiver else {
                     break;
                 };
                 let Some(input) = db.reference_at(at.file, start) else {
@@ -162,7 +205,7 @@ impl Declarations<'_> {
                         db,
                         at.file,
                         &prefix,
-                        (at == id).then_some(types),
+                        filter,
                         &mut pending,
                     );
                 }

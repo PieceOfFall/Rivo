@@ -3,7 +3,7 @@
 use super::index::Index;
 use crate::{
     archive::Location,
-    declarations::{MAX_BYTES, MAX_CLASSES, MAX_SYMBOLS},
+    declarations::{MAX_BYTES, MAX_CLASSES, MAX_SYMBOLS, View},
 };
 use anyhow::Result;
 use rivo_core::{Budget, Project};
@@ -43,6 +43,50 @@ impl<'a> Needed<'a> {
         }
     }
 
+    // Ancestors in other project files can inherit from binaries absent
+    // from the leaf's import list. Resolve only those edges, without loading
+    // all the unrelated declarations used by each ancestor file.
+    fn super_types(&mut self, file: u32, budget: &Budget) -> Result<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+        let index = self.index;
+        let probes = AtomicUsize::new(0);
+        let known = |name: &str| {
+            name.len() <= 2048
+                && probes.fetch_add(1, Relaxed) < MAX_LOOKUPS
+                && index.locate(name).is_some()
+        };
+        let resolver = Resolver::new(self.db).with_type_catalog(&known);
+        let mut seen = HashSet::new();
+        let mut queue = VecDeque::new();
+        for (local, symbol) in self.db.unit(file).symbols.iter().enumerate() {
+            if symbol.kind.is_type() && !symbol.parents.is_empty() {
+                queue.push_back(SymbolId {
+                    file,
+                    local: local as u32 });
+            }
+        }
+        while let Some(owner) = queue.pop_front() {
+            budget.check()?;
+            if self.full() || seen.len() >= MAX_LOOKUPS {
+                break;
+            }
+            if !seen.insert(owner) {
+                continue;
+            }
+            for (name, resolved) in resolver.direct_super_types(owner) {
+                if let Some(parent) = resolved {
+                    if !seen.contains(&parent) && queue.len() < MAX_LOOKUPS {
+                        queue.push_back(parent);
+                    }
+                } else if !name.is_empty() && !rivo_java_se::is_platform_type(&name) {
+                    self.include(&name);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn imports(&mut self, file: u32, budget: &Budget) -> Result<()> {
         let unit = self.db.unit(file);
         let mut prefixes = Vec::new();
@@ -62,6 +106,18 @@ impl<'a> Needed<'a> {
                 }
             } else {
                 self.include(&import.path);
+            }
+        }
+        // A fully qualified annotation is a scoped identifier. There need
+        // not be a corresponding import or unqualified type occurrence.
+        for s in &unit.symbols {
+            if self.full() {
+                break;
+            }
+            for annotation in &s.annotations {
+                if annotation.name.contains('.') {
+                    self.include(&annotation.name);
+                }
             }
         }
         let resolver = Resolver::new(self.db);
@@ -151,6 +207,13 @@ impl<'a> Needed<'a> {
             if self.full() {
                 break;
             }
+            // Meta-annotations are declarations too. Follow them in the
+            // same module selection, with the same byte and class limits.
+            if member.kind == Kind::Annotation {
+                for annotation in &member.annotations {
+                    self.include(&annotation.name);
+                }
+            }
             for ty in &member.parents {
                 self.signature(ty);
             }
@@ -172,11 +235,19 @@ impl<'a> Needed<'a> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Purpose {
+    Diagnostics,
+    CallSite,
+    Override,
+}
+
 pub(super) fn overlay(
     index: &Index,
     project: &Project,
     db: &Arc<Snapshot>,
     file: u32,
+    purpose: Purpose,
     budget: &Budget,
 ) -> Result<Arc<Snapshot>> {
     let unit = db.unit(file);
@@ -187,7 +258,10 @@ pub(super) fn overlay(
         pending: VecDeque::new(),
         lookups: 0,
     };
-    needed.imports(file, budget)?;
+    needed.super_types(file, budget)?;
+    if purpose != Purpose::Override {
+        needed.imports(file, budget)?;
+    }
     if needed.pending.is_empty() {
         return Ok(db.clone());
     }
@@ -204,9 +278,17 @@ pub(super) fn overlay(
         .collect();
     let mut extra = Vec::new();
     let (mut bytes, mut symbols) = (0, 0);
+    let view = if purpose == Purpose::Diagnostics {
+        View::Binding
+    } else {
+        View::CallBinding
+    };
     while let Some((name, loc)) = needed.pending.pop_front() {
         budget.check()?;
-        let Some(decl) = index.archives.declaration(project, &name, loc, budget)? else {
+        let Some(decl) = index
+            .archives
+            .declaration_in(project, &name, loc, view, budget)?
+        else {
             continue;
         };
         bytes += decl.bytes;

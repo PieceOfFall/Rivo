@@ -27,7 +27,9 @@ impl Resolver<'_> {
         result.push_str(&name);
     }
 
-    pub(super) fn canonical_type(&self, context: SymbolId, source: &str) -> String {
+    /// Render a declared type as in PsiType.getCanonicalText(false), before
+    /// substituting method arguments, capture, erasure or varargs conversion.
+    pub fn canonical_type(&self, context: SymbolId, source: &str) -> String {
         render(source, Some((self, context)))
     }
 }

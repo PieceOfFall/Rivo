@@ -135,8 +135,7 @@ impl Sources {
         let Ok(text) = String::from_utf8(data) else {
             return Ok(None);
         };
-        let mut unit = rivo_syntax::parse(Lang::Java, &text, budget)?;
-        unit.discard_references();
+        let unit = rivo_syntax::parse_library(Lang::Java, &text, budget)?;
         let symbols = unit.symbols.len();
         if symbols > 8192 {
             return Ok(None);

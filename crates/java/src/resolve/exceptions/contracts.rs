@@ -51,14 +51,10 @@ impl Resolver<'_> {
         let Some(owner) = self.db.owner_type(id) else {
             return result;
         };
-        let actual = method
-            .params
-            .iter()
-            .map(|p| self.ty(id.file, method.owner, &p.ty, &Bindings::new()))
-            .collect::<Vec<_>>();
+        let actual = self.signature(id, &Bindings::new());
         let release = self.db.release(id.file);
         let ty = self.declaration_type(owner);
-        for (base, base_ty, level) in self.lineage(&ty) {
+        for (base, base_ty, level) in self.signature_lineage(&ty) {
             if level > 0 {
                 for (local, s) in self.db.unit(base.file).symbols.iter().enumerate() {
                     if s.owner != Some(base.local) || s.name != method.name {
@@ -76,12 +72,12 @@ impl Resolver<'_> {
                     }
                 }
             }
-            for parent in self.immediate_parents(base, &base_ty) {
+            for parent in self.signature_parents(base, &base_ty) {
                 if !self.platform_type(&parent) {
                     continue;
                 }
-                for mut view in platform::views(&parent, release) {
-                    for m in view.overridden(&method.name, &actual, parent.args.is_empty()) {
+                for view in platform::signature_views(&parent, release, false) {
+                    for m in view.overridden(self, id, &actual) {
                         result.push((
                             display(&parent),
                             m.exceptions().map(str::to_owned).collect(),

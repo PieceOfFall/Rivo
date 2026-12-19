@@ -1,18 +1,43 @@
 //! Markdown shared between Java source and bytecode documentation.
+use std::{collections::BTreeMap, sync::Arc};
 pub const NBSP: char = '\u{a0}';
 
-/// A super-method declared in an external library or SDK class, used by quick
-/// documentation to render `Specified by:` / `Overrides:` and inherit Javadoc
-/// from attached library or JDK sources.
-#[derive(Debug, Clone)]
-pub struct ExternalSuperMethod {
-    pub owner_fqn: String,
-    pub owner_simple: String,
-    pub owner_is_interface: bool,
-    pub method_is_abstract: bool,
-    pub param_types: Vec<String>,
-    pub param_names: Vec<String>,
-    pub raw_doc: Option<String>,
+/// AnnotationDocGenerator filters declaration and type annotations
+/// separately, after resolving the annotation class and its targets.
+#[derive(Default, Clone, Copy)]
+pub struct AnnotationStyle {
+    pub documented: bool,
+    pub type_use: bool,
+    pub repeatable: bool,
+}
+
+impl AnnotationStyle {
+    pub fn source(symbol: &rivo_syntax::Symbol) -> Self {
+        let type_use = symbol.annotated("Target").is_some_and(|ann| {
+            let raw = ann.args.trim();
+            let targets = raw.strip_prefix("value").and_then(
+                |s| s.trim_start().strip_prefix('=')
+            ).unwrap_or(raw).trim();
+            targets.trim_matches(['{', '}']).split(',').any(|item| {
+                matches!(
+                    item.trim(),
+                    "TYPE_USE"|"ElementType.TYPE_USE"|"java.lang.annotation.ElementType.TYPE_USE"
+                )
+            })
+        });
+        Self {
+            documented: symbol.annotated("Documented").is_some(),
+            type_use,
+            repeatable: symbol.annotated("Repeatable").is_some()
+        }
+    }
+}
+
+/// Attached source for a type or the selected compiled method.
+pub struct DeclarationComment {
+    pub parameters: Vec<String>,
+    pub type_parameters: Vec<String>,
+    pub raw: String,
 }
 
 /// IDEA's default keymap name for documentation help links
@@ -166,4 +191,48 @@ pub fn linked_type(raw: &str, link: impl Fn(&str) -> String) -> String {
     }
     token(&mut text, &raw[start..]);
     text
+}
+
+/// JavaDocUtil resolves references against all declarations in the selected
+/// class file. Private fields can hide identically named public methods.
+#[derive(Default)]
+pub struct DocClass {
+    pub interface: bool,
+    pub signature: Option<String>,
+    pub parents: Vec<String>,
+    pub fields: BTreeMap<String, Option<String>>,
+    pub methods: Vec<DocMethod>,
+}
+
+pub struct DocMethod {
+    pub descriptor: String,
+    pub flags: usize,
+    pub name: String,
+    /// Descriptor types retain erasure, including the array dimension of
+    /// the last parameter of a variable arity method.
+    pub parameters: Vec<String>,
+    pub ellipsis: bool,
+    pub signature: Option<String>,
+}
+
+impl DocMethod {
+    pub(crate) fn target(&self, owner: &str) -> String {
+        let mut parameters = self.parameters.join(", ");
+        if self.ellipsis && parameters.ends_with("[]") {
+            parameters.truncate(parameters.len() - 2);
+            parameters.push_str("...");
+        }
+        format!("{owner}#{}({parameters})", self.name)
+    }
+}
+
+pub trait DocLibrary {
+    fn qualify(&self, unit: &rivo_syntax::Unit, name: &str) -> Option<String>;
+    fn package(&self, name: &str) -> bool;
+    fn comment(
+        &self,
+        owner: &str,
+        method: Option<&DocMethod>
+    ) -> anyhow::Result<Option<DeclarationComment>>;
+    fn declaration(&self, owner: &str) -> anyhow::Result<Option<Arc<DocClass>>>;
 }

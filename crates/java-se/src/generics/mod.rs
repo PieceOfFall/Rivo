@@ -6,7 +6,7 @@ pub(crate) use catalog::Catalog;
 pub use catalog::{Class, Method, class, class_for_inheritance, may_throw, may_throw_with_arity};
 pub use parse::{parse_class, parse_field, parse_method};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
 pub enum Variance {
     #[default]
     Exact,

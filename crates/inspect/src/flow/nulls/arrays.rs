@@ -36,7 +36,7 @@ impl Flow<'_> {
             n = children(n).next()?;
         }
         match n.kind() {
-            "identifier" => self.lookup(self.raw(n)).map(Subscript::Local),
+            "identifier" => self.lookup(self.raw(n), n.start_byte()).map(Subscript::Local),
             "decimal_integer_literal" => self.raw(n).parse().ok().map(Subscript::Constant),
             _ => None,
         }

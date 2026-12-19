@@ -25,33 +25,68 @@ impl Snapshot {
         }
     }
 
+    /// Qualified names are absent both on local classes and on classes
+    /// declared within them. Anonymous classes have their own display name.
+    fn local_named_class(&self, id: SymbolId) -> bool {
+        let unit = self.unit(id.file);
+        let symbol = self.symbol(id);
+        unit.lang == Lang::Java
+            && symbol.kind.is_type()
+            && !symbol.is_anonymous()
+            && (unit.is_local_type(id.local) || !self.has_callable_name(id))
+    }
+
+    pub(in crate::resolve) fn initializer_signature(&self, id: SymbolId) -> String {
+        let symbol = self.symbol(id);
+        if self.local_named_class(id) && let Some(local) = symbol.owner {
+            let parent = SymbolId { file: id.file, local };
+            let owner = self.symbol(parent);
+            let name = if owner.kind.callable() {
+                self.display_signature(parent, true)
+            } else {
+                owner.name.clone()
+            };
+            return format!("{name}.{}", symbol.name);
+        }
+        self.fqn(id)
+    }
+
     pub(in crate::resolve) fn tree_signature(&self, id: SymbolId, strict: bool) -> String {
         let symbol = self.symbol(id);
         if strict
+            && self.local_named_class(id) {
+            // An implicit constructor is represented by the class itself.
+            return format!("{}.{}", symbol.name, self.display_signature(id, strict));
+        }
+        if strict
             && let Some(owner) = self.owner_type(id)
-            && self.unit(owner.file).is_local_type(owner.local)
-            && !self.symbol(owner).is_anonymous()
+            && self.local_named_class(owner)
         {
             let class = &self.symbol(owner).name;
             return match symbol.kind {
                 Kind::Field | Kind::Constant => format!("{class}.{}", symbol.name),
-                Kind::Constructor => self.display_signature(id, strict),
                 _ => format!("{class}.{}", self.display_signature(id, strict)),
             };
         }
-        if matches!(symbol.kind, Kind::Field | Kind::Constant) {
-            return self.fqn(id);
-        }
-        let short = self.display_signature(id, strict);
+        let field = matches!(symbol.kind, Kind::Field | Kind::Constant);
         if strict && let Some(owner) = self.owner_type(id) {
             let class = self.symbol(owner);
             if class.is_anonymous()
                 && let Some(parent) = class.parents.first()
             {
                 let base = parent.split('<').next().unwrap_or(parent).trim();
+                let short = if field {
+                    symbol.name.clone()
+                } else {
+                    self.display_signature(id, strict)
+                };
                 return format!("anonymous {}.{short}", self.call_type(id, base, strict));
             }
         }
+        if field {
+            return self.fqn(id);
+        }
+        let short = self.display_signature(id, strict);
         let owner = self.fqn(self.call_identity(id, strict));
         // The qualified name of a top-level constructor in the unnamed
         // package has no package prefix. IDEA retains the repeated name.

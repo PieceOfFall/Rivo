@@ -3,7 +3,7 @@
 pub(super) mod platform;
 mod projection;
 mod references;
-use super::{Bindings, Resolver, Ty, applicability::infer};
+use super::{Bindings, Resolver, Ty};
 use crate::RefId;
 use rivo_syntax::{Expr, FunctionalTarget, Kind};
 
@@ -164,6 +164,19 @@ impl Resolver<'_> {
         Some(target)
     }
 
+    /// An unresolved functional interface is not evidence of a void result.
+    pub fn discards_result(&mut self, site: RefId) -> bool {
+        use rivo_syntax::ResultContext;
+        let reference = self.db.reference(site);
+        match self.db.unit(site.file).result_context(reference) {
+            ResultContext::Value | ResultContext::Standalone => false,
+            ResultContext::Discarded => true,
+            ResultContext::Functional(offset) => {
+                self.functional_returns_void(site.file, reference.owner(), offset)
+            }
+        }
+    }
+
     /// True only when the target interface is bound and its declared
     /// single abstract method requires no return value.
     pub fn functional_returns_void(&mut self, file: u32, owner: Option<u32>, start: u32) -> bool {
@@ -267,12 +280,14 @@ impl Resolver<'_> {
         for v in &s.type_params {
             bindings.remove(v);
         }
-        if !s.type_params.is_empty() {
+        if !s.type_params.is_empty() && !self.bind_explicit(file, r, s
+            .type_params
+            .iter().map(String::as_str), &mut bindings)? {
             for (p, a) in s.params.iter().zip(&r.args) {
                 if !matches!(a, Expr::Functional(_)) {
                     let actual = self.expr_ty(file, r.owner(), a);
                     let formal = self.ty(method.file, s.owner, &p.ty, &bindings);
-                    infer(s, &formal, &actual, &mut bindings);
+                    self.infer_input(s, &formal, &actual, &mut bindings, self.db.release(file));
                 }
             }
         }

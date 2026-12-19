@@ -27,6 +27,99 @@ fn outer(unit: &Unit, class: u32, instance: &mut bool) -> Option<u32> {
 }
 
 impl Resolver<'_> {
+    /// Nearest lexical class in which a local hides a visible field.
+    /// Search each class with its bases, retaining the lexical class in
+    /// the result. Crossing a static boundary removes the outer instance.
+    pub fn hidden_field_context(&self, local: SymbolId, static_block: bool) -> Option<SymbolId> {
+        let db = self.db;
+        let unit = db.unit(local.file);
+        let variable = db.symbol(local);
+        let mut instance = !static_block;
+        let mut class = enclosing(unit, variable.owner, &mut instance)?;
+        loop {
+            let context = SymbolId {
+                file: local.file,
+                local: class };
+            for (owner, _, _) in self.lineage(&self.declaration_type(context)) {
+                let source = db.unit(owner.file);
+                let Some(field) = source.symbols.iter().find(|s| {
+                    s.owner == Some(owner.local)
+                        && matches!(s.kind, Kind::Field | Kind::Constant)
+                        && s.name == variable.name
+                }) else {
+                    continue
+                };
+                let constant = field.kind == Kind::Constant;
+                let visible = owner == context
+                    || constant
+                    || (!field.has_flag("private")
+                        && (field.has_flag("public")
+                            || field.has_flag("protected")
+                            || unit.package == source.package));
+                if visible && (instance || constant || field.has_flag("static")) {
+                    return Some(context);
+                }
+                break;
+            }
+            class = outer(unit, class, &mut instance)?;
+        }
+    }
+
+    fn interface_type(&self, ty: &Ty, file: u32) -> bool {
+        if let Some(id) = self.class(ty) {
+            return matches!(self.db.symbol(id).kind, Kind::Interface | Kind::Annotation);
+        }
+        let name = if ty.name.contains('.') {
+            ty.name.clone()
+        } else {
+            format!("java.lang.{}", ty.name)
+        };
+        rivo_java_se::generics::class_for_inheritance(&name, self.db.release(file))
+            .is_some_and(|info| info.interface)
+    }
+
+    pub(super) fn super_expression_type(
+        &mut self,
+        file: u32,
+        owner: Option<u32>,
+        qualifier: Option<&str>) -> Ty {
+        let unit = self.db.unit(file);
+        let Some(current) = unit.enclosing_type(owner) else {
+            return Ty::default()
+        };
+        let class = SymbolId {
+            file,
+            local: current as u32 };
+        let mut ty = self.declaration_type(class);
+        if unit.lang != Lang::Java {
+            return self
+                .immediate_parents(class, &ty)
+                .into_iter()
+                .next()
+                .unwrap_or_default();
+        }
+        if let Some(name) = qualifier {
+            let named = self.ty(file, owner, name, &super::Bindings::new());
+            if self.interface_type(&named, file) {
+                // The direct edge, e.g. I<String>, supplies the actual
+                // substitution even though the qualifier spells only I.
+                return self.immediate_parents(class, &ty).into_iter()
+                    .find(|parent| parent.name == named.name)
+                    .unwrap_or_else(|| Ty::named("Object"));
+            }
+            ty = self.enclosing_this(file, owner, name);
+        }
+        let Some(id) = self.class(&ty) else {
+            return Ty::default()
+        };
+        if self.db.fqn(id) == "java.lang.Object" {
+            return Ty::default();
+        }
+        self.immediate_parents(id, &ty).into_iter().next()
+            .filter(|parent| !self.interface_type(parent, file))
+            .unwrap_or_else(|| Ty::named("Object"))
+    }
+
     pub(super) fn enclosing_this(&mut self, file: u32, owner: Option<u32>, name: &str) -> Ty {
         let unit = self.db.unit(file);
         let mut instance = true;

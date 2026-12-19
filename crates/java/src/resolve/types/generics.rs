@@ -4,6 +4,25 @@
 use super::{Bindings, Lang, Resolver, SymbolId, Ty};
 
 impl Resolver<'_> {
+    pub(super) fn variable_owner(
+        &self,
+        file: u32,
+        mut owner: Option<u32>,
+        name: &str) -> Option<SymbolId> {
+        let unit = self.db.unit(file);
+        while let Some(local) = owner {
+            let symbol = unit.symbols.get(local as usize)?;
+            if symbol.type_params.iter().any(|param| param == name) {
+                return Some(SymbolId { file, local });
+            }
+            if symbol.has_flag("static") {
+                break;
+            }
+            owner = symbol.owner.filter(|&outer| outer < local);
+        }
+        None
+    }
+
     pub(in crate::resolve) fn declaration_type(&self, class: SymbolId) -> Ty {
         let unit = self.db.unit(class.file);
         let mut ty = Ty::named(self.db.fqn(class));
@@ -14,36 +33,48 @@ impl Resolver<'_> {
                 .type_params
                 .iter()
                 .cloned()
-                .map(Ty::named)
+                .map(|name| Ty {
+                    identity: super::Identity::Variable(class),
+                    ..Ty::named(name)
+                })
                 .collect();
         }
         if unit.is_local_type(class.local) {
-            ty.local = Some(class);
+            ty.identity = super::Identity::Local(class);
         }
         ty
     }
 
-    pub(super) fn is_raw(&self, class: SymbolId, ty: &Ty) -> bool {
+    pub(in crate::resolve) fn is_raw(&self, class: SymbolId, ty: &Ty) -> bool {
         ty.args.is_empty()
             && !self.db.symbol(class).type_params.is_empty()
             && self.db.unit(class.file).lang == Lang::Java
     }
 
     pub(in crate::resolve) fn class_params(&self, class: SymbolId, ty: &Ty) -> Bindings {
-        let params = &self.db.symbol(class).type_params;
+        let symbol = self.db.symbol(class);
+        let mut out = if let Some(outer) = &ty.enclosing
+            && !symbol.has_flag("static")
+            && let Some(owner) = self.class(outer)
+        {
+            self.class_params(owner, outer)
+        } else {
+            Bindings::new()
+        };
         if self.is_raw(class, ty) {
-            return params
-                .iter()
-                .filter_map(|name| {
-                    let bound = self.erased_variable(class, name)?;
-                    Some((name.clone(), Ty::named(bound)))
-                })
-                .collect();
+            for name in &symbol.type_params {
+                if let Some(bound) = self.erased_variable(class, name) {
+                    out.insert(name.clone(), Ty::named(bound));
+                }
+            }
+        } else {
+            out.extend(
+                symbol
+                    .type_params
+                    .iter()
+                    .cloned()
+                    .zip(ty.args.iter().cloned()));
         }
-        params
-            .iter()
-            .cloned()
-            .zip(ty.args.iter().cloned())
-            .collect()
+        out
     }
 }

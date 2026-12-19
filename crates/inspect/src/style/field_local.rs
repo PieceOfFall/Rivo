@@ -1,425 +1,179 @@
-//! Mirrors IDEA's `FieldCanBeLocalInspection` (default options:
-//! `IGNORE_FIELDS_USED_IN_MULTIPLE_METHODS = true`): flags a `private`,
-//! non-`volatile`, non-(`static final`), unannotated field that is only used in
-//! a single method/constructor body and whose value does not need to persist
-//! across calls (either initialized to a compile-time constant/literal and
-//! never written elsewhere, or always overwritten before first read).
+//! FieldCanBeLocalInspection, with the default single-executable setting.
+//! Resolve references before classifying the access or its enclosing block.
 use super::warn;
-use crate::Collector;
+use crate::{
+    Collector,
+    flow::{children, fields::{self, Access}},
+    variables,
+};
 use anyhow::Result;
+use rivo_java::{Resolver, SymbolId};
+use rivo_syntax::{Kind, Lang, expression, java_primitive};
+use std::collections::BTreeMap;
 use tree_sitter::Node;
 
 pub(super) const RULE: &str = "FieldCanBeLocal";
 
+struct Candidate<'t> {
+    name: Node<'t>,
+    body: Node<'t>,
+    accesses: Vec<Access>,
+}
+
 pub(super) fn check_class(
     report: &mut Collector<'_>,
-    class_node: Node<'_>,
+    r: &mut Resolver<'_>,
+    file: u32,
+    class: Node<'_>,
     text: &str,
 ) -> Result<()> {
-    let Some(body) = class_node.child_by_field_name("body") else {
-        return Ok(());
-    };
-    // Collect candidate `private` fields declared directly in `body`.
-    let mut candidates: Vec<(String, Node<'_>, bool)> = Vec::new();
-    let mut c = body.walk();
-    for ch in body.named_children(&mut c) {
-        if ch.kind() != "field_declaration" {
-            continue;
-        }
-        let Some(mods) = ch
-            .named_children(&mut ch.walk())
-            .find(|m| m.kind() == "modifiers")
-        else {
-            continue;
-        };
-        let mut is_private = false;
-        let mut is_static = false;
-        let mut is_final = false;
-        let mut is_volatile = false;
-        let mut has_annotation = false;
-        let mut mc = mods.walk();
-        for m in mods.children(&mut mc) {
-            match m.kind() {
-                "annotation" | "marker_annotation" => has_annotation = true,
-                _ => match &text[m.byte_range()] {
-                    "private" => is_private = true,
-                    "static" => is_static = true,
-                    "final" => is_final = true,
-                    "volatile" => is_volatile = true,
-                    _ => {}
-                },
-            }
-        }
-        if !is_private || is_volatile || has_annotation || (is_static && is_final) {
-            continue;
-        }
-        let mut dc = ch.walk();
-        for decl in ch.named_children(&mut dc) {
-            if decl.kind() != "variable_declarator" {
+    let Some(body) = class.child_by_field_name("body") else { return Ok(()) };
+    let db = r.db;
+    let mut selected = Vec::new();
+    let mut pending = BTreeMap::<_, Vec<Candidate<'_>>>::new();
+    for field in children(body).filter(|n| n.kind() == "field_declaration") {
+        report.budget.check()?;
+        for decl in children(field).filter(|n| n.kind() == "variable_declarator") {
+            let Some(name) = decl.child_by_field_name("name") else { continue };
+            let Ok(target) = db.target(file, name.start_byte() as u32) else { continue };
+            let id = target.symbol;
+            let s = db.symbol(id);
+            if s.kind != Kind::Field || !s.has_flag("private") || s.has_flag("volatile")
+                || !s.annotations.is_empty() || (s.has_flag("static") && s.has_flag("final"))
+            {
                 continue;
             }
-            let Some(name_node) = decl.child_by_field_name("name") else {
-                continue;
-            };
-            let has_const_init = decl
-                .child_by_field_name("value")
-                .is_some_and(|v| is_simple_constant_init(v));
-            candidates.push((
-                text[name_node.byte_range()].to_owned(),
-                name_node,
-                has_const_init,
-            ));
+            let Some(candidate) = candidate(report, r, id, class, name)? else { continue };
+            let initial = decl.child_by_field_name("value");
+            let written = candidate.accesses.iter().any(|a| matches!(a, Access::Assign(_)));
+            let constructor = candidate.body.kind() == "constructor_body"
+                && !s.has_flag("static") && initial.is_some()
+                && body.byte_range().contains(&candidate.body.start_byte());
+            if constructor || (!written && initial.is_some_and(|n| constant(r, id, n, text))) {
+                selected.push(name);
+            } else if written {
+                pending.entry(candidate.body.start_byte()).or_default().push(candidate);
+            }
         }
     }
-    if candidates.is_empty() {
-        return Ok(());
-    }
-    // Check each candidate field across all members of `class_node`.
-    for (name, name_node, has_const_init) in candidates {
-        let can_be_local = if has_const_init {
-            field_can_be_local_readonly(body, &name, text)
-        } else {
-            field_can_be_local_write_before_read(body, &name, text)
-        };
-        if can_be_local {
-            warn(
-                report,
-                name_node,
-                text,
-                name_node.start_byte(),
-                RULE,
-                "Field can be converted to a local variable".to_owned(),
-            )?;
+    // A read-only constant needs no flow walk. Analyze the remaining
+    // writes together, without scanning the full class for every field.
+    for candidates in pending.into_values() {
+        for group in candidates.chunks(fields::BATCH) {
+            let eligible = fields::overwritten(group[0].body, text, report.budget,
+                group.iter().map(|c| c.accesses.as_slice()))?;
+            for (i, c) in group.iter().enumerate() {
+                if eligible & (1 << i) != 0 {
+                    selected.push(c.name);
+                }
+            }
         }
+    }
+    selected.sort_unstable_by_key(Node::start_byte);
+    for name in selected {
+        warn(
+            report,
+            name,
+            text,
+            name.start_byte(),
+            RULE,
+            "Field can be converted to a local variable".into()
+        )?;
     }
     Ok(())
 }
 
-/// Mirrors `FieldCanBeLocalInspection.checkCodeBlock` for fields without a constant
-/// initializer: returns `true` when the field is accessed in EXACTLY ONE method or
-/// constructor, is never accessed in initializers/inner classes/Javadoc/lambdas,
-/// and its very first top-level statement access in that body is an unconditional
-/// simple assignment (`this.f = ...;` or `f = ...;`) whose RHS does not read `f`.
-fn field_can_be_local_write_before_read(class_body: Node<'_>, name: &str, text: &str) -> bool {
-    let mut single_body: Option<(Node<'_>, bool)> = None;
-    let mut c = class_body.walk();
-    for member in class_body.named_children(&mut c) {
-        match member.kind() {
-            "field_declaration" => {
-                let mut dc = member.walk();
-                for ch in member.named_children(&mut dc) {
-                    if ch.kind() == "variable_declarator"
-                        && let Some(val) = ch.child_by_field_name("value")
-                        && has_field_ref(val, name, text).used
-                    {
-                        return false;
-                    }
-                }
-            }
-            "method_declaration" | "constructor_declaration" => {
-                let Some(body) = member.child_by_field_name("body") else {
-                    continue;
-                };
-                let param_shadows = member
-                    .child_by_field_name("parameters")
-                    .is_some_and(|p| has_param_named(p, name, text));
-                let usage = scan_member_body(body, name, text, param_shadows);
-                if usage.disqualified {
-                    return false;
-                }
-                if usage.used {
-                    if single_body.is_some() || !usage.written || !usage.read {
-                        return false;
-                    }
-                    single_body = Some((body, param_shadows));
-                }
-            }
-            "block" | "static_initializer" => {
-                let usage = scan_member_body(member, name, text, false);
-                if usage.used || usage.disqualified {
-                    return false;
-                }
-            }
-            "class_declaration"
-            | "interface_declaration"
-            | "enum_declaration"
-            | "record_declaration" => {
-                if has_field_ref(member, name, text).used {
-                    return false;
-                }
-            }
-            "block_comment" => {
-                let raw = &text[member.byte_range()];
-                if raw.starts_with("/**") && raw.contains(&format!("#{name}")) {
-                    return false;
-                }
-            }
-            _ => {}
+fn candidate<'t>(
+    report: &Collector<'_>,
+    r: &mut Resolver<'_>,
+    id: SymbolId,
+    class: Node<'t>,
+    name: Node<'t>,
+) -> Result<Option<Candidate<'t>>> {
+    let db = r.db;
+    let refs = variables::references(r, id, report.budget)?;
+    if refs.is_empty() {
+        return Ok(None);
+    }
+    let mut scope = None;
+    let mut accesses = Vec::with_capacity(refs.len());
+    for site in refs {
+        let at = db.reference(site).at.range();
+        let Some(node) = class.descendant_for_byte_range(at.start, at.end) else { return Ok(None) };
+        let Some((body, access)) = access(node) else { return Ok(None) };
+        if scope.replace(body).is_some_and(|previous| previous != body) {
+            return Ok(None);
+        }
+        accesses.push(access);
+    }
+    for (i, reference) in db.unit(id.file).doc_references.iter().enumerate() {
+        if i.is_multiple_of(256) {
+            report.budget.check()?;
+        }
+        if reference.text.contains(db.symbol(id).name.as_str())
+            && r.doc_references(id.file, reference, id, report.budget)? {
+            return Ok(None);
         }
     }
-    let Some((body, param_shadows)) = single_body else {
+    Ok(scope.map(|body| Candidate { name, body, accesses }))
+}
+
+/// A write takes effect when the assignment completes. A bare reference
+/// or a reference through unqualified this can become a local access.
+fn access(mut node: Node<'_>) -> Option<(Node<'_>, Access)> {
+    let mut parent = node.parent()?;
+    if parent.kind() == "field_access" && parent.child_by_field_name("field") == Some(node) {
+        if parent.child_by_field_name("object")?.kind() != "this" {
+            return None;
+        }
+        node = parent;
+        parent = node.parent()?;
+    }
+    let mut access = Access::Read(node.id());
+    while parent.kind() == "parenthesized_expression" {
+        node = parent;
+        parent = node.parent()?;
+    }
+    if parent.kind() == "update_expression" {
+        return None;
+    }
+    if parent.kind() == "assignment_expression"
+        && parent.child_by_field_name("left") == Some(node) {
+        if parent.child_by_field_name("operator")?.kind() != "=" {
+            return None;
+        }
+        access = Access::Assign(parent.id());
+    }
+    loop {
+        match parent.kind() {
+            "method_declaration"
+            | "constructor_declaration"
+            | "compact_constructor_declaration" => return Some(
+                (parent.child_by_field_name("body")?, access)
+            ),
+            "block" if matches!(
+                parent.parent()?.kind(),
+                "class_body" | "static_initializer" | "enum_body"
+            ) =>
+                return Some((parent, access)),
+            "field_declaration" | "explicit_constructor_invocation"
+                | "class_body" | "lambda_expression" => return None,
+            _ => parent = parent.parent()?,
+        }
+    }
+}
+
+fn constant(r: &mut Resolver<'_>, id: SymbolId, node: Node<'_>, text: &str) -> bool {
+    let ty = r.db.symbol(id).ty.trim();
+    if !java_primitive(ty) && !matches!(r.java_type_text(id, ty).as_str(),
+        "java.lang.String" | "java.lang.Boolean" | "java.lang.Byte" | "java.lang.Short"
+        | "java.lang.Character" | "java.lang.Integer" | "java.lang.Long" | "java.lang.Float" | "java.lang.Double")
+    {
         return false;
-    };
-    // Walk top-level statements of `body` in source order: the FIRST statement that
-    // mentions `name` must be a direct unconditional simple assignment `f = rhs;` (or `this.f = rhs;`)
-    // where `rhs` itself does not read `f`.
-    let mut sc = body.walk();
-    for stmt in body.named_children(&mut sc) {
-        if matches!(stmt.kind(), "line_comment" | "block_comment") {
-            continue;
-        }
-        let u = scan_member_body(stmt, name, text, param_shadows);
-        if !u.used {
-            continue;
-        }
-        if stmt.kind() != "expression_statement" {
-            return false;
-        }
-        let Some(assign) = stmt
-            .named_children(&mut stmt.walk())
-            .find(|n| !matches!(n.kind(), "line_comment" | "block_comment"))
-            .filter(|n| n.kind() == "assignment_expression")
-        else {
-            return false;
-        };
-        if assign
-            .child_by_field_name("operator")
-            .is_none_or(|op| &text[op.byte_range()] != "=")
-        {
-            return false;
-        }
-        let Some(lhs) = assign.child_by_field_name("left") else {
-            return false;
-        };
-        let lhs_matches =
-            (lhs.kind() == "identifier" && !param_shadows && &text[lhs.byte_range()] == name)
-                || (lhs.kind() == "field_access"
-                    && lhs
-                        .child_by_field_name("object")
-                        .is_some_and(|o| o.kind() == "this")
-                    && lhs
-                        .child_by_field_name("field")
-                        .is_some_and(|f| &text[f.byte_range()] == name));
-        if !lhs_matches {
-            return false;
-        }
-        let rhs_reads = assign
-            .child_by_field_name("right")
-            .is_some_and(|rhs| scan_member_body(rhs, name, text, param_shadows).used);
-        return !rhs_reads;
     }
-    false
-}
-
-fn is_simple_constant_init(node: Node<'_>) -> bool {
-    matches!(
-        node.kind(),
-        "string_literal"
-            | "text_block"
-            | "decimal_integer_literal"
-            | "hex_integer_literal"
-            | "octal_integer_literal"
-            | "binary_integer_literal"
-            | "decimal_floating_point_literal"
-            | "hex_floating_point_literal"
-            | "character_literal"
-            | "true"
-            | "false"
-            | "null_literal"
-    )
-}
-
-fn field_can_be_local_readonly(class_body: Node<'_>, name: &str, text: &str) -> bool {
-    let mut used_in_members = 0usize;
-    let mut c = class_body.walk();
-    for member in class_body.named_children(&mut c) {
-        match member.kind() {
-            "field_declaration" => {
-                // Referenced in another field's initializer -> cannot be local.
-                let mut dc = member.walk();
-                for ch in member.named_children(&mut dc) {
-                    if ch.kind() == "variable_declarator"
-                        && let Some(val) = ch.child_by_field_name("value")
-                        && has_field_ref(val, name, text).used
-                    {
-                        return false;
-                    }
-                }
-            }
-            "method_declaration" | "constructor_declaration" => {
-                let Some(body) = member.child_by_field_name("body") else {
-                    continue;
-                };
-                // Skip if shadowed by a parameter with the same name without `this.name`.
-                let param_shadows = member
-                    .child_by_field_name("parameters")
-                    .is_some_and(|p| has_param_named(p, name, text));
-                let usage = scan_member_body(body, name, text, param_shadows);
-                if usage.disqualified || usage.written {
-                    return false;
-                }
-                if usage.used {
-                    // Constructor referencing field -> cannot be converted to method-local unless
-                    // it's the only place; skip constructors conservatively.
-                    if member.kind() == "constructor_declaration" {
-                        return false;
-                    }
-                    used_in_members += 1;
-                    if used_in_members > 1 {
-                        return false;
-                    }
-                }
-            }
-            "block" | "static_initializer" => {
-                let usage = scan_member_body(member, name, text, false);
-                if usage.used || usage.disqualified {
-                    return false;
-                }
-            }
-            "class_declaration"
-            | "interface_declaration"
-            | "enum_declaration"
-            | "record_declaration" => {
-                // Inner class referencing outer field -> cannot be local.
-                let usage = has_field_ref(member, name, text);
-                if usage.used {
-                    return false;
-                }
-            }
-            "block_comment" => {
-                // Referenced in Javadoc `@link #field` -> IDEA excludes it.
-                let raw = &text[member.byte_range()];
-                if raw.starts_with("/**") && raw.contains(&format!("#{name}")) {
-                    return false;
-                }
-            }
-            _ => {}
-        }
-    }
-    used_in_members == 1
-}
-
-fn has_param_named(params: Node<'_>, name: &str, text: &str) -> bool {
-    let mut stack = vec![params];
-    while let Some(node) = stack.pop() {
-        if matches!(node.kind(), "formal_parameter" | "spread_parameter")
-            && node
-                .child_by_field_name("name")
-                .is_some_and(|n| &text[n.byte_range()] == name)
-        {
-            return true;
-        }
-        let mut c = node.walk();
-        for ch in node.named_children(&mut c) {
-            stack.push(ch);
-        }
-    }
-    false
-}
-
-struct FieldUsage {
-    used: bool,
-    read: bool,
-    written: bool,
-    disqualified: bool,
-}
-
-fn has_field_ref(root: Node<'_>, name: &str, text: &str) -> FieldUsage {
-    scan_member_body(root, name, text, false)
-}
-
-fn scan_member_body(root: Node<'_>, name: &str, text: &str, param_shadows: bool) -> FieldUsage {
-    let mut res = FieldUsage {
-        used: false,
-        read: false,
-        written: false,
-        disqualified: false,
-    };
-    let mut stack = vec![(root, false)];
-    while let Some((node, in_nested_type)) = stack.pop() {
-        match node.kind() {
-            "lambda_expression" | "class_body" => {
-                let mut c = node.walk();
-                for ch in node.named_children(&mut c) {
-                    stack.push((ch, true));
-                }
-                continue;
-            }
-            "field_access" => {
-                if node
-                    .child_by_field_name("field")
-                    .is_some_and(|f| &text[f.byte_range()] == name)
-                {
-                    let is_this = node
-                        .child_by_field_name("object")
-                        .is_some_and(|o| o.kind() == "this");
-                    if is_this {
-                        res.used = true;
-                        if is_write_target(node) {
-                            res.written = true;
-                        } else {
-                            res.read = true;
-                        }
-                        if in_nested_type {
-                            res.disqualified = true;
-                        }
-                    } else {
-                        // `other.name` or `Outer.this.name` -> disqualifies field-to-local.
-                        res.disqualified = true;
-                    }
-                    continue;
-                }
-            }
-            "identifier" if &text[node.byte_range()] == name => {
-                let Some(parent) = node.parent() else {
-                    continue;
-                };
-                if parent.kind() == "field_access"
-                    && parent.child_by_field_name("field") == Some(node)
-                {
-                    continue;
-                }
-                if parent.kind() == "method_invocation"
-                    && parent.child_by_field_name("name") == Some(node)
-                {
-                    continue;
-                }
-                if parent.kind() == "variable_declarator"
-                    && parent.child_by_field_name("name") == Some(node)
-                {
-                    continue;
-                }
-                if param_shadows {
-                    continue;
-                }
-                res.used = true;
-                if is_write_target(node) {
-                    res.written = true;
-                } else {
-                    res.read = true;
-                }
-                if in_nested_type {
-                    res.disqualified = true;
-                }
-                continue;
-            }
-            _ => {}
-        }
-        let mut c = node.walk();
-        for ch in node.named_children(&mut c) {
-            stack.push((ch, in_nested_type));
-        }
-    }
-    res
-}
-
-fn is_write_target(node: Node<'_>) -> bool {
-    let Some(parent) = node.parent() else {
-        return false;
-    };
-    match parent.kind() {
-        "assignment_expression" => parent.child_by_field_name("left") == Some(node),
-        "update_expression" => true,
-        _ => false,
-    }
+    let value = super::unparen(node);
+    matches!(value.kind(), "string_literal" | "decimal_integer_literal" | "hex_integer_literal"
+        | "octal_integer_literal" | "binary_integer_literal" | "decimal_floating_point_literal"
+        | "hex_floating_point_literal" | "character_literal" | "true" | "false")
+        || r.constant_int(id.file, &expression(Lang::Java, text, Some(value))).is_some()
 }

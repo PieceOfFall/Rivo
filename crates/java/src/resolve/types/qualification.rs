@@ -177,7 +177,13 @@ impl Resolver<'_> {
                     || ((key.starts_with("java.") || key.starts_with("javax."))
                         && rivo_java_se::is_platform_type(key))
             });
-        let key = stars.next();
-        Ok(key.filter(|_| stars.next().is_none()))
+        // A type-on-demand import and a static-on-demand import may
+        // contribute the very same member class. Only a different FQN
+        // creates a second candidate at this precedence.
+        Ok(stars
+            .next()
+            .filter(|first| {
+            stars.all(|name| unit.lang == Lang::Java && name == *first)
+        }))
     }
 }

@@ -97,7 +97,13 @@ impl Usage<'_> {
                 continue;
             }
             match &def.value {
-                Value::Entry if self.parameter_hints && v.reads > 0 && v.writes > 0 => {
+                Value::Entry if v.kind == Kind::Pattern && v.writes > 0 => {
+                    emit(v.at, DEAD, format!(
+                        "The value of pattern variable '{name}' is never used"
+                    ))?;
+                }
+                Value::Entry if v.kind == Kind::Parameter
+                    && self.parameter_hints && v.reads > 0 && v.writes > 0 => {
                     emit(
                         v.at,
                         PARAMETER,

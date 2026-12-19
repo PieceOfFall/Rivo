@@ -1,21 +1,67 @@
 pub(crate) mod anonymous;
 mod effects;
 mod functional;
+pub(crate) mod patterns;
 pub(crate) mod ranges;
 pub(crate) mod reflection;
-mod type_annotations;
+pub(crate) mod type_annotations;
 pub(crate) mod visits;
 use crate::{
-    Annotation, Import, Kind, Parameter, Symbol,
+    Annotation, Import, JavaText, Kind, Parameter, Symbol,
     parse::{Extractor, child, field},
 };
 use tree_sitter::Node;
 
-pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Option<u32> {
+pub(crate) fn visit<'t>(
+    x: &mut Extractor<'_>,
+    node: Node<'t>,
+    owner: Option<u32>,
+    patterns: &mut patterns::Flow<'t>,
+    ancestors: impl Iterator<Item = Node<'t>>,
+) -> Option<u32> {
     match node.kind() {
+        "line_comment" | "block_comment" | "string_literal" | "character_literal" => {
+            if x.references && node.kind() == "block_comment" {
+                crate::javadoc::collect(x, node, owner);
+            }
+            let kind = match node.kind() {
+                "string_literal" if x.text(node).starts_with("\"\"\"") => JavaText::TextBlock,
+                "string_literal" => JavaText::String,
+                "character_literal" => JavaText::Character,
+                _ => JavaText::Comment,
+            };
+            x.unit
+                .java_text
+                .push((node.start_byte() as u32..node.end_byte() as u32, kind));
+        }
         "class_body" => return anonymous::declare(x, node, owner).or(owner),
+        "instanceof_expression" | "break_statement" | "continue_statement" => {
+            patterns.visit(x, node, owner, ancestors);
+        }
         "lambda_expression" => functional::visit(x, node, owner),
-        "method_reference" => functional::reference(x, node),
+        "module_declaration" => x.unit.module = Some(Box::default()),
+        "exports_module_directive" => {
+            if let Some(name) = field(node, "package") {
+                let package = module_name(x, name);
+                if let Some(module) = &mut x.unit.module {
+                    module.exports.insert(package);
+                }
+            }
+        }
+        "uses_module_directive" | "provides_module_directive" => {
+            // 'provides X with Y, Z' makes Y and Z entry points. X is
+            // still a type reference but is not a provider.
+            let provided = field(node, "provided");
+            for name in node.named_children(&mut node.walk()).filter(|n| {
+                matches!(n.kind(), "identifier" | "scoped_identifier") && Some(*n) != provided
+            }) {
+                let service = module_name(x, name);
+                if let Some(module) = &mut x.unit.module {
+                    module.services.push(service);
+                }
+            }
+        }
+        "method_reference" if x.references => functional::reference(x, node),
         "package_declaration" => {
             if let Some(name) = node
                 .named_children(&mut node.walk())
@@ -139,7 +185,7 @@ pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Optio
                             .named_children(&mut bounds.walk())
                             .filter_map(bound_type)
                         {
-                            let ty = x.text(item).to_string();
+                            let ty = type_annotations::spelling(x, item);
                             x.unit
                                 .type_bounds
                                 .entry(symbol.at.start)
@@ -151,7 +197,7 @@ pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Optio
                 }
             }
             if let Some(parent) = field(node, "superclass").and_then(|p| p.named_child(0)) {
-                symbol.parents.push(x.text(parent).into());
+                symbol.parents.push(type_annotations::spelling(x, parent));
             }
             if let Some(parents) = field(node, "interfaces")
                 .or_else(|| child(node, "extends_interfaces"))
@@ -160,7 +206,8 @@ pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Optio
                 symbol.parents.extend(
                     parents
                         .named_children(&mut parents.walk())
-                        .map(|n| x.text(n).to_string()),
+                        .filter(|n| !n.is_extra())
+                        .map(|n| type_annotations::spelling(x, n)),
                 );
             }
             enrich(x, node, &mut symbol);
@@ -168,12 +215,13 @@ pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Optio
                 type_annotations::record(x, node, symbol.at, !symbol.annotations.is_empty());
             }
             let id = x.add(symbol);
-            if kind == Kind::Class && effects::may_publish_instance(node) {
+            if x.references && kind == Kind::Class && effects::may_publish_instance(node) {
                 x.unit
                     .simple_bodies
                     .push((id, crate::SimpleBody::UnverifiedInitializer));
             }
-            if kind.callable()
+            if x.references
+                && kind.callable()
                 && let Some(body) = effects::classify(node)
             {
                 x.unit.simple_bodies.push((id, body));
@@ -217,7 +265,8 @@ pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Optio
             {
                 x.unit.local_types.push((id, scope_end(node)));
             }
-            if kind == Kind::Constructor
+            if x.references
+                && kind == Kind::Constructor
                 && let Some(call) = field(node, "body")
                     .and_then(|body| child(body, "explicit_constructor_invocation"))
                 && let Some(token) = field(call, "constructor")
@@ -302,6 +351,27 @@ fn annotation(x: &Extractor<'_>, node: Node<'_>) -> Option<Annotation> {
         args: args.into(),
         at: x.at(node),
     })
+}
+
+fn module_name(x: &Extractor<'_>, node: Node<'_>) -> String {
+    let text = x.text(node);
+    if !text.contains('/') && !text.contains(char::is_whitespace) {
+        return text.to_owned();
+    }
+    let mut parts = Vec::new();
+    let mut current = Some(node);
+    while let Some(n) = current {
+        if n.kind() == "identifier" {
+            parts.push(x.text(n));
+            break;
+        }
+        if let Some(name) = field(n, "name") {
+            parts.push(x.text(name));
+        }
+        current = field(n, "scope");
+    }
+    parts.reverse();
+    parts.join(".")
 }
 
 fn enrich(x: &Extractor<'_>, node: Node<'_>, symbol: &mut Symbol) {

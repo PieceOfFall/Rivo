@@ -1,11 +1,14 @@
 //! Compare Java 8 dispatch, constructor and JDK edges at the public MCP boundary.
 mod anonymous;
+mod attachments;
 mod candidates;
 mod chains;
 mod constructors;
 mod depth;
 mod dispatch;
 mod identity;
+mod inference;
+mod patterns;
 mod raw;
 mod receivers;
 mod reflection;

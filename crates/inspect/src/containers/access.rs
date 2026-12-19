@@ -117,16 +117,7 @@ fn bind<'t>(r: &mut Resolver<'_>, file: u32, mut object: Node<'t>) -> Option<Usa
                     node = parent;
                     continue;
                 }
-                let context = parent.parent()?;
-                let used = match context.kind() {
-                    "expression_statement" => false,
-                    "lambda_expression" => !r.functional_returns_void(
-                        file,
-                        r.db.reference(id).owner(),
-                        context.start_byte() as u32,
-                    ),
-                    _ => true,
-                };
+                let used = !r.discards_result(id);
                 Action::Method {
                     name,
                     arity: api.params.len(),

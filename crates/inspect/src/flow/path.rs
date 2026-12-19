@@ -11,6 +11,8 @@ pub(super) enum Assigned {
 #[derive(Clone, Default)]
 pub(super) struct Path {
     pub open: bool,
+    /// Fields definitely written on every path reaching this statement.
+    pub field_writes: u64,
     pub values: Vec<Assigned>,
     pub facts: super::nulls::Facts,
     pub reaching: super::usage::Reaching,
@@ -37,6 +39,7 @@ impl Path {
             return;
         }
         self.facts.join(&other.facts);
+        self.field_writes &= other.field_writes;
         self.reaching.merge(&other.reaching);
         // A switch can enter a case below a local's declaration. A missing
         // entry on that edge means "not yet assigned".

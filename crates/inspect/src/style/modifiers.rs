@@ -1,18 +1,28 @@
 //! Modifier and field-level core Java inspections modeled after IDEA's
 //! `UnnecessaryModifierInspection`, `FinalStaticMethodInspection`,
 //! `FieldMayBeFinalInspection`, and `MissingSerialAnnotationInspection`.
-use super::warn;
+mod members;
+pub(super) use members::protected;
+mod varargs;
+pub(super) use varargs::{RULES as VARARGS_RULES, check as check_varargs};
+use super::{warn, Checks};
 use crate::Collector;
 use anyhow::Result;
 use rivo_java::Resolver;
 use tree_sitter::Node;
 
 pub(super) const UNNECESSARY_MODIFIER: &str = "UnnecessaryModifier";
-pub(super) const FINAL_STATIC_METHOD: &str = "FinalStaticMethod";
+const FINAL_STATIC_METHOD: &str = "FinalStaticMethod";
+const FINAL_PRIVATE_METHOD: &str = "FinalPrivateMethod";
+const FINAL_METHOD_IN_FINAL: &str = "FinalMethodInFinalClass";
+pub(super) const METHOD_RULES: [&str; 3] = [
+    FINAL_STATIC_METHOD,
+    FINAL_PRIVATE_METHOD,
+    FINAL_METHOD_IN_FINAL,
+];
 pub(super) const FIELD_MAY_BE_FINAL: &str = "FieldMayBeFinal";
 pub(super) const MISSING_SERIAL: &str = "MissingSerialAnnotation";
 pub(super) const PROTECTED_IN_FINAL: &str = "ProtectedMemberInFinalClass";
-pub(super) const SAFE_VARARGS_REIFIABLE: &str = "SafeVarargsOnReifiableType";
 
 fn modifier_nodes<'a>(node: Node<'a>) -> Vec<Node<'a>> {
     let mut cursor = node.walk();
@@ -80,8 +90,7 @@ fn has_annotation_named(node: Node<'_>, text: &str, simple: &str) -> bool {
 }
 
 fn enclosing_type_kind(node: Node<'_>) -> Option<&'static str> {
-    let body = node.parent()?;
-    let owner = body.parent()?;
+    let owner = members::owner(node)?;
     match owner.kind() {
         "interface_declaration" | "annotation_type_declaration" => Some("interface"),
         "enum_declaration" => Some("enum"),
@@ -151,34 +160,23 @@ pub(super) fn check_type(
 
 pub(super) fn check_method(
     report: &mut Collector<'_>,
+    r: &Resolver<'_>,
+    file: u32,
     node: Node<'_>,
-    kind: &str,
     text: &str,
-    level: Option<u16>,
-    unnecessary: bool,
-    final_static: bool,
+    checks: &Checks,
 ) -> Result<()> {
+    let kind = node.kind();
+    let level = checks.level;
     let mods = modifier_nodes(node);
     if mods.is_empty() {
         return Ok(());
     }
     let parent_kind = enclosing_type_kind(node);
     let strictfp_redundant = level.is_some_and(|v| v >= 17);
-    let mut has_static = false;
-    let mut has_abstract = false;
-    let mut final_node = None;
-    let mut protected_node = None;
-
-    for &m in &mods {
-        let kw = &text[m.byte_range()];
-        match kw {
-            "static" => has_static = true,
-            "abstract" => has_abstract = true,
-            "final" => final_node = Some(m),
-            "protected" => protected_node = Some(m),
-            _ => {}
-        }
-        if unnecessary {
+    if checks.unnecessary_modifier {
+        for &m in &mods {
+            let kw = &text[m.byte_range()];
             let msg = match kw {
                 "strictfp" if strictfp_redundant => {
                     Some("Modifier 'strictfp' is redundant on Java 17 and later")
@@ -207,122 +205,11 @@ pub(super) fn check_method(
         }
     }
 
-    if final_static
-        && kind == "method_declaration"
-        && has_static
-        && !has_abstract
-        && let Some(m) = final_node
-    {
-        warn(
-            report,
-            node,
-            text,
-            m.start_byte(),
-            FINAL_STATIC_METHOD,
-            "'static' method declared 'final'".to_owned(),
-        )?;
+    if checks.method_modifiers {
+        members::method(report, r, file, node, text, &mods, level)?;
     }
 
-    // `ProtectedMemberInFinalClass`: `protected` constructor/non-overriding method inside a `final` class.
-    if let Some(m) = protected_node
-        && parent_kind == Some("class")
-        && enclosing_class_is_final(node, text)
-        && !has_annotation_named(node, text, "Override")
-        && report
-            .profile
-            .level(PROTECTED_IN_FINAL, crate::Severity::Warning)
-            .is_some_and(|s| s >= report.minimum)
-    {
-        warn(
-            report,
-            node,
-            text,
-            m.start_byte(),
-            PROTECTED_IN_FINAL,
-            "Class member declared 'protected' in 'final' class".to_owned(),
-        )?;
-    }
-
-    // `SafeVarargsOnReifiableType`: `@SafeVarargs` on a method/constructor whose varargs
-    // parameter has a primitive or non-parameterized reifiable element type (e.g. `int...`).
-    if has_annotation_named(node, text, "SafeVarargs")
-        && report
-            .profile
-            .level(SAFE_VARARGS_REIFIABLE, crate::Severity::Warning)
-            .is_some_and(|s| s >= report.minimum)
-        && let Some(spread) = last_spread_parameter(node)
-        && is_reifiable_spread_type(spread, text)
-    {
-        let mut c = spread.walk();
-        let at = spread
-            .named_children(&mut c)
-            .find(|n| n.kind() != "modifiers")
-            .map(|n| n.start_byte())
-            .unwrap_or_else(|| spread.start_byte());
-        warn(
-            report,
-            node,
-            text,
-            at,
-            SAFE_VARARGS_REIFIABLE,
-            "@SafeVarargs is not applicable to reifiable types".to_owned(),
-        )?;
-    }
     Ok(())
-}
-
-fn enclosing_class_is_final(node: Node<'_>, text: &str) -> bool {
-    let Some(body) = node.parent() else {
-        return false;
-    };
-    let Some(cls) = body.parent().filter(|p| p.kind() == "class_declaration") else {
-        return false;
-    };
-    modifier_nodes(cls)
-        .iter()
-        .any(|m| &text[m.byte_range()] == "final")
-}
-
-fn last_spread_parameter(node: Node<'_>) -> Option<Node<'_>> {
-    let params = node.child_by_field_name("parameters")?;
-    let mut c = params.walk();
-    params
-        .named_children(&mut c)
-        .filter(|n| n.kind() == "spread_parameter")
-        .last()
-}
-
-fn is_reifiable_spread_type(spread: Node<'_>, text: &str) -> bool {
-    let mut c = spread.walk();
-    for ch in spread.named_children(&mut c) {
-        if matches!(
-            ch.kind(),
-            "integral_type" | "floating_point_type" | "boolean_type"
-        ) {
-            return true;
-        }
-        if ch.kind() == "type_identifier" {
-            let raw = text[ch.byte_range()].trim();
-            if matches!(
-                raw,
-                "String"
-                    | "Object"
-                    | "Integer"
-                    | "Long"
-                    | "Double"
-                    | "Float"
-                    | "Boolean"
-                    | "Byte"
-                    | "Short"
-                    | "Character"
-                    | "Number"
-                    | "CharSequence"
-            ) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 #[allow(clippy::too_many_arguments)]

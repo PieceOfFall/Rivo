@@ -1702,3 +1702,70 @@ public class Round9 {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn replacing_type_arguments_must_reproduce_the_inferred_constructor_type() -> Result<()> {
+    let source = include_str!("../../../../../tests/fixtures/navigation/diamond/Diamond.java");
+    let (root, _engine) = workspace(&[("Diamond.java", source)])?;
+    std::fs::create_dir_all(root.path().join(".idea"))?;
+    std::fs::write(
+        root.path().join(".idea/misc.xml"),
+        r#"<project><component name="ProjectRootManager" languageLevel="JDK_17"/></project>"#,
+    )?;
+    let engine = rivo_engine::Engine::new(&[root.path().into()], Default::default())?;
+    let rows = findings(&engine, "Diamond", "warning").await?;
+    let sites = rows.iter().filter(|d| d["inspectionId"] == "Convert2Diamond")
+        .map(|d| (d["line"].as_u64().unwrap(), d["column"].as_u64().unwrap())).collect::<Vec<_>>();
+    // Includes both arms of a target-typed conditional, independent constructor
+    // arguments and wildcard controls without an assignment target.
+    assert_eq!(sites, [(16, 66), (18, 78), (19, 93), (20, 78), (21, 55), (22, 55), (25, 58),
+        (27, 62), (28, 58), (29, 52), (31, 46), (32, 58), (33, 58), (34, 70), (35, 67),
+        (39, 58), (41, 36),
+            (42, 26),
+            (43, 50),
+            (43, 68),
+            (45, 28)
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn diamond_inherits_targets_across_project_and_sdk_boundaries() -> Result<()> {
+    let source = include_str!("../../../../../tests/fixtures/navigation/diamond/Related.java");
+    for level in ["JDK_1_8", "JDK_17"] {
+        let (root, _engine) = workspace(&[("Related.java", source)])?;
+    std::fs::create_dir_all(root.path().join(".idea"))?;
+    std::fs::write(
+        root.path().join(".idea/misc.xml"),
+            format!(
+                r#"<project><component name="ProjectRootManager" languageLevel="{level}"/></project>"#
+            ))?;
+        let engine = rivo_engine::Engine::new(&[root.path().into()], Default::default())?;
+    let rows = findings(&engine, "Related", "warning").await?;
+    let sites = rows
+        .iter()
+        .filter(|d| d["inspectionId"] == "Convert2Diamond")
+        .map(|d| (d["line"].as_u64().unwrap(), d["column"].as_u64().unwrap()))
+        .collect::<Vec<_>>();
+        let mut expected = vec![(18, 39),
+            (26, 61),
+            (27, 62),
+            (28, 63),
+            (29, 62),
+            (30, 73),
+            (31, 49),
+            (31, 74),
+            (32, 94),
+            (33, 68),
+            (35, 54),
+            (37, 32),
+            (37, 81),
+            (42, 49)];
+        if level == "JDK_17" {
+            expected.push((45, 54));
+        }
+        assert_eq!(sites, expected, "{level}");
+    }
+    Ok(())
+}
