@@ -4,6 +4,26 @@
 use super::{Bindings, Lang, Resolver, SymbolId, Ty};
 
 impl Resolver<'_> {
+    pub(super) fn variable_owner(
+        &self,
+        file: u32,
+        mut owner: Option<u32>,
+        name: &str,
+    ) -> Option<SymbolId> {
+        let unit = self.db.unit(file);
+        while let Some(local) = owner {
+            let symbol = unit.symbols.get(local as usize)?;
+            if symbol.type_params.iter().any(|param| param == name) {
+                return Some(SymbolId { file, local });
+            }
+            if symbol.has_flag("static") {
+                break;
+            }
+            owner = symbol.owner.filter(|&outer| outer < local);
+        }
+        None
+    }
+
     pub(in crate::resolve) fn declaration_type(&self, class: SymbolId) -> Ty {
         let unit = self.db.unit(class.file);
         let mut ty = Ty::named(self.db.fqn(class));
@@ -14,7 +34,10 @@ impl Resolver<'_> {
                 .type_params
                 .iter()
                 .cloned()
-                .map(Ty::named)
+                .map(|name| Ty {
+                    identity: super::Identity::Variable(class),
+                    ..Ty::named(name)
+                })
                 .collect();
         }
         if unit.is_local_type(class.local) {

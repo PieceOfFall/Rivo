@@ -102,7 +102,7 @@ fn decode(value: &mut String) {
 
 fn expression(expr: &mut Expr) {
     match expr {
-        Expr::Typed(ty) | Expr::EnclosingThis(ty) => {
+        Expr::Typed(ty) | Expr::EnclosingThis(ty) | Expr::QualifiedSuper(ty) => {
             if let Cow::Owned(s) = java_identifier(ty) {
                 *ty = s.into()
             }

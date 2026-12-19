@@ -111,7 +111,7 @@ impl Resolver<'_> {
                                 return true;
                             }
                             let receiver = self.receiver(at.file, reference);
-                            reference.receiver != rivo_syntax::Expr::Super
+                            !reference.receiver.is_super()
                                 && owner.is_some()
                                 && self.class(&receiver) == owner
                         })

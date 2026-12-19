@@ -39,6 +39,9 @@ pub(super) enum Identity {
     #[default]
     Named,
     Local(SymbolId),
+    /// A source variable is identified by its declaring class or method
+    /// together with its name. Its upper bound is used for member lookup.
+    Variable(SymbolId),
     MethodParameter(u32),
     Raw,
     /// Non-denotable meet of the types in args.
@@ -363,6 +366,18 @@ impl Resolver<'_> {
                 enclosing,
             });
         }
+        if unit.lang == Lang::Java
+            && raw_args.is_empty()
+            && !base.contains('.')
+            && !rivo_syntax::java_primitive(base)
+            && let Some(declaration) = self.variable_owner(file, owner, base)
+        {
+            return Ok(Ty {
+                dims,
+                identity: Identity::Variable(declaration),
+                ..Ty::named(base)
+            });
+        }
         let simple = canonical(base, unit.lang);
         let name = if simple.is_empty()
             || simple == "var"
@@ -396,7 +411,7 @@ impl Resolver<'_> {
     }
 
     pub(super) fn class(&self, t: &Ty) -> Option<SymbolId> {
-        if t.dims > 0 || t.identity == Identity::Intersection {
+        if t.dims > 0 || matches!(t.identity, Identity::Intersection | Identity::Variable(_)) {
             return None;
         }
         if t.identity == Identity::Capture {

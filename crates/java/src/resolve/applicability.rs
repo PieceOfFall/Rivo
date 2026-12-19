@@ -123,10 +123,10 @@ impl Resolver<'_> {
             } else {
                 formal.ty.as_str()
             };
-            let mut target = self.ty(id.file, s.owner, text, &map);
+            let mut target = self.ty(id.file, Some(id.local), text, &map);
             if !explicit && !s.type_params.is_empty() {
                 self.infer_input(s, &target, actual, &mut map, release);
-                target = self.ty(id.file, s.owner, text, &map);
+                target = self.ty(id.file, Some(id.local), text, &map);
             }
             if actual.name == "<lambda>"
                 && self.db.unit(source.file).lang == Lang::Java
@@ -160,7 +160,7 @@ impl Resolver<'_> {
         for var in &s.type_params {
             let Some(actual) = map.get(var) else { continue };
             for text in unit.upper_bounds(s, var) {
-                let bound = self.ty(id.file, s.owner, text, &map);
+                let bound = self.ty(id.file, Some(id.local), text, &map);
                 if self.conversion_at(actual, &bound, release).is_some() {
                     continue;
                 }
@@ -175,7 +175,7 @@ impl Resolver<'_> {
                 uncertain = true;
             }
         }
-        let mut result = self.ty(id.file, s.owner, &s.ty, &map);
+        let mut result = self.ty(id.file, Some(id.local), &s.ty, &map);
         if s.type_params.contains(&result.name) && !map.contains_key(&result.name) {
             result = Ty::default();
         }

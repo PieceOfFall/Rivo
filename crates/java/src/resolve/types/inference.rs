@@ -43,6 +43,33 @@ impl Ty {
 }
 
 impl Resolver<'_> {
+    /// Follow dependent upper bounds only when a value is used as a
+    /// receiver. In T extends Comparable<T> the inner T remains the
+    /// original variable. Limit cycles in incomplete source programs.
+    pub(in crate::resolve) fn read_receiver(&self, mut ty: Ty) -> Ty {
+        if ty.dims > 0 {
+            return ty;
+        }
+        let mut limit = 1024usize;
+        for _ in 0..32 {
+            if ty.identity == Identity::Capture {
+                ty = ty.read_bound().clone();
+            }
+            if matches!(ty.variance, Variance::Super | Variance::Any) {
+                return Ty::named("Object");
+            }
+            let Identity::Variable(id) = ty.identity else {
+                return ty;
+            };
+            ty = self.upper_bound(id, &ty.name, &Bindings::new(), None);
+            let Some(remaining) = limit.checked_sub(ty.size()) else {
+                break;
+            };
+            limit = remaining;
+        }
+        Ty::default()
+    }
+
     fn upper_bound(&self, id: SymbolId, name: &str, map: &Bindings, extension: Option<Ty>) -> Ty {
         let unit = self.db.unit(id.file);
         let symbol = self.db.symbol(id);
@@ -54,10 +81,44 @@ impl Resolver<'_> {
             if ty.unknown() {
                 return Ty::default();
             }
-            if ty.name == "Object" || bounds.contains(&ty) {
-                continue;
+            if ty.identity == Identity::Intersection {
+                bounds.extend(ty.args);
+            } else if ty != Ty::named("Object") {
+                bounds.push(ty);
             }
-            bounds.push(ty);
+            if bounds.len() > 64 {
+                return Ty::default();
+            }
+        }
+        if bounds.len() > 1 {
+            // PsiIntersectionType.flatten removes a conjunct when a
+            // stronger one is assignable to it. Keep the declaration's
+            // parameterization when doing that comparison (JLS 5.1.10).
+            let release = self.db.release(id.file);
+            let mut reduced = Vec::new();
+            for ty in bounds {
+                let subtype = |sub: &Ty, base: &Ty| {
+                    if sub == base {
+                        return true;
+                    }
+                    if sub.dims != 0
+                        || base.dims != 0
+                        || !matches!(sub.identity, Identity::Named | Identity::Local(_))
+                        || !matches!(base.identity, Identity::Named | Identity::Local(_))
+                    {
+                        return false;
+                    }
+                    if base.args.is_empty() && base.enclosing.is_none() {
+                        return self.conversion_at(sub, base, release).is_some();
+                    }
+                    self.projected_super(sub, &base.name, release).as_ref() == Some(base)
+                };
+                if !reduced.iter().any(|other| subtype(other, &ty)) {
+                    reduced.retain(|other| !subtype(&ty, other));
+                    reduced.push(ty);
+                }
+            }
+            bounds = reduced;
         }
         match bounds.len() {
             0 => Ty::named("Object"),

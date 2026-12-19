@@ -274,6 +274,24 @@ impl Seed {
             } else {
                 r.receiver_type(id)
             };
+            // The implicit superclass is absent from the declared parent
+            // list. Load it for possible public instance methods as well
+            // as constructors. Binding still prefers an actual override.
+            if matches!(site.kind, UseKind::Call | UseKind::MethodRef)
+                && !result.contains("java.lang.Object")
+                && ty.is_some()
+                && let Some(object) =
+                    rivo_java_se::generics::class("java.lang.Object", db.release(id.file))
+                && object.methods(&site.name).any(|method| {
+                    !method.is_static
+                        && (site.kind == UseKind::MethodRef
+                            || method
+                                .signature()
+                                .is_some_and(|s| s.inputs.len() == site.args.len()))
+                })
+            {
+                result.insert("java.lang.Object".into());
+            }
             if let Some(method) = r.api_method(id, db.release(id.file)) {
                 if let Some(ref raw_ty) = ty {
                     let raw_base = raw_ty.split(['<', '[']).next().unwrap_or(raw_ty);

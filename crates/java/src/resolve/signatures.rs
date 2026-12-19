@@ -94,7 +94,7 @@ impl Signature {
 
     /// JLS 8.4.2 is asymmetric. A non-generic method may also implement
     /// the erasure of a generic declaration, never the other way around.
-    pub(super) fn sub_of(&self, parent: &Self, r: &Resolver<'_>, context: SymbolId) -> bool {
+    pub(super) fn sub_of(&self, parent: &Self, r: &Resolver<'_>) -> bool {
         if self.inputs.len() != parent.inputs.len()
             || self.inputs.iter().chain(&parent.inputs).any(Ty::unknown)
         {
@@ -117,20 +117,24 @@ impl Signature {
                 }
                 let mut dims = sup.dims;
                 let Some(bound) = leftmost(sup, &parent.bounds) else {
-                    return sub.name == "Object" && sub.dims == dims;
+                    return sub.name == "Object"
+                        && sub.identity == Identity::Named
+                        && sub.dims == dims;
                 };
                 if matches!(sup.identity, Identity::MethodParameter(_)) {
                     dims += bound.dims;
                 }
-                if sub.dims != dims || sub.identity != bound.identity {
+                if sub.dims != dims {
                     return false;
                 }
                 // A class variable can be projected into the overriding
-                // declaration's context. Its own bound governs this erasure.
-                r.erased_variable(context, &bound.name)
-                    .as_deref()
-                    .unwrap_or(&bound.name)
-                    == sub.name
+                // declaration's context. Erase from the variable's own
+                // declaration, not a possibly shadowing name at the use.
+                if let Identity::Variable(declaration) = bound.identity {
+                    return sub.identity == Identity::Named
+                        && r.erased_variable(declaration, &bound.name).as_ref() == Some(&sub.name);
+                }
+                sub.identity == bound.identity && bound.name == sub.name
             })
     }
 }
@@ -184,11 +188,9 @@ impl Resolver<'_> {
         base_params: &Bindings,
     ) -> bool {
         self.db.symbol(implementation).params.len() == self.db.symbol(declaration).params.len()
-            && self.signature(implementation, actual_params).sub_of(
-                &self.signature(declaration, base_params),
-                self,
-                implementation,
-            )
+            && self
+                .signature(implementation, actual_params)
+                .sub_of(&self.signature(declaration, base_params), self)
     }
 }
 
@@ -231,7 +233,7 @@ impl platform::View {
                 && m.signature().is_some_and(|sig| {
                     sig.inputs.len() == actual.inputs.len()
                         && Signature::from_platform(sig, &args, raw)
-                            .is_some_and(|base| actual.sub_of(&base, resolver, id))
+                            .is_some_and(|base| actual.sub_of(&base, resolver))
                 })
         })
     }

@@ -11,7 +11,26 @@ impl Resolver<'_> {
         let mut candidates = Vec::new();
         let release = self.db.release(file);
         let mut synthetic = None;
-        for (class, ty, level) in self.lineage(receiver) {
+        let mut hierarchy = self.lineage(receiver);
+        // Interfaces and the synthetic array class expose the public
+        // instance methods of Object without an explicit superclass in
+        // the source. Do not make Object a declared parent of an interface
+        // for override search, or let the protected clone shadow array clone.
+        let implicit = if matches!(r.kind, UseKind::Call | UseKind::MethodRef)
+            && (receiver.dims > 0
+                || hierarchy
+                    .first()
+                    .is_some_and(|(c, _, _)| self.db.symbol(*c).kind == Kind::Interface))
+            && let [object] = self.db.types_named("java.lang.Object")
+            && !hierarchy.iter().any(|(c, _, _)| c == object)
+        {
+            let level = hierarchy.last().map_or(1, |(_, _, d)| d + 1);
+            hierarchy.push((*object, Ty::named("Object"), level));
+            Some(*object)
+        } else {
+            None
+        };
+        for (class, ty, level) in hierarchy {
             if r.kind == UseKind::New && level != 0 {
                 break;
             }
@@ -22,6 +41,7 @@ impl Resolver<'_> {
                     || s.kind == Kind::Local
                     || (s.kind.is_type() && unit.is_local_type(local as u32))
                     || (level > 0 && s.has_flag("private"))
+                    || (implicit == Some(class) && (!s.has_flag("public") || s.has_flag("static")))
                 {
                     continue;
                 }

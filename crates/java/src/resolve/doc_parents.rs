@@ -246,7 +246,7 @@ impl Resolver<'_> {
                         {
                             continue;
                         }
-                        if actual.sub_of(&self.signature(method, &bindings), self, id) {
+                        if actual.sub_of(&self.signature(method, &bindings), self) {
                             node.method = Some(Method {
                                 declaration: Declaration::Source(method),
                                 output: self.signature_type(method, &s.ty, &bindings),
@@ -287,7 +287,7 @@ impl Resolver<'_> {
                         continue;
                     };
                     if Signature::from_platform(&declared, &bindings, raw)
-                        .is_some_and(|base| actual.sub_of(&base, self, id))
+                        .is_some_and(|base| actual.sub_of(&base, self))
                     {
                         node.method = Some(Method {
                             declaration: Declaration::Binary(class.clone(), index),

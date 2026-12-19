@@ -19,6 +19,24 @@ pub enum Direction {
     Outgoing,
 }
 
+impl crate::Snapshot {
+    pub(super) fn call_site_owner(&self, site: RefId, idea_compat: bool) -> Option<SymbolId> {
+        let owner = SymbolId {
+            file: site.file,
+            local: self.reference(site).owner()?,
+        };
+        let kind = self.symbol(owner).kind;
+        if kind.callable()
+            || kind.is_type()
+            || (idea_compat && matches!(kind, Kind::Field | Kind::Constant))
+        {
+            Some(owner)
+        } else {
+            self.owner_type(owner)
+        }
+    }
+}
+
 impl Resolver<'_> {
     pub fn usages(&mut self, def: Definition, budget: &Budget) -> Result<Usages> {
         let db = self.db;
@@ -271,19 +289,8 @@ impl Resolver<'_> {
                 if !eligible {
                     continue;
                 }
-                let Some(local) = r.owner() else { continue };
-                let owner = SymbolId {
-                    file: reference.file,
-                    local,
-                };
-                let kind = db.symbol(owner).kind;
-                if kind.callable()
-                    || kind.is_type()
-                    || (idea_compat && matches!(kind, Kind::Field | Kind::Constant))
-                {
+                if let Some(owner) = db.call_site_owner(reference, idea_compat) {
                     calls.entry(owner).or_default().push(reference);
-                } else if let Some(class) = db.owner_type(owner) {
-                    calls.entry(class).or_default().push(reference);
                 }
             }
         } else {

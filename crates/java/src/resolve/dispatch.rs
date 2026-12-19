@@ -1,5 +1,6 @@
 //! The call hierarchy includes virtual dispatch and implicit construction.
 //! Keep the direct site API separate so refactoring only sees precise bindings.
+mod incoming;
 mod presentation;
 use super::{Direction, Resolver};
 use crate::SymbolId;
@@ -19,6 +20,16 @@ impl Resolver<'_> {
         let mut counts = BTreeMap::new();
         let db = self.db;
         let sym = db.symbol(target);
+        if idea_compat
+            && direction == Direction::Incoming
+            && sym.kind == Kind::Method
+            && !sym.has_flag("static")
+            && !sym.has_flag("private")
+            && db.unit(target.file).lang == rivo_syntax::Lang::Java
+            && let Some(owner) = db.owner_type(target)
+        {
+            return self.virtual_callers(target, owner, budget);
+        }
         if idea_compat
             && direction == Direction::Outgoing
             && matches!(sym.kind, Kind::Field | Kind::Constant)
@@ -85,7 +96,7 @@ impl Resolver<'_> {
                             .iter()
                             .filter(|&&site| {
                                 let reference = db.reference(site);
-                                if reference.receiver == Expr::Super {
+                                if reference.receiver.is_super() {
                                     return false;
                                 }
                                 // When Sibling and Target implement Base independently,

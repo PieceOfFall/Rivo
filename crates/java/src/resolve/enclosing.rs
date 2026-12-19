@@ -27,6 +27,67 @@ fn outer(unit: &Unit, class: u32, instance: &mut bool) -> Option<u32> {
 }
 
 impl Resolver<'_> {
+    fn interface_type(&self, ty: &Ty, file: u32) -> bool {
+        if let Some(id) = self.class(ty) {
+            return matches!(self.db.symbol(id).kind, Kind::Interface | Kind::Annotation);
+        }
+        let name = if ty.name.contains('.') {
+            ty.name.clone()
+        } else {
+            format!("java.lang.{}", ty.name)
+        };
+        rivo_java_se::generics::class_for_inheritance(&name, self.db.release(file))
+            .is_some_and(|info| info.interface)
+    }
+
+    pub(super) fn super_expression_type(
+        &mut self,
+        file: u32,
+        owner: Option<u32>,
+        qualifier: Option<&str>,
+    ) -> Ty {
+        let unit = self.db.unit(file);
+        let Some(current) = unit.enclosing_type(owner) else {
+            return Ty::default();
+        };
+        let class = SymbolId {
+            file,
+            local: current as u32,
+        };
+        let mut ty = self.declaration_type(class);
+        if unit.lang != Lang::Java {
+            return self
+                .immediate_parents(class, &ty)
+                .into_iter()
+                .next()
+                .unwrap_or_default();
+        }
+        if let Some(name) = qualifier {
+            let named = self.ty(file, owner, name, &super::Bindings::new());
+            if self.interface_type(&named, file) {
+                // The direct edge, e.g. I<String>, supplies the actual
+                // substitution even though the qualifier spells only I.
+                return self
+                    .immediate_parents(class, &ty)
+                    .into_iter()
+                    .find(|parent| parent.name == named.name)
+                    .unwrap_or_else(|| Ty::named("Object"));
+            }
+            ty = self.enclosing_this(file, owner, name);
+        }
+        let Some(id) = self.class(&ty) else {
+            return Ty::default();
+        };
+        if self.db.fqn(id) == "java.lang.Object" {
+            return Ty::default();
+        }
+        self.immediate_parents(id, &ty)
+            .into_iter()
+            .next()
+            .filter(|parent| !self.interface_type(parent, file))
+            .unwrap_or_else(|| Ty::named("Object"))
+    }
+
     pub(super) fn enclosing_this(&mut self, file: u32, owner: Option<u32>, name: &str) -> Ty {
         let unit = self.db.unit(file);
         let mut instance = true;

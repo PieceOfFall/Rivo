@@ -230,11 +230,7 @@ impl<'a> Resolver<'a> {
 
     fn receiver(&mut self, file: u32, r: &Reference) -> Ty {
         let receiver = self.expr_ty_at(file, r.owner(), &r.receiver, r.at.start);
-        if receiver.identity == types::Identity::Capture {
-            receiver.read_bound().clone()
-        } else {
-            receiver
-        }
+        self.read_receiver(receiver)
     }
 
     fn expr_ty(&mut self, file: u32, owner: Option<u32>, expr: &Expr) -> Ty {
@@ -286,7 +282,9 @@ impl<'a> Resolver<'a> {
                 }
             }
             Expr::EnclosingThis(name) => self.enclosing_this(file, owner, name),
-            Expr::This | Expr::Super => {
+            Expr::QualifiedSuper(name) => self.super_expression_type(file, owner, Some(name)),
+            Expr::Super => self.super_expression_type(file, owner, None),
+            Expr::This => {
                 let Some(local) = self.db.unit(file).enclosing_type(owner) else {
                     return Ty::default();
                 };
@@ -294,15 +292,7 @@ impl<'a> Resolver<'a> {
                     file,
                     local: local as u32,
                 };
-                let t = self.declaration_type(id);
-                if *expr == Expr::Super {
-                    self.immediate_parents(id, &t)
-                        .into_iter()
-                        .next()
-                        .unwrap_or_default()
-                } else {
-                    t
-                }
+                self.declaration_type(id)
             }
         }
     }

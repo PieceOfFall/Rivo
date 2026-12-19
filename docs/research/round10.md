@@ -230,3 +230,29 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 把同一个调用表达式放到附件内另一个文件又得到 37 条对照。JavaFileManagerImpl.doFindClasses 调用 JavaFullClassNameIndex.getClasses，在 JavaSourceFilterScope 中查询。默认包含类文件和工程源码，只有显式允许或强制搜索时才包含库源码。LibSrcExcludingScope 用于 findModules。PsiJavaFileBaseImpl.processDeclarations 在按需导入前处理当前文件的显式声明，findEnumeratedDeclarations 包括 getClasses。这解释了异版附件的差异。若当前源文件声明了 long 重载，文件中的整数实参选 long。另一文件中的相同调用查到已编译的 int。同理，附件中新出现的函数可以作为调用方，其方法体在同一文件内可继续被引用，但不能补入其他文件见到的 API。新增的二级接口用例初始仅返回工程的 3 行，实录有 5 行。普通类还要经 CallerMethodsTreeStructure.areClassesRelated 检查限定符类，类型参数另有沿上界递归的分支。
 
 复测 4 组调用，40 + 40 + 30 + 37 条响应均与 IDEA 相同，包括两版源码中 8 条选择不存在的编译方法时的错误响应。5 个新增接口测试通过，121 个调用相关测试串行通过。Jackson 的 30 个调用请求从 27 条相同升至 30 条，分页展开 getIntValue 从 1 个调用方恢复到工程内 26 个、依赖中 8 个。该轮未改变 Guava 或 Commons Lang 的盲测响应。源码查询按请求限 4096 个文件、48 MiB 原文，按方法名初筛后最多解析 12 MiB 和 65536 个符号。单次查找的声明层和父类数量另有限额。此轮未验证所有构建工具的附件关联和异版多模块的搜索范围。
+
+## 限定的 super 和类型变量限定符
+
+先在接口、父类、子类和同级类构成的声明树上检查反向调用，发现写成接口名.super.probe() 的委托被算进子类。对照三种父声明同时具有同名方法的工程，包含普通方法调用、方法引用和非静态嵌套类。语法树对方法调用把限定名放进 object 字段，super 是单独的子节点。方法引用把这两部分放在同一个 scoped_type_identifier 中。
+
+同一构建的 PsiSuperExpressionImpl.getType / getSuperType 优先匹配当前类型的直接父接口，保留替换后的参数。以外围类为限定符时，改取该类的直接父类。JavaCallReferenceProcessor 检查 super 指向的类，如果原始类继承自此类，则丢弃该候选。直接对父方法作查询时这条委托仍是引用。
+
+进一步的 25 个请求覆盖三条独立继承路径。Child.msg 的树中，调用父类 Router.msg 的同一个表达式出现 3 次，查 Router.msg 自身时出现 4 次。MethodUsagesSearcher 和 MethodTextOccurrenceProcessor.processInexactReference 在严格搜索中除了直接引用，还接受经 getClassSubstitutor 代入后满足 isSubsignature 的方法。每个最深父声明的搜索独立。CallerMethodsTreeStructure 先检查限定符类和原始类在任一方向的继承关系，类型参数还会递归查父类型。然后 JavaCallReferenceProcessor 对通过父声明搜索的候选再检查限定符能否接收原始类型，不能时核对相同签名的方法是否在搜索集合中。缺少显式限定符时按已解析方法的声明类检查相关性。仅用父声明个数乘直接命中数，无法表示从中间重写方法进来的引用。
+
+增加带有独立的 T 和 U 类、同名方法变量、关联上界、泛型字段、方法引用、交叉上界和通配符的 34 条请求。原实现会绕过变量声明，直接把参数的简单名当作同包类。PsiScopesUtil.processTypeDeclarations 会处理交叉类型的各个分量。捕获类型经 convertToTypeParameter 取上界，数组单独处理。普通类型变量的 PsiTypeParameterImpl.processDeclarations 委托 PsiClassImplUtil 处理。getSupersInner 在没有 extends 时使用 Object，有显式约束时使用对应的上界。变量本身仍是独立的声明，不能提前抹去。还要核对 CallerMethodsTreeStructure.areClassesRelated 对类型参数按所有父类递归、对普通接收者按双向继承关系判断的区别。
+
+单独复核了带上界的通配符。Box 的类变量限定为 Top，实参为 ? extends Sub，Sub 继承 Top 并重写 work。第一版错误地将两者当作互不相关的同级约束，造成选择歧义。PsiIntersectionType.flatten 在合并上界时比较可赋值性并去掉被其他类型涵盖的上界。保留无继承关系的其他约束。补上此步后相关调用与菱形语法的 22 条接口用例通过。
+
+## Object 成员及限定符的参数化类型
+
+另录制一组同时有普通类、接口、数组、类型变量、List 与 Map 结果的调用。AaaOther(Stranger) 调用 equals 时，正向树需要显示 Object.equals，反向查另一个类的 equals 时则应因限定符无关而排除。在相同表达式中换成 T extends Stranger、无界变量或捕获类型，结果会变化。PsiUtil.resolveClassInClassTypeOnly 只为 PsiClassType 取得类。CallerMethodsTreeStructure 在得不到时用方法声明类。PsiScopesUtil.processTypeDeclarations 对数组通过 PsiElementFactoryImpl.createArrayClass 生成仅声明 length 和 clone 的类，因此继承 Object 的公共方法。PsiClassImplUtil.resolveClassReferenceList 在处理接口父类时还包括 Object。两个方向都需要在查找到接收者后加载正确的父声明，且不能把数组的 clone 绑定到受保护的 Object.clone。
+
+又在同一 JDK 21 下更换 11 种声明方式，第一次查询在相同进程中额外复查两次。对继承 AbstractSet<String> 的具体类，Set<String> 类型上的 size 调用被计入，Set<Integer> 与 Set<?> 上的调用未计入。对继承 AbstractSet<X> 的泛型类，三者都计入。对两种类，Collection<Integer> 上的调用均计入。逐步追到以下处理。
+
+* CallerMethodsTreeStructure 由 PsiElementFactoryImpl.createType(PsiClass) 为原始类创建 raw substitutor，父声明的参数来自该类型的继承投影。
+* PsiReferenceExpressionImpl.TypeEvaluator 经 PsiImplUtil.normalizeWildcardTypeByPosition 对读取位置的类类型作顶层通配符捕获。PsiMethodCallExpressionImpl 对返回类型同样作捕获。
+* TypeConversionUtil.isClassAssignable、typeParametersAgree 和 typesAgree 将原始类型代入限定符所用的父类。允许非检查转换时接受原始类型。对已经捕获的限定符参数要求同一类型。JavaCallReferenceProcessor 在不能赋值时保留限定符上解析到搜索集合内方法的那部分引用，因而直接声明根方法的 Collection 与中间重写的 Set 不同。
+
+[自定义接口](../../tests/fixtures/navigation/call-receivers/Calls.java)包含两级重写、固定参数与保留类型变量的实现、原始类型、显式上界、方法引用和集合返回的捕获类型。最初 7 棵树中 3 棵多出调用方，修复后 7/7 相同。只改变变量身份的中间版本使原有 Classes 样本的两组合法重写多出 4 条未使用提示。复查 MethodSignatureUtil.isSubsignature 及 TypeConversionUtil.erasure、typeParameterErasure，严格签名不等且子方法无类型参数时，应对代入的父方法形参按左侧第一个上界求擦除，才与子方法原形参比较。声明身份的相等性检查应在该步骤之后。对应的既有接口测试 raw_parent_substitution_preserves_fixed_arguments_and_uses_the_childs_erasure 可独立重现。
+
+修正后重跑使用情况、文档继承和调用限定符的 38 项测试，全部通过。相对修改前，同一批合成工程未新增检查误报或丢失命中。限定 super 的 25 条从 14 条相同到 25 条，变量上界的 34 条从 6 条相同到 34 条，混合接收者的 56 条有效调用请求从 27 条相同到 54 条，另有 7 条不存在的查询两端都返回相同错误。剩下的两棵树展开后，工程调用方已一致，SDK 的 equals 调用方仍多 212、少 6，具体 Set 子类的 size 仍多 97、少 13。Guava 的 Count.equals 恢复了 25 个工程调用方，现有 40/41，SDK 行差异与合成 equals 相同。Commons Lang 两棵 hashCode 树的工程调用方从 11/12 和 8/9 到 12/12 和 9/9，两树的 SDK 部分均多 72、少 9。检查和符号信息在这三组真实工程上无变化。

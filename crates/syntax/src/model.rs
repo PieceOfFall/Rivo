@@ -639,6 +639,15 @@ pub enum Expr {
     Operation(Box<crate::Operation>),
     /// A Java qualified this expression (JLS 15.8.4).
     EnclosingThis(arcstr::ArcStr),
+    /// An immediate superinterface or the enclosing class whose parent
+    /// is selected. Keep the super dispatch distinct from a type name.
+    QualifiedSuper(arcstr::ArcStr),
+}
+
+impl Expr {
+    pub fn is_super(&self) -> bool {
+        matches!(self, Self::Super | Self::QualifiedSuper(_))
+    }
 }
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum UseKind {
