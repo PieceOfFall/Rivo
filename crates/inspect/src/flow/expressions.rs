@@ -68,18 +68,17 @@ impl Flow<'_> {
                 if self.checks.is_some() {
                     self.member_access(node);
                 }
-                let required = if self.checks.is_some() && node.kind() == "method_invocation" {
-                    self.required_arguments(node)
-                } else {
-                    Vec::new()
-                };
-                if !required.is_empty()
+                if self.checks.is_some()
+                    && node.kind() == "method_invocation"
                     && let Some(list) = node.child_by_field_name("arguments")
                 {
+                    let required = self.required_arguments(node);
                     for (idx, arg) in children(list).enumerate() {
                         self.expression(arg, depth + 1)?;
                         if required.contains(&idx) {
                             self.check_required_arg(arg);
+                        } else {
+                            self.check_binary_inferred_arg(node, arg, idx);
                         }
                     }
                 } else {

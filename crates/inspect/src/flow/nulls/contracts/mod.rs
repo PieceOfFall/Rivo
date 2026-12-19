@@ -102,6 +102,62 @@ impl Flow<'_> {
         }
     }
 
+    /// Lazily check via JVMS §6 bytecode analysis (`NonNullInAnalysis`) whether
+    /// parameter `idx` of a resolved binary JAR method is guaranteed `@NotNull`.
+    /// Only invoked when `arg` is already proven `Null` or `Nullable` (zero cost otherwise).
+    pub(in crate::flow) fn check_binary_inferred_arg(
+        &mut self,
+        call: Node<'_>,
+        arg: Node<'_>,
+        idx: usize,
+    ) {
+        if self.path.facts.impossible || !matches!(self.value(arg), Value::Null | Value::Nullable) {
+            return;
+        }
+        let Some(checks) = self.checks.as_ref() else {
+            return;
+        };
+        let Some(name_node) = call.child_by_field_name("name") else {
+            return;
+        };
+        let Some(site) = checks
+            .db
+            .reference_at(checks.file, name_node.start_byte() as u32)
+        else {
+            return;
+        };
+        let Some(target) = rivo_java::Resolver::new(checks.db)
+            .definition(site)
+            .map(|d| d.symbol)
+        else {
+            return;
+        };
+        if !checks.db.path(target.file).ends_with(".class") {
+            return;
+        }
+        let sym = checks.db.symbol(target);
+        if sym.kind != rivo_syntax::Kind::Method
+            || idx >= sym.params.len()
+            || sym.params.last().is_some_and(|p| p.ty.ends_with("..."))
+        {
+            return;
+        }
+        let Some(owner) = checks.db.owner_type(target) else {
+            return;
+        };
+        let owner_fqn = checks.db.fqn(owner);
+        let param_types: Vec<String> = sym.params.iter().map(|p| p.ty.clone()).collect();
+        if checks.classpath.is_binary_param_not_null(
+            &owner_fqn,
+            &sym.name,
+            &param_types,
+            idx,
+            self.budget,
+        ) {
+            self.check_required_arg(arg);
+        }
+    }
+
     pub(super) fn contract(&mut self, call: Node<'_>) {
         if self.path.facts.impossible || call.kind() != "method_invocation" {
             return;

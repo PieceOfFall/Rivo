@@ -71,10 +71,11 @@ pub(super) fn check(
     declaration: Node<'_>,
     text: &str,
     db: &rivo_java::Snapshot,
+    classpath: &rivo_classpath::CheckClasspath,
     file: u32,
     method: Option<rivo_java::SymbolId>,
 ) -> Result<Vec<usize>> {
-    let checks = nulls::Checks::for_method(report, db, file, method, declaration, text);
+    let checks = nulls::Checks::for_method(report, db, classpath, file, method, declaration, text);
     let usage = usage::Usage::for_method(report, db, file, method);
     let Some(flow) = analyze(declaration, text, report.budget, checks, usage)? else {
         return Ok(vec![]);

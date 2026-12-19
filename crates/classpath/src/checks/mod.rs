@@ -22,6 +22,8 @@ pub struct CheckClasspath {
     model: ProjectModel,
     imported: Option<gradle::Model>,
     last: Option<Selection>,
+    nonnull_cache:
+        std::cell::RefCell<std::collections::HashMap<(String, String, String, usize), bool>>,
 }
 
 struct Selection {
@@ -38,6 +40,7 @@ impl Libraries {
             model,
             imported,
             last: None,
+            nonnull_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
         })
     }
 }
@@ -53,6 +56,186 @@ impl CheckClasspath {
 
     pub fn contains_class(&self, fqn: &str) -> bool {
         self.active().is_some_and(|idx| idx.locate(fqn).is_some())
+    }
+
+    /// Lazily prove via JVMS §6 bytecode analysis (`NonNullInAnalysis`) whether
+    /// parameter `param_idx` of a binary library method unconditionally throws
+    /// when `null` is passed. Bounded and memoized per active module classpath.
+    pub fn is_binary_param_not_null(
+        &self,
+        owner_fqn: &str,
+        method_name: &str,
+        param_types: &[String],
+        param_idx: usize,
+        budget: &Budget,
+    ) -> bool {
+        let Some(index) = self.active() else {
+            return false;
+        };
+        let Some(loc) = index.locate(owner_fqn) else {
+            return false;
+        };
+        if !loc.binary() {
+            return false;
+        }
+        let Ok(bytes) = index.archives.content(&loc, budget) else {
+            return false;
+        };
+        let Ok((header, members, _)) = crate::classfile::view::parse(&bytes) else {
+            return false;
+        };
+        let mut matched_desc = None;
+        for m in &members {
+            if m.name == method_name
+                && m.descriptor.starts_with('(')
+                && descriptor_matches_params(m.descriptor, param_types)
+            {
+                matched_desc = Some(m.descriptor.to_owned());
+                break;
+            }
+        }
+        let Some(desc) = matched_desc else {
+            return false;
+        };
+        self.analyze_binary_param_not_null(header.name, method_name, &desc, param_idx, 0, budget)
+    }
+
+    fn analyze_binary_param_not_null(
+        &self,
+        owner_internal: &str,
+        method_name: &str,
+        descriptor: &str,
+        param_idx: usize,
+        depth: u8,
+        budget: &Budget,
+    ) -> bool {
+        if depth > 8 || budget.check().is_err() {
+            return false;
+        }
+        let key = (
+            owner_internal.to_owned(),
+            method_name.to_owned(),
+            descriptor.to_owned(),
+            param_idx,
+        );
+        if let Some(&cached) = self.nonnull_cache.borrow().get(&key) {
+            return cached;
+        }
+        // Insert `false` eagerly to break recursion cycles.
+        if self.nonnull_cache.borrow().len() < 4096 {
+            self.nonnull_cache.borrow_mut().insert(key.clone(), false);
+        }
+        let Some(index) = self.active() else {
+            return false;
+        };
+        // Walk superclass chain if an inherited `invokevirtual` method is declared on a parent.
+        let mut cur_internal = owner_internal.to_owned();
+        let mut result = false;
+        for _ in 0..8 {
+            if cur_internal == "java/lang/Object" || budget.check().is_err() {
+                break;
+            }
+            let fqn = cur_internal.replace(['/', '$'], ".");
+            let Some(loc) = index.locate(&fqn) else {
+                break;
+            };
+            if !loc.binary() {
+                break;
+            }
+            let Ok(bytes) = index.archives.content(&loc, budget) else {
+                break;
+            };
+            let Ok((header, members, details)) = crate::classfile::view::parse(&bytes) else {
+                break;
+            };
+            if let Some((idx, member)) = members
+                .iter()
+                .enumerate()
+                .find(|(_, m)| m.name == method_name && m.descriptor == descriptor)
+            {
+                if let Some(info) = details.members.get(idx) {
+                    result = crate::classfile::nullity::is_param_not_null(
+                        member,
+                        info,
+                        &details,
+                        param_idx,
+                        depth,
+                        &mut |callee_owner, callee_name, callee_desc, callee_arg, next_depth| {
+                            self.analyze_binary_param_not_null(
+                                callee_owner,
+                                callee_name,
+                                callee_desc,
+                                callee_arg,
+                                next_depth,
+                                budget,
+                            )
+                        },
+                    );
+                }
+                break;
+            }
+            let Some(&super_internal) = header.parents.first() else {
+                break;
+            };
+            cur_internal = super_internal.to_owned();
+        }
+        if self.nonnull_cache.borrow().len() <= 4096 {
+            self.nonnull_cache.borrow_mut().insert(key, result);
+        }
+        result
+    }
+
+    /// Check whether a binary classpath type `fqn` (or any of its binary/JDK
+    /// supertypes) declares a method named `method_name`. Returns `Some(false)`
+    /// only when the entire supertype chain was resolved and none declared it.
+    pub fn binary_declares_method(
+        &self,
+        fqn: &str,
+        method_name: &str,
+        level: Option<u16>,
+        budget: &Budget,
+    ) -> Option<bool> {
+        let index = self.active()?;
+        let mut queue = std::collections::VecDeque::from([fqn.to_owned()]);
+        let mut visited = std::collections::HashSet::new();
+        while let Some(cur) = queue.pop_front() {
+            if budget.check().is_err() {
+                return None;
+            }
+            let norm = if !cur.contains('.') && rivo_java_se::is_platform_type(&cur) {
+                format!("java.lang.{cur}")
+            } else {
+                cur
+            };
+            if !visited.insert(norm.clone()) || norm == "java.lang.Object" {
+                continue;
+            }
+            if let Some(cls) = rivo_java_se::generics::class(&norm, level) {
+                if cls.methods(method_name).next().is_some() {
+                    return Some(true);
+                }
+                for sup in &cls.parents {
+                    queue.push_back(sup.name.clone());
+                }
+                continue;
+            }
+            let loc = index.locate(&norm)?;
+            if !loc.binary() {
+                return None;
+            }
+            let bytes = index.archives.content(&loc, budget).ok()?;
+            let (header, members, _) = crate::classfile::view::parse(&bytes).ok()?;
+            if members
+                .iter()
+                .any(|m| m.name == method_name && m.descriptor.starts_with('('))
+            {
+                return Some(true);
+            }
+            for &parent in &header.parents {
+                queue.push_back(parent.replace(['/', '$'], "."));
+            }
+        }
+        Some(false)
     }
 
     /// Compute IDEA's `GlobalSearchScope.moduleWithDependentsScope` directory
@@ -202,7 +385,36 @@ impl CheckClasspath {
                 tests,
                 catalog,
             });
+            self.nonnull_cache.borrow_mut().clear();
         }
         Ok(self.last.as_ref().and_then(|s| s.catalog.clone()))
     }
+}
+
+fn descriptor_matches_params(desc: &str, param_types: &[String]) -> bool {
+    let Some(mut params) = rivo_java_se::descriptor::parameters(desc) else {
+        return false;
+    };
+    let mut idx = 0usize;
+    while !params.is_empty() {
+        let Some(raw) = rivo_java_se::descriptor::take_type(&mut params) else {
+            return false;
+        };
+        let Some(decoded) = rivo_java_se::descriptor::decode(raw) else {
+            return false;
+        };
+        let Some(expected) = param_types.get(idx) else {
+            return false;
+        };
+        let exp_erased = expected
+            .split('<')
+            .next()
+            .unwrap_or(expected)
+            .replace("...", "[]");
+        if decoded != exp_erased && decoded.rsplit('.').next() != exp_erased.rsplit('.').next() {
+            return false;
+        }
+        idx += 1;
+    }
+    idx == param_types.len()
 }

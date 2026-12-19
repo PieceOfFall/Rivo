@@ -369,7 +369,8 @@ impl Collector<'_> {
                     .child_by_field_name("name")
                     .and_then(|n| r.db.target(file, n.start_byte() as u32).ok())
                     .map(|d| d.symbol);
-                let abrupt_finally = crate::flow::check(self, node, text, r.db, file, method)?;
+                let abrupt_finally =
+                    crate::flow::check(self, node, text, r.db, classpath, file, method)?;
                 if let Some(owner) = method {
                     crate::exceptions::check(self, r, owner, node, text, &abrupt_finally)?;
                 }

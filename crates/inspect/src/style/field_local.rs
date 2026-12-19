@@ -76,12 +76,12 @@ pub(super) fn check_class(
     }
     // Check each candidate field across all members of `class_node`.
     for (name, name_node, has_const_init) in candidates {
-        if !has_const_init {
-            // Conservatively require a constant/literal initializer (read-only single-method
-            // field) unless proven written-before-read on every path.
-            continue;
-        }
-        if field_can_be_local_readonly(body, &name, text) {
+        let can_be_local = if has_const_init {
+            field_can_be_local_readonly(body, &name, text)
+        } else {
+            field_can_be_local_write_before_read(body, &name, text)
+        };
+        if can_be_local {
             warn(
                 report,
                 name_node,
@@ -93,6 +93,122 @@ pub(super) fn check_class(
         }
     }
     Ok(())
+}
+
+/// Mirrors `FieldCanBeLocalInspection.checkCodeBlock` for fields without a constant
+/// initializer: returns `true` when the field is accessed in EXACTLY ONE method or
+/// constructor, is never accessed in initializers/inner classes/Javadoc/lambdas,
+/// and its very first top-level statement access in that body is an unconditional
+/// simple assignment (`this.f = ...;` or `f = ...;`) whose RHS does not read `f`.
+fn field_can_be_local_write_before_read(class_body: Node<'_>, name: &str, text: &str) -> bool {
+    let mut single_body: Option<(Node<'_>, bool)> = None;
+    let mut c = class_body.walk();
+    for member in class_body.named_children(&mut c) {
+        match member.kind() {
+            "field_declaration" => {
+                let mut dc = member.walk();
+                for ch in member.named_children(&mut dc) {
+                    if ch.kind() == "variable_declarator"
+                        && let Some(val) = ch.child_by_field_name("value")
+                        && has_field_ref(val, name, text).used
+                    {
+                        return false;
+                    }
+                }
+            }
+            "method_declaration" | "constructor_declaration" => {
+                let Some(body) = member.child_by_field_name("body") else {
+                    continue;
+                };
+                let param_shadows = member
+                    .child_by_field_name("parameters")
+                    .is_some_and(|p| has_param_named(p, name, text));
+                let usage = scan_member_body(body, name, text, param_shadows);
+                if usage.disqualified {
+                    return false;
+                }
+                if usage.used {
+                    if single_body.is_some() || !usage.written || !usage.read {
+                        return false;
+                    }
+                    single_body = Some((body, param_shadows));
+                }
+            }
+            "block" | "static_initializer" => {
+                let usage = scan_member_body(member, name, text, false);
+                if usage.used || usage.disqualified {
+                    return false;
+                }
+            }
+            "class_declaration"
+            | "interface_declaration"
+            | "enum_declaration"
+            | "record_declaration" => {
+                if has_field_ref(member, name, text).used {
+                    return false;
+                }
+            }
+            "block_comment" => {
+                let raw = &text[member.byte_range()];
+                if raw.starts_with("/**") && raw.contains(&format!("#{name}")) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some((body, param_shadows)) = single_body else {
+        return false;
+    };
+    // Walk top-level statements of `body` in source order: the FIRST statement that
+    // mentions `name` must be a direct unconditional simple assignment `f = rhs;` (or `this.f = rhs;`)
+    // where `rhs` itself does not read `f`.
+    let mut sc = body.walk();
+    for stmt in body.named_children(&mut sc) {
+        if matches!(stmt.kind(), "line_comment" | "block_comment") {
+            continue;
+        }
+        let u = scan_member_body(stmt, name, text, param_shadows);
+        if !u.used {
+            continue;
+        }
+        if stmt.kind() != "expression_statement" {
+            return false;
+        }
+        let Some(assign) = stmt
+            .named_children(&mut stmt.walk())
+            .find(|n| !matches!(n.kind(), "line_comment" | "block_comment"))
+            .filter(|n| n.kind() == "assignment_expression")
+        else {
+            return false;
+        };
+        if assign
+            .child_by_field_name("operator")
+            .is_none_or(|op| &text[op.byte_range()] != "=")
+        {
+            return false;
+        }
+        let Some(lhs) = assign.child_by_field_name("left") else {
+            return false;
+        };
+        let lhs_matches =
+            (lhs.kind() == "identifier" && !param_shadows && &text[lhs.byte_range()] == name)
+                || (lhs.kind() == "field_access"
+                    && lhs
+                        .child_by_field_name("object")
+                        .is_some_and(|o| o.kind() == "this")
+                    && lhs
+                        .child_by_field_name("field")
+                        .is_some_and(|f| &text[f.byte_range()] == name));
+        if !lhs_matches {
+            return false;
+        }
+        let rhs_reads = assign
+            .child_by_field_name("right")
+            .is_some_and(|rhs| scan_member_body(rhs, name, text, param_shadows).used);
+        return !rhs_reads;
+    }
+    false
 }
 
 fn is_simple_constant_init(node: Node<'_>) -> bool {
@@ -203,6 +319,7 @@ fn has_param_named(params: Node<'_>, name: &str, text: &str) -> bool {
 
 struct FieldUsage {
     used: bool,
+    read: bool,
     written: bool,
     disqualified: bool,
 }
@@ -214,6 +331,7 @@ fn has_field_ref(root: Node<'_>, name: &str, text: &str) -> FieldUsage {
 fn scan_member_body(root: Node<'_>, name: &str, text: &str, param_shadows: bool) -> FieldUsage {
     let mut res = FieldUsage {
         used: false,
+        read: false,
         written: false,
         disqualified: false,
     };
@@ -239,6 +357,8 @@ fn scan_member_body(root: Node<'_>, name: &str, text: &str, param_shadows: bool)
                         res.used = true;
                         if is_write_target(node) {
                             res.written = true;
+                        } else {
+                            res.read = true;
                         }
                         if in_nested_type {
                             res.disqualified = true;
@@ -275,6 +395,8 @@ fn scan_member_body(root: Node<'_>, name: &str, text: &str, param_shadows: bool)
                 res.used = true;
                 if is_write_target(node) {
                     res.written = true;
+                } else {
+                    res.read = true;
                 }
                 if in_nested_type {
                     res.disqualified = true;

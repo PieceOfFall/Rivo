@@ -32,7 +32,14 @@ fn possibly_invoked_by_framework(unit: &Unit, s: &Symbol) -> bool {
         })
 }
 
-fn candidate(r: &Resolver<'_>, id: SymbolId, active: &HashSet<u32>, level: Option<u16>) -> bool {
+fn candidate(
+    r: &Resolver<'_>,
+    classpath: &rivo_classpath::CheckClasspath,
+    id: SymbolId,
+    active: &HashSet<u32>,
+    level: Option<u16>,
+    budget: &rivo_core::Budget,
+) -> bool {
     let s = r.db.symbol(id);
     let unit = r.db.unit(id.file);
     if possibly_invoked_by_framework(unit, s)
@@ -104,9 +111,14 @@ fn candidate(r: &Resolver<'_>, id: SymbolId, active: &HashSet<u32>, level: Optio
                 if !r.db.types_named(&fqn).is_empty() {
                     return false;
                 }
-                // Check JDK platform parents (e.g. Serializable, RuntimeException) against
-                // the embedded SE catalog instead of conservatively bailing out.
-                platform_may_declare_method(&fqn, &s.name, level)
+                // Check JDK platform parents and active Maven/Gradle binary classpath
+                // supertypes instead of conservatively bailing out.
+                if !platform_may_declare_method(&fqn, &s.name, level) {
+                    return false;
+                }
+                classpath
+                    .binary_declares_method(&fqn, &s.name, level, budget)
+                    .unwrap_or(true)
             }) {
                 return false;
             }
@@ -300,7 +312,11 @@ impl Collector<'_> {
             .profile
             .level("UnusedReturnValue", Severity::Warning)
             .is_some_and(|s| s >= self.minimum);
-        if !check_unused && !check_unused_return {
+        let check_deprecated_used = self
+            .profile
+            .level("DeprecatedIsStillUsed", Severity::Warning)
+            .is_some_and(|s| s >= self.minimum);
+        if !check_unused && !check_unused_return && !check_deprecated_used {
             return Ok(());
         }
         let db = r.db;
@@ -334,7 +350,7 @@ impl Collector<'_> {
                 if parameter_candidate(r, id, level) {
                     self.unused_parameters(unit, s, root)?;
                 }
-                if candidate(r, id, &active, level)
+                if candidate(r, classpath, id, &active, level, self.budget)
                     && !deprecated_method(unit, s)
                     && (s.kind != Kind::Constructor
                         || usage::check_constructor(db, id, &unused_types))
@@ -367,10 +383,35 @@ impl Collector<'_> {
                     );
                 }
             }
+            if check_deprecated_used
+                && (s.kind.is_type()
+                    || matches!(s.kind, Kind::Method | Kind::Field | Kind::Constant))
+                && s.annotated("Deprecated").is_some_and(|a| {
+                    matches!(
+                        rivo_java::annotations::imported(unit, &a.name),
+                        "Deprecated" | "java.lang.Deprecated"
+                    )
+                })
+                && !crate::suppression::java(
+                    root,
+                    text,
+                    s.at.start as usize,
+                    "DeprecatedIsStillUsed",
+                )
+                && has_external_reference(r, id, self.budget)?
+            {
+                let at = self.lines.position(s.at.start as usize)?;
+                self.add(
+                    at,
+                    Severity::Warning,
+                    Some("DeprecatedIsStillUsed"),
+                    format!("Deprecated member '{}' is still used", s.name),
+                );
+            }
             if check_unused_return
                 && !is_unused_method
                 && s.kind == Kind::Method
-                && candidate(r, id, &active, level)
+                && candidate(r, classpath, id, &active, level, self.budget)
                 && !crate::suppression::java(root, text, s.at.start as usize, "UnusedReturnValue")
                 && usage::return_value_never_used(
                     r,
@@ -394,6 +435,39 @@ impl Collector<'_> {
         }
         Ok(())
     }
+}
+
+/// Returns `true` if a `@Deprecated` declaration has at least one resolved
+/// reference in the project outside its own declaration span.
+fn has_external_reference(
+    r: &mut Resolver<'_>,
+    id: SymbolId,
+    budget: &rivo_core::Budget,
+) -> Result<bool> {
+    let db = r.db;
+    let s = db.symbol(id);
+    let refs = db.references_named(&s.name);
+    if refs.is_empty() || refs.len() > REFERENCE_LIMIT {
+        return Ok(false);
+    }
+    for (i, &site) in refs.iter().enumerate() {
+        if i.is_multiple_of(64) {
+            budget.check()?;
+        }
+        let v = db.reference(site);
+        if site.file == id.file && s.extent.contains(&v.at.start) {
+            continue;
+        }
+        if let Some(d) = r.definition(site)
+            && (d.symbol == id
+                || (s.kind.is_type()
+                    && db.symbol(d.symbol).kind == Kind::Constructor
+                    && db.owner_type(d.symbol) == Some(id)))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Returns `false` if `fqn` is a known JDK platform type whose entire supertype

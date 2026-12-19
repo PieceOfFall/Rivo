@@ -22,6 +22,7 @@ const CONSTANT: &str = "ConstantValue";
 
 pub(super) struct Checks<'s> {
     db: &'s Snapshot,
+    classpath: &'s rivo_classpath::CheckClasspath,
     file: u32,
     method: Option<rivo_java::SymbolId>,
     primitive_return: bool,
@@ -41,6 +42,7 @@ impl<'s> Checks<'s> {
     pub(super) fn for_method(
         report: &Collector<'_>,
         db: &'s Snapshot,
+        classpath: &'s rivo_classpath::CheckClasspath,
         file: u32,
         method: Option<rivo_java::SymbolId>,
         declaration: Node<'_>,
@@ -79,6 +81,7 @@ impl<'s> Checks<'s> {
                 .is_empty();
         Some(Self {
             db,
+            classpath,
             file,
             method,
             enhanced: report.enhanced,

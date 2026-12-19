@@ -918,3 +918,208 @@ public class Round5 {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn round6_bytecode_nonnull_inference_deprecated_used_and_ctor_field_local() -> Result<()> {
+    use rivo_engine::{Config, Engine};
+    use serde_json::json;
+
+    let root = tempfile::tempdir()?;
+    let pkg = root.path().join("src/main/java/tester");
+    std::fs::create_dir_all(&pkg)?;
+
+    // Build a real compiled library JAR with multi-hop Objects.requireNonNull,
+    // direct deref, null-safe early return, and caught-NPE fallback.
+    let has_jdk = rivo_toolchain::jdk::java_home().is_some();
+    if let Some(jdk) = rivo_toolchain::jdk::java_home() {
+        let lib_src = root.path().join("libsrc/ext");
+        let lib_out = root.path().join("libout");
+        let lib_dir = root.path().join("lib");
+        std::fs::create_dir_all(&lib_src)?;
+        std::fs::create_dir_all(&lib_out)?;
+        std::fs::create_dir_all(&lib_dir)?;
+        std::fs::write(
+            lib_src.join("BaseHelper.java"),
+            r#"package ext;
+import java.util.Objects;
+public class BaseHelper {
+    public String requireViaObjects(String s) {
+        return Objects.requireNonNull(s, "s");
+    }
+}
+"#,
+        )?;
+        std::fs::write(
+            lib_src.join("LibApi.java"),
+            r#"package ext;
+public final class LibApi extends BaseHelper {
+    public static int viaDelegation(String s) {
+        return new LibApi().requireViaObjects(s).length();
+    }
+    public static int directDeref(String s) {
+        return s.length();
+    }
+    public static int explicitGuard(String s) {
+        if (s == null) {
+            throw new IllegalArgumentException();
+        }
+        return s.length();
+    }
+    public static int nullSafe(String s) {
+        if (s == null) {
+            return 0;
+        }
+        return s.length();
+    }
+    public static int caughtFallback(String s) {
+        try {
+            return s.length();
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+}
+"#,
+        )?;
+        let javac = jdk.join(if cfg!(windows) {
+            "bin/javac.exe"
+        } else {
+            "bin/javac"
+        });
+        let jar = jdk.join(if cfg!(windows) {
+            "bin/jar.exe"
+        } else {
+            "bin/jar"
+        });
+        let status = std::process::Command::new(&javac)
+            .args(["-d"])
+            .arg(&lib_out)
+            .arg(lib_src.join("BaseHelper.java"))
+            .arg(lib_src.join("LibApi.java"))
+            .status()?;
+        assert!(status.success(), "javac failed");
+        let status = std::process::Command::new(&jar)
+            .args(["cf"])
+            .arg(lib_dir.join("ext.jar"))
+            .args(["-C"])
+            .arg(&lib_out)
+            .arg(".")
+            .status()?;
+        assert!(status.success(), "jar failed");
+        std::fs::remove_dir_all(root.path().join("libsrc"))?;
+        std::fs::remove_dir_all(&lib_out)?;
+    }
+
+    let consumer = if has_jdk {
+        r#"package tester;
+import ext.LibApi;
+
+public class Consumer {
+    private final String ctorTemp;
+    private final String kept;
+
+    public Consumer(String raw) {
+        this.ctorTemp = raw.trim();
+        this.kept = ctorTemp.toUpperCase();
+    }
+
+    public String getKept() {
+        return kept;
+    }
+
+    public static String maybe(boolean ok) {
+        return ok ? "abc" : null;
+    }
+
+    public int testCalls(boolean ok) {
+        String a = maybe(ok);
+        String b = maybe(ok);
+        String c = maybe(ok);
+        String d = maybe(ok);
+        String e = maybe(ok);
+        return LibApi.viaDelegation(a)
+            + LibApi.directDeref(b)
+            + LibApi.explicitGuard(c)
+            + LibApi.nullSafe(d)
+            + LibApi.caughtFallback(e);
+    }
+
+    @Deprecated
+    public static class StillUsed {}
+
+    @Deprecated
+    public static class UnusedDeprecated {}
+
+    public Object make() {
+        return new StillUsed();
+    }
+}
+"#
+    } else {
+        r#"package tester;
+public class Consumer {
+    private final String ctorTemp;
+    private final String kept;
+
+    public Consumer(String raw) {
+        this.ctorTemp = raw.trim();
+        this.kept = ctorTemp.toUpperCase();
+    }
+
+    public String getKept() {
+        return kept;
+    }
+
+    @Deprecated
+    public static class StillUsed {}
+
+    @Deprecated
+    public static class UnusedDeprecated {}
+
+    public Object make() {
+        return new StillUsed();
+    }
+}
+"#
+    };
+    std::fs::write(pkg.join("Consumer.java"), consumer)?;
+
+    let engine = Engine::new(&[root.path().into()], Config::default())?;
+    let res = engine
+        .call(
+            "get_file_problems",
+            json!({"filePath": "src/main/java/tester/Consumer.java", "errorsOnly": false}),
+            Default::default(),
+        )
+        .await?;
+    let rows = res["errors"].as_array().unwrap();
+    let has = |desc: &str| rows.iter().any(|d| d["description"] == desc);
+
+    // Constructor write-before-read `FieldCanBeLocal`: `ctorTemp` flagged, `kept` NOT flagged.
+    let fl_hits: Vec<_> = rows
+        .iter()
+        .filter(|d| d["description"] == "Field can be converted to a local variable")
+        .collect();
+    assert_eq!(fl_hits.len(), 1, "{rows:?}");
+
+    // `DeprecatedIsStillUsed`: `StillUsed` flagged, `UnusedDeprecated` NOT flagged.
+    assert!(
+        has("Deprecated member 'StillUsed' is still used"),
+        "{rows:?}"
+    );
+    assert!(
+        !has("Deprecated member 'UnusedDeprecated' is still used"),
+        "{rows:?}"
+    );
+
+    if has_jdk {
+        // Bytecode `NonNullInAnalysis`: `a` (multi-hop delegation), `b` (direct deref), `c` (explicit throw)
+        // must be flagged; `d` (null-safe) and `e` (caught fallback) must NOT be flagged.
+        assert!(has("Argument 'a' might be null"), "{rows:?}");
+        assert!(has("Argument 'b' might be null"), "{rows:?}");
+        assert!(has("Argument 'c' might be null"), "{rows:?}");
+        assert!(!has("Argument 'd' might be null"), "{rows:?}");
+        assert!(!has("Argument 'e' might be null"), "{rows:?}");
+    }
+    Ok(())
+}
