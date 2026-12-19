@@ -150,3 +150,10 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 * [公共接口回归](../../crates/engine/tests/analysis/documentation/inheritance.rs)覆盖描述、标签、可变类型、父类优先级、重载及渲染。初版 7 项和第二轮 1 项在各自的实现修改前都观察到失败，修复后 8 项通过。每次查找限制父类型数量、文档展开体积和二进制读取量。未对所有有编译错误的继承图、冲突默认方法及带多个桥接方法的第三方二进制完成验证。
 
 这一轮修复上述回退后，相对前一轮 Jackson 新增 9 个完全一致的符号，Guava 新增 3 个，两组实录 420 次请求中无一致项退步。Jackson 符号达到 59/60，Guava 达到 23/60。前八组 113 次文档对照达到 112 次完全一致，新增的两组 79 次中 73 次完全一致，6 处仍与修饰符和继承契约等有关。
+
+### 类型参数、声明与缩进
+
+* `JavaDocInfoGenerator.generateClassJavaDoc` 在本类有注释时才生成参数说明。`typeParameterLocator` 按声明位置取名称对应的标签，`findInHierarchy` 只查直接父类和接口。有 `{@inheritDoc}` 时从持有标签的声明再次查找。交换实参顺序、改名、空中间类以及带源码的 AbstractList 和 Map 是独立对照。`generateTypeParameters` 保留显式 Object 上界，仅在有多个形参且每个都显式声明了上界时分行。在所有者链接中这些分隔空白由 HTML 解析合并。
+* `PsiFormatUtil.formatModifiers` 的文档选项为 16384。按显式可见性、static、abstract、密封修饰符、final 和字段修饰符依次输出。default、native、synchronized、strictfp 不在这个列表内。`AnnotationDocGenerator.getAnnotationsToShow`（`decc532f5e71`）和 `AnnotationTargetUtil.isTypeAnnotation`（`7c83ea6712c7`）依据解析出的 Documented、Repeatable 和 Target 判断展示位置。方法和 TYPE_USE 均可用的注解出现在类型上。匹配签名时的无注解类型保持独立，展示层从原始声明和 class 文件属性取注解。
+* `CodeStyle.getIndentSize`（`46cbaf65ff24`）委托文件设置。`DetectableIndentOptionsProvider`（`8ee1686e0fbe`）先返回当前设置并调度后台检测。对相同文件先请求带界类型再请求方法，以及交换顺序并重复请求，发现首个请求可能用 4，随后稳定为 2。保留首次实录，另存重复请求结果。Rivo 对没有显式项目缩进的文档取检测完成时的值，不模拟后台线程时间。`IndentOptionsDetectorImpl` 仅处理至少 3 行且不超过 1 MiB 的文件。`FormatterBasedLineIndentInfoBuilder` 考察起始于行首的至多 500 个非注释块。`IndentUsageStatisticsImpl` 在缩进减少时退栈，同层复用上一个相对缩进。`IndentOptionsAdjusterImpl` 要求空格行占比和选定缩进的使用占比均严格大于 80%，最大宽度为 8。Rust 用 Java 语法树上的常规声明和语句块区分换行，尚未覆盖 IDEA 格式化器的全部块类型或所有 IDE 设置。
+* [声明测试](../../crates/engine/tests/analysis/documentation/declarations.rs)中新增四组公共接口对照，修改之前均观察到失败，修复后文档测试 51 项通过。Jackson 60/60，Guava 39/60。Guava 比前一阶段增加 18 个完全一致项，原来一致的两个方法实录缩进为 4，当前为 2。

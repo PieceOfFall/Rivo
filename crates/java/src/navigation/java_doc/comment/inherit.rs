@@ -3,7 +3,7 @@
 //! from that declaration. Only a missing description produces a copy row.
 use super::{Comment, CopiedFrom, Doc, SymbolId, code_link};
 use crate::{
-    documentation::MethodComment,
+    documentation::DeclarationComment,
     resolve::doc_parents::{Declaration, Hierarchy, Method},
 };
 use anyhow::{Context, Result, ensure};
@@ -72,39 +72,15 @@ impl Search<'_, '_> {
         Ok(())
     }
 
-    fn source(&self, id: SymbolId) -> Result<Option<MethodComment>> {
-        let d = self.d;
-        let method = d.db.symbol(id);
-        let source = d.db.unit(id.file);
-        let owned;
-        let text = if id.file == d.id.file {
-            d.text
-        } else {
-            owned = d.db.files[id.file as usize].checked_text(d.project)?;
-            &owned
-        };
-        Ok(attached(
-            source,
-            text,
-            method.extent.start as usize,
-            d.db.release(id.file),
-        )
-        .map(|raw| MethodComment {
-            parameters: method.params.iter().map(|p| p.name.clone()).collect(),
-            type_parameters: method.type_params.clone(),
-            raw,
-        }))
-    }
-
     fn entry(&self, index: usize, method: &Method) -> Result<Option<&Entry>> {
         let entry = &self.comments[index];
         if entry.get().is_none() {
             let e = match &method.declaration {
-                Declaration::Source(id) => self.source(*id)?,
+                Declaration::Source(id) => self.d.source_comment(*id)?,
                 Declaration::Binary(class, idx) => self
                     .d
                     .library
-                    .comment(&self.graph.owners[index].name, &class.methods[*idx])?,
+                    .comment(&self.graph.owners[index].name, Some(&class.methods[*idx]))?,
             };
             if let Some(item) = &e {
                 self.charge(item.raw.len())?;
@@ -281,6 +257,30 @@ impl Search<'_, '_> {
 }
 
 impl Doc<'_> {
+    fn source_comment(&self, id: SymbolId) -> Result<Option<DeclarationComment>> {
+        let d = self;
+        let method = d.db.symbol(id);
+        let source = d.db.unit(id.file);
+        let owned;
+        let text = if id.file == d.id.file {
+            d.text
+        } else {
+            owned = d.db.files[id.file as usize].checked_text(d.project)?;
+            &owned
+        };
+        Ok(attached(
+            source,
+            text,
+            method.extent.start as usize,
+            d.db.release(id.file),
+        )
+        .map(|raw| DeclarationComment {
+            parameters: method.params.iter().map(|p| p.name.clone()).collect(),
+            type_parameters: method.type_params.clone(),
+            raw,
+        }))
+    }
+
     pub(super) fn inherited(&self, owner: SymbolId, doc: &mut Comment) -> Result<()> {
         let graph =
             self.resolver
@@ -293,5 +293,140 @@ impl Doc<'_> {
             remaining: Cell::new(1_048_576),
         }
         .fill(doc)
+    }
+}
+
+/// A class tag locator checks each immediate super for an actual tag at
+/// the same parameter position. It only climbs further on an explicit
+/// inheritDoc inside that tag. Missing tags cannot skip a generation.
+struct ClassTags<'a, 'db> {
+    d: &'a Doc<'db>,
+    owners_left: usize,
+    bytes_left: usize,
+}
+
+impl Doc<'_> {
+    pub(super) fn class_parameters(&self, doc: &mut Comment) -> Result<()> {
+        ClassTags {
+            d: self,
+            owners_left: 128,
+            bytes_left: 1_048_576,
+        }
+        .fill(
+            doc,
+            &self.db.symbol(self.id).type_params,
+            Some(self.id),
+            "",
+            0,
+        )
+    }
+}
+
+impl ClassTags<'_, '_> {
+    fn fill(
+        &mut self,
+        doc: &mut Comment,
+        types: &[String],
+        source: Option<SymbolId>,
+        name: &str,
+        depth: usize,
+    ) -> Result<()> {
+        let mut pending = types
+            .iter()
+            .enumerate()
+            .filter_map(|(index, ty)| {
+                let key = format!("<{ty}>");
+                let value = doc.params.get(&key);
+                (value.is_some_and(|s| inline_tags(s).any(|t| t.name == "inheritDoc"))
+                    || depth == 0 && value.is_none())
+                .then_some((index, key))
+            })
+            .collect::<Vec<_>>();
+        if pending.is_empty() {
+            return Ok(());
+        }
+        ensure!(depth < 48, "Excessive nested Javadoc inheritance");
+        let d = self.d;
+        let supers = if let Some(id) = source {
+            d.resolver
+                .direct_super_types(id)
+                .into_iter()
+                .filter_map(|(name, base)| {
+                    let name = if base.is_some() {
+                        name
+                    } else {
+                        d.library.qualify(d.db.unit(id.file), &name)?
+                    };
+                    Some((name, base))
+                })
+                .collect::<Vec<_>>()
+        } else if let Some(class) = d.library.declaration(name)? {
+            class
+                .parents
+                .iter()
+                .map(|name| (name.clone(), None))
+                .collect()
+        } else {
+            return Ok(());
+        };
+        for (name, base) in supers {
+            if pending.is_empty() {
+                break;
+            }
+            d.budget.check()?;
+            self.owners_left = self
+                .owners_left
+                .checked_sub(1)
+                .context("Javadoc supertype limit exceeded")?;
+            let attached = match base {
+                Some(id) => d.source_comment(id)?,
+                None => d.library.comment(&name, None)?,
+            };
+            let Some(comment) = attached else {
+                continue;
+            };
+            self.bytes_left = self
+                .bytes_left
+                .checked_sub(comment.raw.len())
+                .context("Inherited Javadoc exceeds 1 MiB")?;
+            let mut parent = Comment::parse(&comment.raw, d.db.release(d.id.file));
+            self.fill(
+                &mut parent,
+                &comment.type_parameters,
+                base,
+                &name,
+                depth + 1,
+            )?;
+            let mut remaining = Vec::new();
+            for (index, key) in pending {
+                let Some(text) = comment
+                    .type_parameters
+                    .get(index)
+                    .and_then(|tp| parent.params.get(&format!("<{tp}>")))
+                else {
+                    remaining.push((index, key));
+                    continue;
+                };
+                let mut merged = String::new();
+                if let Some(local) = doc.params.get(&key) {
+                    let mut start = 0;
+                    for tag in inline_tags(local).filter(|t| t.name == "inheritDoc") {
+                        self.bytes_left = self
+                            .bytes_left
+                            .checked_sub(text.len())
+                            .context("Inherited Javadoc exceeds 1 MiB")?;
+                        merged.push_str(&local[start..tag.start]);
+                        merged.push_str(text);
+                        start = tag.end;
+                    }
+                    merged.push_str(&local[start..]);
+                } else {
+                    merged.push_str(text);
+                }
+                doc.params.insert(key, merged);
+            }
+            pending = remaining;
+        }
+        Ok(())
     }
 }

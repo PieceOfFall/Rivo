@@ -4,7 +4,7 @@ mod links;
 use crate::{Content, Libraries, catalog::Catalog};
 use anyhow::{Result, ensure};
 use rivo_core::{Budget, Project};
-use rivo_java::{RefId, Resolver, Snapshot, Source};
+use rivo_java::{RefId, Resolver, Snapshot, Source, documentation::AnnotationStyle};
 use rivo_syntax::{Expr, Lang, Span, Unit, UseKind};
 use serde_json::Value;
 use std::{collections::BTreeSet, sync::Arc};
@@ -98,11 +98,11 @@ pub(super) fn qualify(catalog: &Catalog, unit: &Unit, raw: &str) -> BTreeSet<Str
     matches
 }
 
-fn is_library_annotation_documented(
+fn library_annotation_style(
     catalog: Option<&Catalog>,
     fqn: &str,
     budget: &Budget,
-) -> Option<bool> {
+) -> Option<AnnotationStyle> {
     if matches!(
         fqn,
         "java.lang.Deprecated"
@@ -114,13 +114,16 @@ fn is_library_annotation_documented(
             | "java.lang.annotation.Retention"
             | "java.lang.annotation.Target"
     ) {
-        return Some(true);
+        return Some(AnnotationStyle {
+            documented: true,
+            ..Default::default()
+        });
     }
     if matches!(
         fqn,
         "java.lang.Override" | "java.lang.SuppressWarnings" | "org.intellij.lang.annotations.Flow"
     ) {
-        return Some(false);
+        return Some(AnnotationStyle::default());
     }
     let catalog = catalog?;
     let loc = catalog
@@ -130,14 +133,39 @@ fn is_library_annotation_documented(
     let bytes = catalog.archives.content(loc, budget).ok()?;
     if loc.binary() {
         let (header, _, details) = crate::classfile::view::parse(&bytes).ok()?;
-        if header.flags & 0x2000 != 0 {
-            return details.is_documented().ok();
+        if header.flags & 0x2000 == 0 {
+            return Some(AnnotationStyle::default());
         }
-        return Some(false);
+        let mut style = AnnotationStyle::default();
+        let attrs = details
+            .presentation(None, rivo_syntax::Kind::Annotation, 0, &mut 0)
+            .ok()?;
+        for annotation in attrs.declarations(None) {
+            match annotation.name.as_str() {
+                "java.lang.annotation.Documented" => style.documented = true,
+                "java.lang.annotation.Repeatable" => style.repeatable = true,
+                "java.lang.annotation.Target" => {
+                    style.type_use = annotation
+                        .args
+                        .iter()
+                        .filter(|arg| arg.name == "value")
+                        .flat_map(|arg| arg.elements.iter())
+                        .any(|(tag, name)| {
+                            *tag == b'e' && name == "java.lang.annotation.ElementType.TYPE_USE"
+                        })
+                }
+                _ => {}
+            }
+        }
+        return Some(style);
     }
     let src = std::str::from_utf8(&bytes).ok()?;
-    let head = src.split("@interface").next()?;
-    Some(head.contains("@Documented") || head.contains("@java.lang.annotation.Documented"))
+    let unit = rivo_syntax::parse_library(Lang::Java, src, budget).ok()?;
+    unit.symbols
+        .iter()
+        .enumerate()
+        .find(|(i, s)| s.kind == rivo_syntax::Kind::Annotation && unit.fqn(*i) == fqn)
+        .map(|(_, s)| AnnotationStyle::source(s))
 }
 
 fn decode_descriptor_params(descriptor: &str) -> Option<Vec<String>> {
@@ -171,7 +199,7 @@ impl Libraries {
         } else {
             None
         };
-        let documented_cache = std::cell::RefCell::new(std::collections::HashMap::new());
+        let annotation_cache = std::cell::RefCell::new(std::collections::HashMap::new());
         let file_scope_index: std::cell::RefCell<Option<Option<Arc<crate::checks::index::Index>>>> =
             std::cell::RefCell::new(None);
         let file_path = db.path(d.symbol.file).to_owned();
@@ -181,12 +209,15 @@ impl Libraries {
             include_declaration,
             budget,
             &links::Library::new(index.as_deref(), &self.sdk, budget),
-            &|_unit, fqn| {
-                if let Some(&cached) = documented_cache.borrow().get(fqn) {
+            &|fqn| {
+                if let Some(&cached) = annotation_cache.borrow().get(fqn) {
                     return cached;
                 }
-                let result = is_library_annotation_documented(index.as_deref(), fqn, budget);
-                documented_cache.borrow_mut().insert(fqn.to_owned(), result);
+                if annotation_cache.borrow().len() >= 256 || budget.check().is_err() {
+                    return None;
+                }
+                let result = library_annotation_style(index.as_deref(), fqn, budget);
+                annotation_cache.borrow_mut().insert(fqn.to_owned(), result);
                 result
             },
             &|fqn| {

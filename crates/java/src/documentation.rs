@@ -2,8 +2,43 @@
 use std::{collections::BTreeMap, sync::Arc};
 pub const NBSP: char = '\u{a0}';
 
-/// Source attachment selected by the exact compiled signature.
-pub struct MethodComment {
+/// AnnotationDocGenerator filters declaration and type annotations
+/// separately, after resolving the annotation class and its targets.
+#[derive(Default, Clone, Copy)]
+pub struct AnnotationStyle {
+    pub documented: bool,
+    pub type_use: bool,
+    pub repeatable: bool,
+}
+
+impl AnnotationStyle {
+    pub fn source(symbol: &rivo_syntax::Symbol) -> Self {
+        let type_use = symbol.annotated("Target").is_some_and(|ann| {
+            let raw = ann.args.trim();
+            let targets = raw
+                .strip_prefix("value")
+                .and_then(|s| s.trim_start().strip_prefix('='))
+                .unwrap_or(raw)
+                .trim();
+            targets.trim_matches(['{', '}']).split(',').any(|item| {
+                matches!(
+                    item.trim(),
+                    "TYPE_USE"
+                        | "ElementType.TYPE_USE"
+                        | "java.lang.annotation.ElementType.TYPE_USE"
+                )
+            })
+        });
+        Self {
+            documented: symbol.annotated("Documented").is_some(),
+            type_use,
+            repeatable: symbol.annotated("Repeatable").is_some(),
+        }
+    }
+}
+
+/// Attached source for a type or the selected compiled method.
+pub struct DeclarationComment {
     pub parameters: Vec<String>,
     pub type_parameters: Vec<String>,
     pub raw: String,
@@ -198,6 +233,10 @@ impl DocMethod {
 pub trait DocLibrary {
     fn qualify(&self, unit: &rivo_syntax::Unit, name: &str) -> Option<String>;
     fn package(&self, name: &str) -> bool;
-    fn comment(&self, owner: &str, method: &DocMethod) -> anyhow::Result<Option<MethodComment>>;
+    fn comment(
+        &self,
+        owner: &str,
+        method: Option<&DocMethod>,
+    ) -> anyhow::Result<Option<DeclarationComment>>;
     fn declaration(&self, owner: &str) -> anyhow::Result<Option<Arc<DocClass>>>;
 }

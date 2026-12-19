@@ -4,7 +4,7 @@
 use super::{Budget, Catalog, Result, Unit, decode_descriptor_params, qualify};
 use crate::classfile;
 use anyhow::{Context, ensure};
-use rivo_java::documentation::{DocClass, DocLibrary, DocMethod, MethodComment};
+use rivo_java::documentation::{DeclarationComment, DocClass, DocLibrary, DocMethod};
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 #[derive(Default)]
@@ -166,7 +166,11 @@ impl DocLibrary for Library<'_> {
         self.catalog.is_some_and(|c| c.classes.has_package(name))
     }
 
-    fn comment(&self, owner: &str, method: &DocMethod) -> Result<Option<MethodComment>> {
+    fn comment(
+        &self,
+        owner: &str,
+        method: Option<&DocMethod>,
+    ) -> Result<Option<DeclarationComment>> {
         self.budget.check()?;
         let Some(catalog) = self.catalog else {
             return Ok(None);
@@ -181,27 +185,31 @@ impl DocLibrary for Library<'_> {
             };
             primary = outer;
         };
-        let extract = |unit: &Unit, text: &str| -> Option<MethodComment> {
+        let extract = |unit: &Unit, text: &str| -> Option<DeclarationComment> {
             let class = unit
                 .symbols
                 .iter()
                 .enumerate()
                 .find(|(i, s)| s.kind.is_type() && unit.fqn(*i) == owner)?
                 .0;
-            let signatures = crate::source_signature::Signatures::new(catalog, unit);
-            let selected = unit.symbols.iter().find(|candidate| {
-                candidate.owner == Some(class as u32)
-                    && candidate.kind == rivo_syntax::Kind::Method
-                    && candidate.name == method.name
-                    && signatures.matches(candidate, &method.descriptor)
-            })?;
+            let selected = if let Some(method) = method {
+                let signatures = crate::source_signature::Signatures::new(catalog, unit);
+                unit.symbols.iter().find(|candidate| {
+                    candidate.owner == Some(class as u32)
+                        && candidate.kind == rivo_syntax::Kind::Method
+                        && candidate.name == method.name
+                        && signatures.matches(candidate, &method.descriptor)
+                })?
+            } else {
+                &unit.symbols[class]
+            };
             let raw = rivo_syntax::javadoc::attached(
                 unit,
                 text,
                 selected.extent.start as usize,
                 catalog.sdk_release,
             )?;
-            Some(MethodComment {
+            Some(DeclarationComment {
                 parameters: selected.params.iter().map(|p| p.name.clone()).collect(),
                 type_parameters: selected.type_params.clone(),
                 raw,

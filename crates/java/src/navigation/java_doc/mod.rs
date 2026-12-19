@@ -1,30 +1,34 @@
 //! Java declaration and documentation formatting for the IDEA wire view.
 mod comment;
+mod declarations;
+use declarations::{AnnotationSite, modifiers};
 mod expressions;
+mod indent;
 mod types;
 
 use crate::{Definition, Resolver, Snapshot, SymbolId};
 use anyhow::{Result, ensure};
 use rivo_core::{Budget, Project};
-use rivo_syntax::{Annotation, Kind, Lang, Unit};
+use rivo_syntax::{Annotation, Kind, Lang};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashSet},
     path::Path,
 };
 
-use crate::documentation::{NBSP, code_link, inferred, type_link};
+use crate::documentation::{AnnotationStyle, NBSP, code_link, inferred, type_link};
 
 struct Doc<'a> {
     db: &'a Snapshot,
     id: SymbolId,
     text: &'a str,
     tree: std::cell::OnceCell<tree_sitter::Tree>,
+    indent_size: std::cell::OnceCell<usize>,
     resolver: Resolver<'a>,
     project: &'a Project,
     budget: &'a Budget,
     library: &'a dyn crate::documentation::DocLibrary,
-    is_documented: &'a dyn Fn(&Unit, &str) -> Option<bool>,
+    annotation_style: &'a dyn Fn(&str) -> Option<AnnotationStyle>,
     in_file_scope: &'a dyn Fn(&str) -> bool,
 }
 
@@ -37,7 +41,7 @@ impl Snapshot {
         include_declaration: bool,
         budget: &Budget,
         library: &dyn crate::documentation::DocLibrary,
-        is_documented: &dyn Fn(&Unit, &str) -> Option<bool>,
+        annotation_style: &dyn Fn(&str) -> Option<AnnotationStyle>,
         in_file_scope: &dyn Fn(&str) -> bool,
     ) -> Result<Value> {
         let source = &self.files[d.symbol.file as usize];
@@ -59,11 +63,12 @@ impl Snapshot {
             id: d.symbol,
             text: &text,
             tree: Default::default(),
+            indent_size: Default::default(),
             resolver: Resolver::new(self),
             project,
             budget,
             library,
-            is_documented,
+            annotation_style,
             in_file_scope,
         };
         let markdown = doc.render(d.parameter)?;
@@ -223,7 +228,7 @@ impl Doc<'_> {
             let p = &symbol.params[n as usize];
             let mut text = String::new();
             self.write_annotations(&mut text, unit.parameter_annotations(p), true);
-            text.push_str(&format!("{} {}", self.ty(&p.ty), p.name));
+            text.push_str(&format!("{} {}", self.declared_type(p.at, &p.ty)?, p.name));
             if let Some(section) = comment.parameter(&p.name, self)? {
                 text.push('\n');
                 text.push_str(&section);
@@ -240,14 +245,8 @@ impl Doc<'_> {
                         if owner_sym.type_params.is_empty() {
                             text.push_str(&code_link(&fqn, &fqn));
                         } else {
-                            let owner_unit = self.db.unit(owner.file);
-                            let has_bounds = owner_sym.type_params.iter().any(|tp| {
-                                owner_unit
-                                    .upper_bounds(owner_sym, tp)
-                                    .any(|b| b != "Object" && b != "java.lang.Object")
-                            });
-                            if has_bounds {
-                                let tp_str = self.format_type_params_in(owner.file, owner_sym);
+                            let tp_str = self.format_type_params(owner_sym, true)?;
+                            if tp_str.contains(" extends ") {
                                 text.push_str(&format!("[\u{60}{fqn}{tp_str}\u{60}]()"));
                             } else {
                                 let label = format!("{fqn}<{}>", owner_sym.type_params.join(", "));
@@ -262,7 +261,7 @@ impl Doc<'_> {
                 text.push('\n');
             }
         }
-        let flags = symbol.flags.join(" ");
+        let flags = modifiers(symbol);
         if symbol.kind.is_type() {
             self.write_annotations(&mut text, &symbol.annotations, true);
             if !flags.is_empty() {
@@ -278,7 +277,7 @@ impl Doc<'_> {
             };
             text.push_str(&format!("{kind} {}", symbol.name));
             if !symbol.type_params.is_empty() {
-                text.push_str(&self.format_type_params(symbol));
+                text.push_str(&self.format_type_params(symbol, false)?);
             }
             let mut extends = vec![];
             let mut implements = vec![];
@@ -314,7 +313,12 @@ impl Doc<'_> {
                 }
             }
         } else if symbol.kind.callable() {
-            self.write_annotations(&mut text, &symbol.annotations, true);
+            self.write_at(
+                &mut text,
+                &symbol.annotations,
+                true,
+                AnnotationSite::Declaration,
+            );
             let inferred_info = self.infer_method()?;
             match (&inferred_info.contract, inferred_info.pure) {
                 (Some(contract), true) => {
@@ -367,19 +371,21 @@ impl Doc<'_> {
                 text.push(NBSP);
             }
             if !symbol.type_params.is_empty() {
-                text.push_str(&self.format_type_params(symbol));
+                text.push_str(&self.format_type_params(symbol, false)?);
                 text.push(NBSP);
             }
             if !symbol.ty.is_empty() {
-                text.push_str(&self.ty(&symbol.ty));
+                self.write_at(&mut text, &symbol.annotations, false, AnnotationSite::Type);
+                text.push_str(&self.declared_type(symbol.at, &symbol.ty)?);
                 text.push(NBSP);
             }
             text.push_str(&symbol.name);
             text.push('(');
-            let indent = " ".repeat(editorconfig_indent(
-                self.project,
-                &self.db.files[self.id.file as usize].path,
-            ));
+            let indent = if symbol.params.is_empty() {
+                String::new()
+            } else {
+                " ".repeat(self.indent()?)
+            };
             for (n, p) in symbol.params.iter().enumerate() {
                 if n > 0 {
                     text.push(',');
@@ -400,7 +406,7 @@ impl Doc<'_> {
                     ));
                     text.push(NBSP);
                 }
-                text.push_str(&self.ty(&p.ty));
+                text.push_str(&self.declared_type(p.at, &p.ty)?);
                 text.push(NBSP);
                 text.push_str(&p.name);
             }
@@ -443,54 +449,41 @@ impl Doc<'_> {
         inferred(&format!("{head}{}", args.unwrap_or("")))
     }
 
-    fn format_type_params(&self, symbol: &rivo_syntax::Symbol) -> String {
-        self.format_type_params_in(self.id.file, symbol)
-    }
-
-    fn format_type_params_in(&self, file: u32, symbol: &rivo_syntax::Symbol) -> String {
-        let unit = self.db.unit(file);
-        let parts: Vec<String> = symbol
-            .type_params
-            .iter()
-            .map(|tp| {
-                let bounds: Vec<String> = unit
-                    .upper_bounds(symbol, tp)
-                    .filter(|b| *b != "Object" && *b != "java.lang.Object")
-                    .map(|b| self.ty(b))
-                    .collect();
-                if bounds.is_empty() {
-                    tp.clone()
-                } else {
-                    format!("{tp} extends {}", bounds.join(" & "))
-                }
-            })
-            .collect();
-        format!("<{}>", parts.join(", "))
-    }
-
     fn write_annotations(&self, out: &mut String, annotations: &[Annotation], split_lines: bool) {
-        let unit = self.db.unit(self.id.file);
+        self.write_at(out, annotations, split_lines, AnnotationSite::All)
+    }
+
+    fn write_at(
+        &self,
+        out: &mut String,
+        annotations: &[Annotation],
+        split_lines: bool,
+        site: AnnotationSite,
+    ) {
         let mut shown = HashSet::new();
         for ann in annotations {
             let fqn = self.target(self.id, &ann.name);
-            let show = match &fqn {
-                Some(name) => {
+            let style = fqn
+                .as_deref()
+                .and_then(|name| {
                     if let [one] = self.db.types_named(name) {
-                        self.db.symbol(*one).annotated("Documented").is_some()
+                        Some(AnnotationStyle::source(self.db.symbol(*one)))
                     } else {
-                        (self.is_documented)(unit, name).unwrap_or(true)
+                        (self.annotation_style)(name)
                     }
-                }
-                None => !matches!(
-                    ann.name.as_str(),
-                    "Override" | "SuppressWarnings" | "org.intellij.lang.annotations.Flow"
-                ),
-            };
-            if !show {
+                })
+                .unwrap_or_else(|| AnnotationStyle {
+                    documented: !matches!(
+                        ann.name.as_str(),
+                        "Override" | "SuppressWarnings" | "org.intellij.lang.annotations.Flow"
+                    ),
+                    ..Default::default()
+                });
+            if !style.documented || !site.shows(style.type_use) {
                 continue;
             }
             let key = fqn.as_deref().unwrap_or(ann.name.as_str()).to_owned();
-            if !shown.insert(key) {
+            if !style.repeatable && !shown.insert(key) {
                 continue;
             }
             let simple = ann.name.rsplit('.').next().unwrap_or(&ann.name);
@@ -729,7 +722,7 @@ fn split_key_value(part: &str) -> Option<(&str, &str)> {
 
 /// Resolve `indent_size` for a Java file from `.editorconfig` files within the
 /// project, matching IDEA's `CodeStyle.getIndentSize(file)` (default 4).
-fn editorconfig_indent(project: &Project, path: &str) -> usize {
+fn editorconfig_indent(project: &Project, path: &str) -> Option<usize> {
     let mut dir = Path::new(path).parent();
     for _ in 0..32 {
         let rel = match dir {
@@ -739,7 +732,7 @@ fn editorconfig_indent(project: &Project, path: &str) -> usize {
         if let Ok(Some(content)) = project.snapshot(&rel) {
             let (indent, is_root) = parse_editorconfig_java_indent(&content);
             if let Some(size) = indent {
-                return size;
+                return Some(size);
             }
             if is_root {
                 break;
@@ -750,7 +743,7 @@ fn editorconfig_indent(project: &Project, path: &str) -> usize {
             _ => break,
         }
     }
-    4
+    None
 }
 
 fn parse_editorconfig_java_indent(content: &str) -> (Option<usize>, bool) {

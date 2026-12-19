@@ -97,16 +97,20 @@ impl Comment {
 impl Doc<'_> {
     pub(super) fn comment(&self) -> Result<Comment> {
         let s = self.db.symbol(self.id);
-        let mut doc = Comment::parse(
-            &rivo_syntax::javadoc::attached(
-                self.db.unit(self.id.file),
-                self.text,
-                s.extent.start as usize,
-                self.db.release(self.id.file),
-            )
-            .unwrap_or_default(),
+        let raw = rivo_syntax::javadoc::attached(
+            self.db.unit(self.id.file),
+            self.text,
+            s.extent.start as usize,
             self.db.release(self.id.file),
         );
+        let mut doc = Comment::parse(
+            raw.as_deref().unwrap_or_default(),
+            self.db.release(self.id.file),
+        );
+        // generateClassJavaDoc only opens sections for a local comment.
+        if raw.is_some() && s.kind.is_type() && !s.type_params.is_empty() {
+            self.class_parameters(&mut doc)?;
+        }
         if s.kind != Kind::Method {
             return Ok(doc);
         }
