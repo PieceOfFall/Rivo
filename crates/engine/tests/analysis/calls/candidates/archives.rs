@@ -426,3 +426,67 @@ class Cabinet {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn qualified_roots_filter_only_overrides_from_the_independent_short_pattern() -> Result<()> {
+    let Some(home) = java_home() else {
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    compile_library(
+        &home,
+        dir.path(),
+        r#"package ledger;
+interface Contract { int statusBeacon(); int codeBeacon(); }
+abstract class Transit implements Contract { public abstract int codeBeacon(); }
+class Twin extends Transit {
+    public int statusBeacon() { return 1; }
+    public int codeBeacon() { return 2; }
+    public int ownBeacon() { return 3; }
+    public static int staticBeacon() { return 4; }
+}
+"#,
+        "Twin",
+    )?;
+    fs::write(
+        dir.path().join("Twin.java"),
+        r#"package local;
+public class Twin {
+    public int statusBeacon() { return 5; }
+    public int codeBeacon() { return 6; }
+    public int ownBeacon() { return 7; }
+    public static int staticBeacon() { return 8; }
+}
+"#,
+    )?;
+    let engine = Engine::new(&[dir.path().into()], Config::default())?;
+    for query in [
+        "local.Twin.statusBeacon",
+        "local.Twin.statusBeacon()",
+        "local.Twin.codeBeacon",
+    ] {
+        let tree = calls(&engine, query, OUT, json!({"depth":1})).await?;
+        assert!(tree.contains(r#"filePath="Twin.java""#), "{query} {tree}");
+    }
+    // For a bare class qualifier or a hash the foreign declaration
+    // also matches a qualified search. The parent cannot hide that hit.
+    for (query, method) in [
+        ("Twin.statusBeacon", "statusBeacon"),
+        ("local.Twin#statusBeacon", "statusBeacon"),
+        ("local.Twin.ownBeacon", "ownBeacon"),
+        ("local.Twin.staticBeacon", "staticBeacon"),
+        ("ledger.Twin.statusBeacon", "statusBeacon"),
+    ] {
+        let mut names = alternatives(&engine, query).await?;
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                format!("ledger.Twin.{method}()"),
+                format!("local.Twin.{method}()")
+            ],
+            "{query}"
+        );
+    }
+    Ok(())
+}

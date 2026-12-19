@@ -1,7 +1,7 @@
 //! An archive member index contains declarations, not inherited names.
 //! Reconnect an override through classes which declare no matching member.
 //! Restrict this work to non-static methods with a competing declaration.
-use super::{Budget, CallPattern, Candidates, Catalog, Project, Result, Snapshot};
+use super::{Budget, CallPattern, CallQuery, Candidates, Catalog, Project, Result, Snapshot};
 use crate::documentation::qualify;
 use rivo_syntax::{Kind, Symbol};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -101,15 +101,69 @@ impl Candidates {
         Ok(())
     }
 
+    // The second pattern drops the package and may introduce a different
+    // owner of the same simple name. Even a different arity can match a
+    // request without parameters. The provider decides whether this method
+    // is an override, so supply the parents before filtering or ranking it.
+    fn short_owners(
+        &self,
+        db: &Snapshot,
+        query: &CallQuery<'_>,
+        budget: &Budget,
+    ) -> Result<BTreeSet<Owner>> {
+        let mut owners = BTreeSet::new();
+        let Some(short) = query
+            .short_owner()
+            .filter(|_| query.spelling().contains('.'))
+        else {
+            return Ok(owners);
+        };
+        let mut consider = |file, unit: &rivo_syntax::Unit, method: &Symbol| {
+            if virtual_method(method)
+                && let Some(owner) = method.owner
+                && unit.symbols[owner as usize].name == short
+                && Some(unit.fqn(owner as usize).as_str()) != query.owner()
+            {
+                owners.insert((file, owner));
+            }
+        };
+        for (i, &id) in db.named(query.member()).iter().enumerate() {
+            if i.is_multiple_of(256) {
+                budget.check()?;
+            }
+            consider(id.file as usize, db.unit(id.file), db.symbol(id));
+        }
+        for (i, source) in self.files.iter().enumerate() {
+            for (n, method) in source.unit.symbols.iter().enumerate() {
+                if n.is_multiple_of(256) {
+                    budget.check()?;
+                }
+                if method.name == query.member() {
+                    consider(db.files.len() + i, &source.unit, method);
+                }
+            }
+        }
+        Ok(owners)
+    }
+
     pub(super) fn connect_parents(
         &mut self,
         catalog: &Catalog,
         p: &Project,
         db: &Snapshot,
+        query: &CallQuery<'_>,
         pattern: &CallPattern<'_>,
         budget: &Budget,
     ) -> Result<()> {
-        let mut pending = self.competing_owners(db, pattern, budget)?;
+        let mut pending = if query.short_owner().is_some() {
+            let owners = self.short_owners(db, query, budget)?;
+            if owners.is_empty() {
+                return Ok(());
+            }
+            owners
+        } else {
+            self.competing_owners(db, pattern, budget)?
+        };
         let mut visited = BTreeSet::new();
         let mut known = HashMap::new();
         let mut indexed = 0;

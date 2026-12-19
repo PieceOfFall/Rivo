@@ -276,6 +276,9 @@ impl Libraries {
             }
         }
         let pattern = CallPattern::new(query.spelling())?;
+        if short.is_some() {
+            names.connect_parents(&catalog, p, &project, &query, &pattern, budget)?;
+        }
         let narrow = names.append(&project, &catalog, budget)?;
         if let Some(walk) = &walk {
             walk.bind(&catalog, &narrow, &mut query, budget)?;
@@ -330,8 +333,8 @@ impl Libraries {
                 }
             }
         }
-        if short.is_none() {
-            names.connect_parents(&catalog, p, &narrow, &pattern, budget)?;
+        if short.is_none() || !names.files.is_empty() {
+            names.connect_parents(&catalog, p, &narrow, &query, &pattern, budget)?;
         }
         let db = names.append(&narrow, &catalog, budget)?;
         let known = |name: &str| catalog.get(name).is_some();
