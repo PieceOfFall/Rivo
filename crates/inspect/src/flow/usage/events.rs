@@ -57,12 +57,7 @@ impl Flow<'_> {
         let Some(var) = self.locals[slot].binding else {
             return;
         };
-        let mut expr = syntax::ungroup(value);
-        if expr.kind() == "cast_expression"
-            && let Some(inner) = expr.child_by_field_name("value")
-        {
-            expr = syntax::ungroup(inner);
-        }
+        let expr = syntax::ungroup(value);
         let source = if expr.kind() == "identifier" {
             self.lookup(self.raw(expr))
                 .and_then(|i| self.locals[i].binding)

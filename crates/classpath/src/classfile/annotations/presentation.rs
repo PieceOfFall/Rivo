@@ -70,6 +70,11 @@ impl<'a> Details<'a> {
         Ok(documented)
     }
 
+    pub(crate) fn display_default(&self, bytes: &[u8]) -> Result<String> {
+        let mut expanded = 0usize;
+        self.display_argument(&mut Reader(bytes), 0, &mut expanded)
+    }
+
     pub(crate) fn presentation(
         &self,
         member: Option<usize>,

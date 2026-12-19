@@ -1,15 +1,28 @@
 //! Syntax and binding checks piggyback on the existing Java tree walk.
+mod annotations;
+pub(super) mod boolean;
+mod boxing;
 mod casts;
 mod conditions;
 mod control;
 mod declarations;
+mod diamond;
+mod javadoc;
 mod jumps;
+mod lambda;
+mod logging;
+mod modifiers;
 mod monitors;
+mod optional;
+mod rawtypes;
 mod sizes;
 mod strings;
+mod visibility;
+mod wrapper;
 
 use crate::{Collector, Severity, flow::children, source::unparen, suppression};
 use anyhow::Result;
+use rivo_classpath::CheckClasspath;
 use rivo_java::Resolver;
 use tree_sitter::Node;
 
@@ -34,10 +47,38 @@ pub(super) struct Checks {
     monitors: bool,
     arrays: bool,
     characters: bool,
+    unnecessary_modifier: bool,
+    final_static_method: bool,
+    field_may_be_final: bool,
+    missing_serial: bool,
+    diamond: bool,
+    javadoc_decl: bool,
+    javadoc_link: bool,
+    javadoc_dangling: bool,
+    javadoc_blank_lines: bool,
+    default_anno_param: bool,
+    wrapper_primitive: bool,
+    text_block: bool,
+    string_repeat: bool,
+    identical_branches: bool,
+    rawtypes: bool,
+    class_escapes: bool,
+    lambda_block: bool,
+    lambda_mref: bool,
+    unnecessary_boxing: bool,
+    unnecessary_unboxing: bool,
+    empty_catch: bool,
+    int_mul_to_long: bool,
+    optional_get: bool,
+    logging_placeholders: bool,
+    buffer_may_be_builder: bool,
+    buffer_replaceable_by_string: bool,
+    level: Option<u16>,
+    anno_defaults: annotations::DefaultsCache,
 }
 
 impl Checks {
-    pub(super) fn new(report: &Collector<'_>, text: &str) -> Option<Self> {
+    pub(super) fn new(report: &Collector<'_>, text: &str, level: Option<u16>) -> Option<Self> {
         if report.minimum == Severity::Error && !report.profile.promotes_warnings() {
             return None;
         }
@@ -63,13 +104,46 @@ impl Checks {
             arrays: enabled(ARRAY),
             characters: (enabled(CHARACTERS) && !text.is_ascii())
                 || (enabled("UnnecessaryUnicodeEscape") && text.contains("\\u")),
+            unnecessary_modifier: enabled(modifiers::UNNECESSARY_MODIFIER),
+            final_static_method: enabled(modifiers::FINAL_STATIC_METHOD),
+            field_may_be_final: enabled(modifiers::FIELD_MAY_BE_FINAL),
+            missing_serial: enabled(modifiers::MISSING_SERIAL),
+            diamond: enabled(diamond::RULE),
+            javadoc_decl: enabled(javadoc::DECLARATION),
+            javadoc_link: enabled(javadoc::PLAIN_LINK),
+            javadoc_dangling: enabled(javadoc::DANGLING),
+            javadoc_blank_lines: enabled(javadoc::BLANK_LINES),
+            default_anno_param: enabled(annotations::RULE),
+            wrapper_primitive: enabled(wrapper::RULE),
+            text_block: enabled(strings::TEXT_BLOCK),
+            string_repeat: enabled(strings::STRING_REPEAT),
+            identical_branches: report
+                .profile
+                .level(control::IDENTICAL_BRANCHES, Severity::WeakWarning)
+                .is_some_and(|severity| severity >= report.minimum),
+            rawtypes: enabled(rawtypes::RULE),
+            class_escapes: enabled(visibility::RULE),
+            lambda_block: enabled(lambda::BLOCK_TO_EXPR),
+            lambda_mref: enabled(lambda::TO_METHOD_REF),
+            unnecessary_boxing: enabled(boxing::BOXING),
+            unnecessary_unboxing: enabled(boxing::UNBOXING),
+            empty_catch: enabled(control::EMPTY_CATCH),
+            int_mul_to_long: enabled(control::INT_MUL_TO_LONG),
+            optional_get: enabled(optional::RULE),
+            logging_placeholders: enabled(logging::RULE),
+            buffer_may_be_builder: enabled(strings::BUFFER_MAY_BE_BUILDER),
+            buffer_replaceable_by_string: enabled(strings::BUFFER_REPLACEABLE_BY_STRING),
+            level,
+            anno_defaults: Default::default(),
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn visit(
-        &self,
+        &mut self,
         report: &mut Collector<'_>,
         resolver: &mut Resolver<'_>,
+        classpath: &CheckClasspath,
         file: u32,
         node: Node<'_>,
         kind: &str,
@@ -78,8 +152,13 @@ impl Checks {
         if report.problems.len() >= 1000 {
             return Ok(());
         }
-        if self.conditions && kind == "if_statement" {
-            conditions::check(report, resolver, file, node, text)?;
+        if kind == "if_statement" {
+            if self.conditions {
+                conditions::check(report, resolver, file, node, text)?;
+            }
+            if self.identical_branches {
+                control::identical_branches(report, node, text)?;
+            }
         }
         match kind {
             "binary_expression" => {
@@ -89,13 +168,172 @@ impl Checks {
                 if self.strings {
                     strings::comparison(report, resolver, file, node, text)?;
                 }
+                if self.text_block {
+                    strings::text_block(report, node, text, self.level)?;
+                }
+                if self.int_mul_to_long {
+                    control::int_mul_to_long(report, resolver, file, node, text)?;
+                }
                 Ok(())
             }
-            "object_creation_expression" if self.strings => {
-                strings::constructor(report, resolver, file, node, text)
+            "catch_clause" if self.empty_catch => control::empty_catch(report, node, text),
+            "local_variable_declaration"
+                if self.buffer_may_be_builder || self.buffer_replaceable_by_string =>
+            {
+                strings::check_local_buffer(
+                    report,
+                    node,
+                    text,
+                    self.buffer_may_be_builder,
+                    self.buffer_replaceable_by_string,
+                )
             }
-            "method_invocation" if self.strings => {
-                strings::method(report, resolver, file, node, text)
+            "annotation" if self.default_anno_param => annotations::check(
+                report,
+                resolver,
+                classpath,
+                &mut self.anno_defaults,
+                file,
+                node,
+                text,
+            ),
+            "for_statement" => {
+                if self.empty {
+                    control::empty_body(report, node, text)?;
+                }
+                if self.string_repeat {
+                    strings::string_repeat(report, resolver, file, node, text, self.level)?;
+                }
+                Ok(())
+            }
+            "object_creation_expression" => {
+                if self.strings {
+                    strings::constructor(report, resolver, file, node, text)?;
+                }
+                if self.diamond {
+                    diamond::check(report, resolver, file, node, text, self.level)?;
+                }
+                Ok(())
+            }
+            "lambda_expression" if self.lambda_block || self.lambda_mref => {
+                lambda::check(report, node, text, self.lambda_block, self.lambda_mref)
+            }
+            "class_declaration"
+            | "interface_declaration"
+            | "enum_declaration"
+            | "record_declaration"
+            | "annotation_type_declaration"
+                if self.unnecessary_modifier =>
+            {
+                modifiers::check_type(report, node, kind, text, self.level)
+            }
+            "method_declaration"
+            | "constructor_declaration"
+            | "annotation_type_element_declaration"
+                if self.unnecessary_modifier
+                    || self.final_static_method
+                    || self.wrapper_primitive
+                    || self.class_escapes =>
+            {
+                if self.unnecessary_modifier || self.final_static_method {
+                    modifiers::check_method(
+                        report,
+                        node,
+                        kind,
+                        text,
+                        self.level,
+                        self.unnecessary_modifier,
+                        self.final_static_method,
+                    )?;
+                }
+                if self.class_escapes && kind != "annotation_type_element_declaration" {
+                    visibility::check_member(report, resolver, file, node, kind, text)?;
+                }
+                if self.wrapper_primitive
+                    && kind != "annotation_type_element_declaration"
+                    && let Some(body) = node.child_by_field_name("body")
+                {
+                    let ret_prim = if kind == "method_declaration" {
+                        node.child_by_field_name("type")
+                            .map(|t| wrapper::is_primitive_name(&text[t.byte_range()]))
+                    } else {
+                        None
+                    };
+                    wrapper::check_body(report, resolver, file, body, ret_prim, text)?;
+                }
+                Ok(())
+            }
+            "field_declaration" | "constant_declaration"
+                if self.unnecessary_modifier
+                    || self.field_may_be_final
+                    || self.missing_serial
+                    || self.class_escapes =>
+            {
+                if self.unnecessary_modifier || self.field_may_be_final || self.missing_serial {
+                    modifiers::check_field(
+                        report,
+                        resolver,
+                        file,
+                        node,
+                        kind,
+                        text,
+                        self.level,
+                        self.unnecessary_modifier,
+                        self.field_may_be_final,
+                        self.missing_serial,
+                    )?;
+                }
+                if self.class_escapes && kind == "field_declaration" {
+                    visibility::check_member(report, resolver, file, node, kind, text)?;
+                }
+                Ok(())
+            }
+            "block_comment"
+                if self.javadoc_decl
+                    || self.javadoc_link
+                    || self.javadoc_dangling
+                    || self.javadoc_blank_lines =>
+            {
+                javadoc::check_comment(
+                    report,
+                    resolver,
+                    file,
+                    node,
+                    text,
+                    self.javadoc_decl,
+                    self.javadoc_link,
+                    self.javadoc_dangling,
+                    self.javadoc_blank_lines,
+                )
+            }
+            "method_invocation"
+                if self.strings
+                    || self.unnecessary_boxing
+                    || self.unnecessary_unboxing
+                    || self.optional_get
+                    || self.logging_placeholders =>
+            {
+                if self.strings {
+                    strings::method(report, resolver, file, node, text)?;
+                }
+                if self.unnecessary_boxing || self.unnecessary_unboxing {
+                    boxing::check_invocation(
+                        report,
+                        resolver,
+                        file,
+                        node,
+                        text,
+                        self.unnecessary_boxing,
+                        self.unnecessary_unboxing,
+                    )?;
+                }
+                if self.optional_get {
+                    optional::check(report, resolver, file, node, text)?;
+                }
+                if self.logging_placeholders {
+                    logging::check(report, resolver, file, node, text)?;
+                }
+                Ok(())
             }
             "block" | "constructor_body" | "switch_block_statement_group" if self.semicolon => {
                 let punctuation = if kind == "switch_block_statement_group" {
@@ -113,11 +351,7 @@ impl Checks {
                 jumps::check(report, node, text)
             }
             "switch_expression" if self.switch => control::switch(report, node, text),
-            "if_statement"
-            | "while_statement"
-            | "do_statement"
-            | "for_statement"
-            | "enhanced_for_statement"
+            "if_statement" | "while_statement" | "do_statement" | "enhanced_for_statement"
                 if self.empty =>
             {
                 control::empty_body(report, node, text)
@@ -142,9 +376,19 @@ impl Checks {
                 }
                 monitors::check(report, resolver, file, node, text)
             }
-            "identifier" | "type_identifier" if self.characters => {
-                declarations::identifier(report, node, text)
+            "type_identifier" if self.characters || self.rawtypes => {
+                if self.characters {
+                    declarations::identifier(report, node, text)?;
+                }
+                if self.rawtypes {
+                    rawtypes::check(report, resolver, file, node, text, self.level)?;
+                }
+                Ok(())
             }
+            "scoped_type_identifier" if self.rawtypes => {
+                rawtypes::check(report, resolver, file, node, text, self.level)
+            }
+            "identifier" if self.characters => declarations::identifier(report, node, text),
             _ => Ok(()),
         }
     }
@@ -160,7 +404,7 @@ fn warn(
 ) -> Result<()> {
     if !suppression::java(node, text, offset, rule) {
         let position = report.lines.position(offset)?;
-        let level = if rule == sizes::EQUALITY {
+        let level = if matches!(rule, sizes::EQUALITY | control::IDENTICAL_BRANCHES) {
             Severity::WeakWarning
         } else {
             Severity::Warning

@@ -13,7 +13,7 @@ struct Row {
     end: u32,
     folded: u32,
 }
-pub(super) struct Table {
+pub(crate) struct Table {
     raw: String,
     folded: String,
     rows: Vec<Row>,
@@ -158,7 +158,7 @@ struct State {
 #[derive(Default)]
 pub(crate) struct Tables(Mutex<State>);
 impl Tables {
-    pub(super) fn get(&self, id: usize, root: &Root, budget: &Budget) -> Result<Arc<Table>> {
+    pub(crate) fn get(&self, id: usize, root: &Root, budget: &Budget) -> Result<Arc<Table>> {
         let mut state = loop {
             budget.check()?;
             if let Some(slot) = self.0.try_lock_for(Duration::from_millis(20)) {

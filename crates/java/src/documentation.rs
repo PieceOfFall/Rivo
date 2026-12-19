@@ -1,6 +1,20 @@
 //! Markdown shared between Java source and bytecode documentation.
 pub const NBSP: char = '\u{a0}';
 
+/// A super-method declared in an external library or SDK class, used by quick
+/// documentation to render `Specified by:` / `Overrides:` and inherit Javadoc
+/// from attached library or JDK sources.
+#[derive(Debug, Clone)]
+pub struct ExternalSuperMethod {
+    pub owner_fqn: String,
+    pub owner_simple: String,
+    pub owner_is_interface: bool,
+    pub method_is_abstract: bool,
+    pub param_types: Vec<String>,
+    pub param_names: Vec<String>,
+    pub raw_doc: Option<String>,
+}
+
 /// IDEA's default keymap name for documentation help links
 /// (`DefaultKeymap.getKeymapPresentableName` / `KeymapHelpIdPresenterImpl`).
 const KEYMAP: &str = if cfg!(target_os = "macos") {

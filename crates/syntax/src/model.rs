@@ -471,6 +471,8 @@ impl Unit {
         self.lookups = Vec::new();
         self.simple_bodies = Vec::new();
         self.functions = Vec::new();
+        self.delegates
+            .retain(|(_, call)| matches!(call, ConstructorCall::Binary { .. }));
     }
 
     /// Ordered intersection bounds on a type or method declaration.

@@ -6,7 +6,7 @@ use crate::{Collector, Severity};
 use anyhow::Result;
 use rivo_java::{Resolver, SymbolId};
 use rivo_syntax::{Expr, Kind, Lang, Symbol, Unit, UseKind, is_main};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const REFERENCE_LIMIT: usize = 512;
 
@@ -53,7 +53,20 @@ fn candidate(r: &Resolver<'_>, id: SymbolId, active: &HashSet<u32>, level: Optio
         return false;
     }
     if s.kind.is_type() {
+        let external_spi = s.kind == Kind::Class
+            && !s.has_flag("abstract")
+            && s.parents.iter().any(|p| {
+                let fqn = r.type_name(id, p);
+                matches!(
+                    fqn.as_str(),
+                    "org.springframework.boot.web.servlet.support.SpringBootServletInitializer"
+                        | "org.springframework.web.WebApplicationInitializer"
+                        | "jakarta.servlet.ServletContainerInitializer"
+                        | "javax.servlet.ServletContainerInitializer"
+                )
+            });
         return !active.contains(&id.local)
+            && !external_spi
             && !unit.is_local_type(id.local)
             && (s.owner.is_none()
                 || (s.kind == Kind::Class && s.has_flag("static") && !s.is_anonymous()));
@@ -95,14 +108,96 @@ fn candidate(r: &Resolver<'_>, id: SymbolId, active: &HashSet<u32>, level: Optio
             }
             let same_name = r.db.named(&s.name);
             same_name.len() <= REFERENCE_LIMIT
-                && !same_name
-                    .iter()
-                    .any(|&other| r.overrides(id, other) || r.overrides(other, id))
+                && !same_name.iter().any(|&other| r.overrides(id, other))
         }
-        Kind::Constructor => parent.kind == Kind::Class && !parent.is_anonymous(),
+        Kind::Constructor => {
+            if parent.kind != Kind::Class || parent.is_anonymous() {
+                return false;
+            }
+            // Serialization / Throwable public no-arg constructor (IDEA `ImplicitUsageProvider`).
+            if s.params.is_empty() && s.has_flag("public") {
+                let fqn = r.db.fqn(owner);
+                let serializable = r.assignable_types(&fqn).iter().any(|t| {
+                    matches!(
+                        t.as_str(),
+                        "java.io.Serializable"
+                            | "java.io.Externalizable"
+                            | "java.lang.Throwable"
+                            | "java.lang.Exception"
+                            | "java.lang.RuntimeException"
+                    )
+                }) || parent.parents.iter().any(|p| {
+                    matches!(
+                        p.rsplit('.').next().unwrap_or(p),
+                        "Serializable"
+                            | "Externalizable"
+                            | "Throwable"
+                            | "Exception"
+                            | "RuntimeException"
+                    )
+                });
+                if serializable {
+                    return false;
+                }
+            }
+            true
+        }
         Kind::Field | Kind::Constant => !matches!(parent.kind, Kind::Enum | Kind::Record),
         _ => false,
     }
+}
+
+fn parameter_candidate(r: &Resolver<'_>, id: SymbolId, level: Option<u16>) -> bool {
+    let s = r.db.symbol(id);
+    if !s.kind.callable()
+        || s.params.is_empty()
+        || s.has_flag("abstract")
+        || s.has_flag("native")
+        || matches!(
+            s.name.as_str(),
+            "readObject" | "writeObject" | "readResolve" | "writeReplace" | "readObjectNoData"
+        )
+    {
+        return false;
+    }
+    let Some(owner) = r.db.owner_type(id) else {
+        return false;
+    };
+    let parent = r.db.symbol(owner);
+    if matches!(parent.kind, Kind::Interface | Kind::Annotation) {
+        return false;
+    }
+    if s.kind == Kind::Constructor {
+        return parent.kind == Kind::Class && !parent.is_anonymous();
+    }
+    if is_main(s, Lang::Java, level) {
+        return false;
+    }
+    if s.has_flag("private") || s.has_flag("static") {
+        return true;
+    }
+    if (s.params.is_empty()
+        && matches!(
+            s.name.as_str(),
+            "toString" | "hashCode" | "clone" | "finalize"
+        ))
+        || (s.name == "equals" && r.erased_parameters(id) == ["Object"])
+    {
+        return false;
+    }
+    if s.annotated("Override").is_some()
+        || parent
+            .parents
+            .iter()
+            .any(|p| r.db.types_named(&r.type_name(owner, p)).is_empty())
+    {
+        return false;
+    }
+    let same_name = r.db.named(&s.name);
+    same_name.len() <= REFERENCE_LIMIT
+        && !same_name
+            .iter()
+            .any(|&other| r.overrides(id, other) || r.overrides(other, id))
 }
 
 fn label(r: &Resolver<'_>, id: SymbolId, s: &Symbol) -> String {
@@ -213,6 +308,7 @@ impl Collector<'_> {
             .collect::<HashSet<_>>();
         // A containing type precedes its members in the syntax unit.
         let mut unused_types = HashSet::new();
+        let mut property_expensive = HashMap::new();
         for (n, s) in unit.symbols.iter().enumerate() {
             if n % 32 == 0 {
                 self.budget.check()?;
@@ -221,24 +317,29 @@ impl Collector<'_> {
                 file,
                 local: n as u32,
             };
-            if !candidate(r, id, &active, level)
-                || crate::suppression::java(root, text, s.at.start as usize, "unused")
-            {
+            let suppressed = crate::suppression::java(root, text, s.at.start as usize, "unused");
+            if suppressed {
                 continue;
             }
-            if s.kind.callable()
-                && db.owner_type(id).is_some_and(|owner| {
-                    !matches!(db.symbol(owner).kind, Kind::Interface | Kind::Annotation)
-                })
-            {
+            if parameter_candidate(r, id, level) {
                 self.unused_parameters(unit, s, root)?;
+            }
+            if !candidate(r, id, &active, level) {
+                continue;
             }
             if deprecated_method(unit, s)
                 || (s.kind == Kind::Constructor && !usage::check_constructor(db, id, &unused_types))
             {
                 continue;
             }
-            if usage::unreferenced(r, id, level, self.budget)? {
+            if usage::unreferenced(
+                r,
+                id,
+                level,
+                self.project,
+                &mut property_expensive,
+                self.budget,
+            )? {
                 if s.kind.is_type() {
                     unused_types.insert(id.local);
                 }

@@ -2,14 +2,17 @@
 //! unread parameters does not require a search for calls to their method.
 use super::{REFERENCE_LIMIT, spring};
 use anyhow::Result;
-use rivo_core::Budget;
+use rivo_core::{Budget, Project, slash};
 use rivo_java::{RefId, Resolver, Snapshot, SymbolId};
 use rivo_syntax::{Kind, Symbol, UseKind};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-// IDEA's Java on-the-fly inspection stops searching widely visible methods
-// after ten source files containing that name. Count files, not overloads.
+// IDEA's PsiSearchHelperImpl.isCheapEnoughToSearch defaults:
+// ide.unused.symbol.calculation.maxFilesToSearchUsagesIn = 10
+// ide.unused.symbol.calculation.maxFilesSizeToSearchUsagesIn = 524288
 const PUBLIC_SEARCH_FILES: usize = 10;
+const PUBLIC_SEARCH_BYTES: u64 = 524_288;
+const MAX_SCANNED_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 fn expensive(db: &Snapshot, s: &Symbol, refs: &[RefId]) -> bool {
     if refs.len() > REFERENCE_LIMIT {
@@ -122,6 +125,7 @@ fn possible_use(r: &mut Resolver<'_>, id: SymbolId, site: RefId, level: Option<u
     }
     if let Some(d) = r.definition(site) {
         return d.symbol == id
+            || (s.kind == Kind::Method && r.overrides(d.symbol, id))
             || (s.kind.is_type()
                 && db.symbol(d.symbol).kind == Kind::Constructor
                 && db.owner_type(d.symbol) == Some(id));
@@ -130,10 +134,141 @@ fn possible_use(r: &mut Resolver<'_>, id: SymbolId, site: RefId, level: Option<u
     s.kind != Kind::Method || r.api_method(site, level).is_none()
 }
 
+/// JavaBeans `PropertyUtilBase.getPropertyName` for public non-static accessors.
+fn accessor_property_name(s: &Symbol) -> Option<String> {
+    if s.kind != Kind::Method || !s.has_flag("public") || s.has_flag("static") {
+        return None;
+    }
+    let tail = if s.params.is_empty() {
+        if let Some(rest) = s.name.strip_prefix("get")
+            && !s.ty.is_empty()
+            && s.ty != "void"
+        {
+            rest
+        } else if let Some(rest) = s.name.strip_prefix("is")
+            && matches!(s.ty.as_str(), "boolean" | "Boolean" | "java.lang.Boolean")
+        {
+            rest
+        } else {
+            return None;
+        }
+    } else if s.params.len() == 1 {
+        s.name.strip_prefix("set")?
+    } else {
+        return None;
+    };
+    let mut chars = tail.chars();
+    let first = chars.next()?;
+    if !first.is_uppercase() {
+        return None;
+    }
+    if chars.next().is_some_and(char::is_uppercase) {
+        Some(tail.to_owned())
+    } else {
+        let mut out = String::with_capacity(tail.len());
+        out.extend(first.to_lowercase());
+        out.push_str(&tail[first.len_utf8()..]);
+        Some(out)
+    }
+}
+
+fn contains_word(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut start = 0;
+    while start + needle.len() <= haystack.len() {
+        let Some(pos) = haystack[start..]
+            .windows(needle.len())
+            .position(|w| w == needle)
+        else {
+            return false;
+        };
+        let at = start + pos;
+        let left_ok = at == 0 || !is_word(haystack[at - 1]);
+        let right_ok = at + needle.len() == haystack.len() || !is_word(haystack[at + needle.len()]);
+        if left_ok && right_ok {
+            return true;
+        }
+        start = at + 1;
+    }
+    false
+}
+
+/// Mirrors `UnusedSymbolUtil.processUsages` + `PsiSearchHelperImpl.isCheapEnoughToSearch`:
+/// counts OTHER project files (or package-local files for non-public owners) containing
+/// `word` as a whole word; stops at 10 files or 512 KiB (`TOO_MANY_OCCURRENCES`).
+fn word_too_many_occurrences(
+    project: &Project,
+    containing_path: &str,
+    package_dir: Option<&str>,
+    word: &str,
+    cache: &mut HashMap<(Option<String>, String), bool>,
+    budget: &Budget,
+) -> Result<bool> {
+    let key = (package_dir.map(str::to_owned), word.to_owned());
+    if let Some(&cached) = cache.get(&key) {
+        return Ok(cached);
+    }
+    let needle = word.as_bytes();
+    let mut files_count = 0usize;
+    let mut total_bytes = 0u64;
+    let mut too_many = false;
+    for (idx, entry) in project.walk(false).enumerate() {
+        if idx % 32 == 0 {
+            budget.check()?;
+        }
+        let Ok(entry) = entry else {
+            continue;
+        };
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        let Ok(rel) = entry.path().strip_prefix(project.root()) else {
+            continue;
+        };
+        let rel_slash = slash(rel);
+        if rel_slash == containing_path {
+            continue;
+        }
+        if let Some(dir) = package_dir
+            && !rel_slash.starts_with(dir)
+        {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let len = meta.len();
+        if len == 0 || len > MAX_SCANNED_FILE_BYTES {
+            continue;
+        }
+        let Ok(bytes) = project.bytes(rel, MAX_SCANNED_FILE_BYTES) else {
+            continue;
+        };
+        if bytes.iter().take(4096).any(|&b| b == 0) {
+            continue;
+        }
+        if contains_word(&bytes, needle) {
+            files_count += 1;
+            total_bytes = total_bytes.saturating_add(len);
+            if files_count >= PUBLIC_SEARCH_FILES || total_bytes >= PUBLIC_SEARCH_BYTES {
+                too_many = true;
+                break;
+            }
+        }
+    }
+    cache.insert(key, too_many);
+    Ok(too_many)
+}
+
 pub(super) fn unreferenced(
     r: &mut Resolver<'_>,
     id: SymbolId,
     level: Option<u16>,
+    project: &Project,
+    word_expensive: &mut HashMap<(Option<String>, String), bool>,
     budget: &Budget,
 ) -> Result<bool> {
     let db = r.db;
@@ -150,8 +285,51 @@ pub(super) fn unreferenced(
             return Ok(false);
         }
     }
+    let containing_path = db.path(id.file);
+    let owner_public = db
+        .owner_type(id)
+        .map_or(s.has_flag("public"), |o| db.symbol(o).has_flag("public"));
+    let package_dir = if !owner_public {
+        containing_path
+            .rsplit_once('/')
+            .map(|(dir, _)| format!("{dir}/"))
+    } else {
+        None
+    };
+    // Mirrors `UnusedSymbolUtil.processUsages`: `isCheapEnoughToSearch` runs across
+    // all files in `useScope` for any `public`/`protected` member name (not only Java
+    // files), plus `PropertyUtilBase.getPropertyName` for public property accessors.
+    if (s.has_flag("public") || s.has_flag("protected"))
+        && matches!(s.kind, Kind::Method | Kind::Field | Kind::Constant)
+        && word_too_many_occurrences(
+            project,
+            containing_path,
+            package_dir.as_deref(),
+            &s.name,
+            word_expensive,
+            budget,
+        )?
+    {
+        return Ok(false);
+    }
     match s.kind {
-        Kind::Method => Ok(!spring::invoked(r, id, budget)?),
+        Kind::Method => {
+            // Mirrors `UnusedSymbolUtil.processUsages`: `containingFile.getUseScope()`
+            // is project-wide for property-name searches, even on package-private owners.
+            if let Some(prop) = accessor_property_name(s)
+                && word_too_many_occurrences(
+                    project,
+                    containing_path,
+                    None,
+                    &prop,
+                    word_expensive,
+                    budget,
+                )?
+            {
+                return Ok(false);
+            }
+            Ok(!spring::invoked(r, id, budget)?)
+        }
         Kind::Constructor => Ok(r.delegated_by(id, budget)?.is_empty()),
         _ => Ok(true),
     }

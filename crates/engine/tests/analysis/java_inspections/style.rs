@@ -221,3 +221,501 @@ public class Style {
     assert!(findings(&engine, "Style", "error").await?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn modifiers_diamond_serial_javadoc_and_string_builder_append_match_idea() -> Result<()> {
+    let iface = r#"package tester;
+/** See https://example.com/spec for details. */
+public interface Service {
+    /**
+     * Run job.
+     * @return nothing
+     */
+    public void run();
+}
+"#;
+    let impl_src = r#"package tester;
+import java.io.Serializable;
+import java.util.*;
+
+public class ServiceImpl implements Service, Serializable {
+    private static final long serialVersionUID = 1L;
+    private String prefix = "ok";
+
+    /**
+     * @return
+     */
+    public static final Set<String> makeSet(String a) {
+        List<String> list = new ArrayList<String>();
+        StringBuilder sb = new StringBuilder();
+        sb.append("v=" + a);
+        list.add(sb.toString());
+        return new HashSet<String>(list);
+    }
+
+    @Override
+    public void run() {
+        Object raw = prefix;
+        String s = (String) raw;
+        System.out.println(makeSet(s));
+    }
+}
+"#;
+    let (root, _engine) = workspace(&[("Service.java", iface), ("ServiceImpl.java", impl_src)])?;
+    std::fs::create_dir_all(root.path().join(".idea"))?;
+    std::fs::write(
+        root.path().join(".idea/misc.xml"),
+        r#"<project><component name="ProjectRootManager" languageLevel="JDK_17" project-jdk-name="jdk17" project-jdk-type="JavaSDK"/></project>"#,
+    )?;
+    let engine = rivo_engine::Engine::new(&[root.path().into()], rivo_engine::Config::default())?;
+    let iface_rows = findings(&engine, "Service", "warning").await?;
+    assert!(
+        iface_rows
+            .iter()
+            .any(|d| d["inspectionId"] == "JavadocLinkAsPlainText"
+                && d["description"] == "Link specified as plain text"),
+        "{iface_rows:?}"
+    );
+    assert!(
+        iface_rows
+            .iter()
+            .any(|d| d["inspectionId"] == "JavadocDeclaration"
+                && d["description"] == "Tag 'return' is not allowed here"),
+        "{iface_rows:?}"
+    );
+    assert!(
+        iface_rows
+            .iter()
+            .any(|d| d["inspectionId"] == "UnnecessaryModifier"
+                && d["description"] == "Modifier 'public' is redundant for interface members"),
+        "{iface_rows:?}"
+    );
+
+    let impl_rows = findings(&engine, "ServiceImpl", "warning").await?;
+    assert!(
+        impl_rows
+            .iter()
+            .any(|d| d["inspectionId"] == "MissingSerialAnnotation"
+                && d["description"]
+                    == "'serialVersionUID' can be annotated with '@Serial' annotation"),
+        "{impl_rows:?}"
+    );
+    assert!(
+        impl_rows
+            .iter()
+            .any(|d| d["inspectionId"] == "FieldMayBeFinal"
+                && d["description"] == "Field 'prefix' may be 'final'"),
+        "{impl_rows:?}"
+    );
+    assert!(
+        impl_rows
+            .iter()
+            .any(|d| d["inspectionId"] == "JavadocDeclaration"
+                && d["description"] == "'@return' tag description is missing"),
+        "{impl_rows:?}"
+    );
+    assert!(
+        impl_rows
+            .iter()
+            .any(|d| d["inspectionId"] == "FinalStaticMethod"
+                && d["description"] == "'static' method declared 'final'"),
+        "{impl_rows:?}"
+    );
+    assert_eq!(
+        impl_rows
+            .iter()
+            .filter(|d| d["inspectionId"] == "Convert2Diamond")
+            .count(),
+        2,
+        "{impl_rows:?}"
+    );
+    assert!(
+        impl_rows.iter().any(|d| d["inspectionId"]
+            == "StringConcatenationInsideStringBufferAppend"
+            && d["description"]
+                == "String concatenation as argument to 'StringBuilder.append()' call"),
+        "{impl_rows:?}"
+    );
+    // Narrowing cast local (`String s = (String) raw;`) must NOT be flagged as redundant.
+    assert!(
+        !impl_rows
+            .iter()
+            .any(|d| d["description"] == "Local variable 's' is redundant"),
+        "{impl_rows:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn round3_core_java_inspections_match_idea() -> Result<()> {
+    let anno = r#"package tester;
+public @interface Limit {
+    int min() default 0;
+    int max() default 100;
+}
+"#;
+    let marked = r#"package tester;
+import org.jspecify.annotations.NullMarked;
+
+@NullMarked
+public interface Contract {
+    String render(String input, String locale);
+}
+"#;
+    let jspecify = r#"package org.jspecify.annotations;
+public @interface NullMarked {}
+"#;
+    let sample = r#"package tester;
+import java.util.Collection;
+
+public class Sample implements Contract {
+    @Limit(min = 0, max = 30)
+    public String banner() {
+        return "line1\n" +
+               "line2\n" +
+               "line3";
+    }
+
+    /**
+     * @param x value
+     * @throws Exception undeclared
+     */
+    public String pad(int size, char c, Long raw) {
+        Long id = raw == null ? -1L : raw;
+        if (id.longValue() < 0) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = size; i > 0; i--) {
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
+    public static boolean containsAny(Collection<String> c, String[] arr) {
+        Collection raw = c;
+        if (raw.isEmpty()) {
+            return false;
+        } else {
+            for (String s : arr) {
+                if (c.contains(s)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    public int verify(String a, String b) {
+        if (!isInvalid(a)) {
+            return 1;
+        }
+        if (!isInvalid(b)) {
+            return 2;
+        }
+        return 0;
+    }
+
+    private boolean isInvalid(String s) {
+        return s.isEmpty();
+    }
+
+    @Override
+    public String render(String input, String locale) {
+        return input.trim();
+    }
+}
+"#;
+    let (root, _engine) = workspace(&[
+        ("Limit.java", anno),
+        ("NullMarked.java", jspecify),
+        ("Contract.java", marked),
+        ("Sample.java", sample),
+    ])?;
+    std::fs::create_dir_all(root.path().join(".idea"))?;
+    std::fs::write(
+        root.path().join(".idea/misc.xml"),
+        r#"<project><component name="ProjectRootManager" languageLevel="JDK_17" project-jdk-name="jdk17" project-jdk-type="JavaSDK"/></project>"#,
+    )?;
+    let engine = rivo_engine::Engine::new(&[root.path().into()], rivo_engine::Config::default())?;
+    let rows = findings(&engine, "Sample", "warning").await?;
+    let has = |id: &str, desc: &str| {
+        rows.iter()
+            .any(|d| d["inspectionId"] == id && d["description"] == desc)
+    };
+    assert!(
+        has(
+            "DefaultAnnotationParam",
+            "Redundant default parameter value assignment"
+        ),
+        "{rows:?}"
+    );
+    assert!(
+        has(
+            "TextBlockMigration",
+            "Concatenation can be replaced with text block"
+        ),
+        "{rows:?}"
+    );
+    assert!(
+        has(
+            "JavadocDeclaration",
+            "Exception is not declared to be thrown by method pad"
+        ),
+        "{rows:?}"
+    );
+    assert!(
+        has("WrapperTypeMayBePrimitive", "Type may be primitive"),
+        "{rows:?}"
+    );
+    assert!(
+        has(
+            "StringRepeatCanBeUsed",
+            "Can be replaced with 'String.repeat()'"
+        ),
+        "{rows:?}"
+    );
+    assert!(
+        has(
+            "IfStatementWithIdenticalBranches",
+            "Common part can be extracted removing branch"
+        ),
+        "{rows:?}"
+    );
+    assert!(
+        has("rawtypes", "Raw use of parameterized class 'Collection'"),
+        "{rows:?}"
+    );
+    assert!(
+        has(
+            "BooleanMethodIsAlwaysInverted",
+            "Calls to boolean method 'isInvalid()' are always inverted"
+        ),
+        "{rows:?}"
+    );
+    assert!(
+        has(
+            "NullableProblems",
+            "Not annotated method overrides method annotated with @NullMarked"
+        ),
+        "{rows:?}"
+    );
+    // `input` is unconditionally dereferenced (`input.trim()`) -> inferred `@NotNull`, so only `locale` is warned!
+    let param_nulls: Vec<_> = rows
+        .iter()
+        .filter(|d| {
+            d["inspectionId"] == "NullableProblems"
+                && d["description"] == "Not annotated parameter overrides @NullMarked parameter"
+        })
+        .collect();
+    assert_eq!(param_nulls.len(), 1, "{rows:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn round4_idea_bytecode_aligned_inspections_and_annotation_calls() -> Result<()> {
+    use rivo_engine::{Config, Engine};
+    use serde_json::json;
+    let mode_enum = r#"package tester;
+public enum Mode { AUTO, MANUAL }
+"#;
+    let config_anno = r#"package tester;
+public @interface Config {
+    public String name() default "";
+    Mode mode() default Mode.AUTO;
+}
+"#;
+    let pkg_helper = r#"package tester;
+class PackageHidden {}
+"#;
+    let sample = r#"package tester;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.Optional;
+import java.util.function.Function;
+
+/**
+ * Leading paragraph.
+ *
+ * Second paragraph without p tag.
+ */
+public class Round4 {
+    private String assignedInCtor;
+    private int period = 5;
+
+    public Round4(String s) {
+        this.assignedInCtor = s;
+    }
+
+    public PackageHidden expose() {
+        return new PackageHidden();
+    }
+
+    /**
+     * @param input
+     * @throws IllegalStateException
+     */
+    @Config(name = "", mode = Mode.AUTO)
+    public String work(String input, Optional<String> maybe, long elapsed) throws Exception {
+        /** dangling */
+        Deque<String> d;
+        d = new ArrayDeque<String>();
+        Function<String, String> f = x -> { return x.trim(); };
+        Integer boxed = Integer.valueOf(42);
+        try {
+            if (elapsed < period * 60 * 1000) {
+                d.add(f.apply(input));
+            }
+        } catch (RuntimeException e) {
+        }
+        try {
+            d.add(String.valueOf(boxed));
+        } catch (RuntimeException ignored) {
+        }
+        StringBuffer buf = new StringBuffer();
+        buf.append(assignedInCtor);
+        buf.append(maybe.get());
+        return buf.toString();
+    }
+
+    public Integer echo(Integer v) {
+        return v.intValue();
+    }
+
+    public String safeOptional(Optional<String> opt) {
+        if (opt.isPresent()) {
+            return opt.get();
+        }
+        return Optional.of("ok").get();
+    }
+}
+"#;
+    let root = tempfile::tempdir()?;
+    let pkg = root.path().join("src/main/java/tester");
+    std::fs::create_dir_all(&pkg)?;
+    std::fs::write(pkg.join("Mode.java"), mode_enum)?;
+    std::fs::write(pkg.join("Config.java"), config_anno)?;
+    std::fs::write(pkg.join("PackageHidden.java"), pkg_helper)?;
+    std::fs::write(pkg.join("Round4.java"), sample)?;
+
+    let engine = Engine::new(&[root.path().into()], Config::default())?;
+    let cfg_res = engine
+        .call(
+            "get_file_problems",
+            json!({"filePath": "src/main/java/tester/Config.java", "errorsOnly": false}),
+            Default::default(),
+        )
+        .await?;
+    let cfg_rows = cfg_res["errors"].as_array().unwrap();
+    assert!(
+        cfg_rows
+            .iter()
+            .any(|d| d["description"] == "Modifier 'public' is redundant for interface members"),
+        "{cfg_rows:?}"
+    );
+
+    let res = engine
+        .call(
+            "get_file_problems",
+            json!({"filePath": "src/main/java/tester/Round4.java", "errorsOnly": false}),
+            Default::default(),
+        )
+        .await?;
+    let rows = res["errors"].as_array().unwrap();
+    let has_desc = |needle: &str| rows.iter().any(|d| d["description"] == needle);
+    // `DefaultAnnotationParam`: `name = ""` IS flagged, `mode = Mode.AUTO` is NOT (`AnnotationUtil.equal`).
+    let default_param_hits: Vec<_> = rows
+        .iter()
+        .filter(|d| d["description"] == "Redundant default parameter value assignment")
+        .collect();
+    assert_eq!(default_param_hits.len(), 1, "{rows:?}");
+    assert!(
+        has_desc("Field 'assignedInCtor' may be 'final'"),
+        "{rows:?}"
+    );
+    assert!(
+        has_desc("Class 'PackageHidden' is exposed outside its defined visibility scope"),
+        "{rows:?}"
+    );
+    assert!(has_desc("Blank line will be ignored"), "{rows:?}");
+    assert!(
+        has_desc("'@param input' tag description is missing"),
+        "{rows:?}"
+    );
+    assert!(has_desc("'@throws' tag description is missing"), "{rows:?}");
+    assert!(has_desc("Dangling Javadoc comment"), "{rows:?}");
+    assert!(
+        has_desc("Explicit type argument String can be replaced with <>"),
+        "{rows:?}"
+    );
+    assert!(
+        has_desc("Statement lambda can be replaced with expression lambda"),
+        "{rows:?}"
+    );
+    assert!(has_desc("Unnecessary boxing"), "{rows:?}");
+    assert!(has_desc("Unnecessary unboxing"), "{rows:?}");
+    assert!(has_desc("Empty 'catch' block"), "{rows:?}");
+    // Only the non-ignored catch block must be flagged.
+    assert_eq!(
+        rows.iter()
+            .filter(|d| d["description"] == "Empty 'catch' block")
+            .count(),
+        1,
+        "{rows:?}"
+    );
+    assert!(
+        has_desc("period * 60 * 1000: integer multiplication implicitly cast to long"),
+        "{rows:?}"
+    );
+    assert!(
+        has_desc("'StringBuffer buf' may be declared as 'StringBuilder'"),
+        "{rows:?}"
+    );
+    assert!(
+        has_desc("'StringBuffer buf' can be replaced with 'String'"),
+        "{rows:?}"
+    );
+    assert!(
+        has_desc("Exception 'java.lang.Exception' is never thrown in the method"),
+        "{rows:?}"
+    );
+    if rivo_toolchain::jdk::java_home().is_some() {
+        let opt_hits: Vec<_> = rows
+            .iter()
+            .filter(|d| d["description"] == "'Optional.get()' without 'isPresent()' check")
+            .collect();
+        assert_eq!(opt_hits.len(), 1, "{rows:?}");
+    }
+
+    // Annotation attribute element: appears in INCOMING_CALLS of `Config.name`,
+    // and must NOT appear in OUTGOING_CALLS of `Round4.work`.
+    let incoming = engine
+        .call(
+            "analyze_calls",
+            json!({
+                "symbolFqn": "tester.Config.name",
+                "analysisKind": "INCOMING_CALLS",
+                "depth": 1
+            }),
+            Default::default(),
+        )
+        .await?;
+    let incoming_str = incoming.as_str().unwrap_or("");
+    assert!(incoming_str.contains("work("), "{incoming_str}");
+
+    let outgoing = engine
+        .call(
+            "analyze_calls",
+            json!({
+                "symbolFqn": "tester.Round4.work",
+                "analysisKind": "OUTGOING_CALLS",
+                "depth": 1
+            }),
+            Default::default(),
+        )
+        .await?;
+    let outgoing_str = outgoing.as_str().unwrap_or("");
+    assert!(!outgoing_str.contains("name()"), "{outgoing_str}");
+    assert!(!outgoing_str.contains("mode()"), "{outgoing_str}");
+    Ok(())
+}

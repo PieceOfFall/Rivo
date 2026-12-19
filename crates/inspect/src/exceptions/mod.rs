@@ -4,7 +4,7 @@ mod handlers;
 mod initialization;
 mod sites;
 
-use crate::{Collector, Severity, flow::children};
+use crate::{Collector, Severity, flow::children, suppression};
 use anyhow::Result;
 use rivo_core::Budget;
 use rivo_java::{Resolver, SymbolId};
@@ -46,6 +46,7 @@ struct Analysis<'a, 'db> {
     abrupt_finally: &'a [usize],
     rethrows: Vec<(&'a str, Vec<String>)>,
     errors: Vec<(usize, String)>,
+    warnings: Vec<(usize, &'static str, String)>,
     unreachable: Vec<Unreachable>,
     steps: usize,
 }
@@ -66,6 +67,7 @@ pub(super) fn check(
         abrupt_finally,
         rethrows: vec![],
         errors: vec![],
+        warnings: vec![],
         unreachable: vec![],
         steps: 0,
     };
@@ -83,6 +85,20 @@ pub(super) fn check(
             analysis.delegate(node, body, &mut effects);
         }
         analysis.visit(body, &mut effects, 0)?;
+        let check_redundant = report
+            .profile
+            .level("RedundantThrows", Severity::Warning)
+            .is_some_and(|s| s >= report.minimum);
+        if check_redundant
+            && !declared.is_empty()
+            && !effects.unknown
+            && matches!(
+                node.kind(),
+                "method_declaration" | "constructor_declaration"
+            )
+        {
+            analysis.redundant_throws(node, &effects, &declared);
+        }
         if analysis
             .r
             .db
@@ -112,6 +128,16 @@ pub(super) fn check(
     }
     for (at, message) in analysis.errors {
         report.add(report.lines.position(at)?, Severity::Error, None, message);
+    }
+    for (at, rule, message) in analysis.warnings {
+        if !suppression::java(node, text, at, rule) {
+            report.add(
+                report.lines.position(at)?,
+                Severity::Warning,
+                Some(rule),
+                message,
+            );
+        }
     }
     Ok(())
 }
@@ -173,6 +199,101 @@ impl<'s> Analysis<'s, '_> {
                 let name = self.r.db.short_signature(self.owner);
                 let class = self.r.db.fqn(class);
                 self.issue(at, format!("'{name}' in '{class}' clashes with '{name}' in '{parent}'; overridden method does not throw '{ty}'"));
+            }
+        }
+    }
+
+    fn redundant_throws(&mut self, node: Node<'_>, effects: &Effects, declared: &[String]) {
+        let sym = self.r.db.symbol(self.owner);
+        if sym.has_flag("abstract") || sym.has_flag("native") {
+            return;
+        }
+        // Entry point `public static void main(String[] args)` and Java serialization hooks.
+        if matches!(
+            sym.name.as_str(),
+            "readObject" | "writeObject" | "readResolve" | "writeReplace" | "readObjectNoData"
+        ) || (sym.name == "main"
+            && sym.has_flag("public")
+            && sym.has_flag("static")
+            && sym.ty == "void"
+            && sym.params.len() == 1)
+        {
+            return;
+        }
+        let Some(list) = children(node).find(|n| n.kind() == "throws") else {
+            return;
+        };
+        let owner_type = self.r.db.owner_type(self.owner);
+        let owner_sym = owner_type.map(|o| self.r.db.symbol(o));
+        let can_be_overridden = node.kind() == "method_declaration"
+            && !sym.has_flag("private")
+            && !sym.has_flag("static")
+            && !sym.has_flag("final")
+            && owner_sym.is_some_and(|c| !c.has_flag("final") && !c.is_anonymous());
+        let is_remote_owner = owner_type.is_some_and(|o| {
+            let fqn = self.r.db.fqn(o);
+            self.r
+                .exception_is_a(self.owner.file, &fqn, "java.rmi.Remote")
+                == Some(true)
+        });
+        let overrides: Vec<SymbolId> = if can_be_overridden {
+            self.r
+                .db
+                .named(&sym.name)
+                .iter()
+                .copied()
+                .filter(|&other| other != self.owner && self.r.overrides(other, self.owner))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // Conservatively skip if this method has many project callers and we haven't
+        // checked whether a caller explicitly catches this exception type.
+        let caller_count = self.r.db.references_named(&sym.name).len();
+        for (n, ty) in children(list).zip(declared) {
+            let at = n.start_byte();
+            if !self.checked(ty) || self.subtype(ty, "Throwable") != Some(true) {
+                continue;
+            }
+            if ty == "java.rmi.RemoteException" && is_remote_owner {
+                continue;
+            }
+            // Skip if any site in the method body throws a subtype (or unknown relation) of `ty`.
+            let thrown_in_body = effects.sites.iter().any(|site| {
+                site.types
+                    .iter()
+                    .any(|t| self.subtype(t, ty) != Some(false))
+            });
+            if thrown_in_body {
+                continue;
+            }
+            // Skip if any overriding method in the project declares a subtype of `ty`.
+            let thrown_in_overrider = overrides.iter().any(|&overrider| {
+                self.r
+                    .declared_exceptions(overrider)
+                    .iter()
+                    .any(|t| self.subtype(t, ty) != Some(false))
+            });
+            if thrown_in_overrider {
+                continue;
+            }
+            // For non-general exceptions on widely-called methods, avoid false positives when
+            // callers might explicitly catch the declared exception.
+            let is_general = matches!(ty.as_str(), "java.lang.Exception" | "java.lang.Throwable");
+            if !is_general && caller_count > 32 {
+                continue;
+            }
+            let kind_word = if node.kind() == "constructor_declaration" {
+                "constructor"
+            } else {
+                "method"
+            };
+            if self.warnings.len() < 1000 {
+                self.warnings.push((
+                    at,
+                    "RedundantThrows",
+                    format!("Exception '{ty}' is never thrown in the {kind_word}"),
+                ));
             }
         }
     }

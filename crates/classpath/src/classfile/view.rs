@@ -51,6 +51,7 @@ pub(crate) struct Method<'a> {
     pub constant: Option<usize>,
     pub variables: Vec<(usize, &'a str)>,
     pub code: Option<&'a [u8]>,
+    pub annotation_default: Option<&'a [u8]>,
     pub(super) handlers: &'a [u8],
     pub copies: Option<super::finally::Copies>,
 }
@@ -280,6 +281,7 @@ impl<'a> Details<'a> {
     ) -> Result<()> {
         let mut method = Method {
             constant: attributes.constant,
+            annotation_default: attributes.annotation_default,
             ..Default::default()
         };
         if self.pass == Pass::Declarations

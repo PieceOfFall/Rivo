@@ -117,14 +117,20 @@ impl Lookup<'_> {
                 }
             }
         } else {
-            let fqn = header.name.replace(['/', '$'], ".");
+            let fqn = if nested {
+                header.name.replace(['/', '$'], ".")
+            } else {
+                header.name.replace('/', ".")
+            };
             let (name, qualified) = if local {
                 let Some((_, name)) = info.local else {
                     return Ok(());
                 };
                 (name, name)
-            } else {
+            } else if nested {
                 (fqn.rsplit('.').next().unwrap_or(&fqn), fqn.as_str())
+            } else {
+                (jvm, fqn.as_str())
             };
             if let Some(rank) = self.query.type_match(
                 name,

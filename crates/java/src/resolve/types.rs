@@ -144,6 +144,36 @@ impl Resolver<'_> {
         if text.starts_with("? super ") || text == "*" {
             return Ok(Ty::named("Object"));
         }
+        // Multi-catch union type (JLS §14.20): compute least upper bound among
+        // exception branches so calls like `new RuntimeException(e)` or `e.getCause()`
+        // bind cleanly.
+        if text.contains('|') {
+            let release = self.db.release(file);
+            let mut all_exception = true;
+            let mut saw_any = false;
+            for part in text.split('|').map(str::trim).filter(|s| !s.is_empty()) {
+                saw_any = true;
+                let branch = self.parse_ty(file, owner, part, bindings, at, depth + 1)?;
+                let name = if branch.name.contains('.') {
+                    branch.name.clone()
+                } else {
+                    format!("java.lang.{}", branch.name)
+                };
+                if rivo_java_se::reference_assignable(&name, "java.lang.Exception", release)
+                    != Some(true)
+                {
+                    all_exception = false;
+                }
+            }
+            if saw_any {
+                let lub = if all_exception {
+                    "java.lang.Exception"
+                } else {
+                    "java.lang.Throwable"
+                };
+                return self.parse_ty(file, owner, lub, bindings, at, depth + 1);
+            }
+        }
         let mut dims = 0;
         if let Some(t) = text.strip_suffix("...") {
             dims += 1;
@@ -271,6 +301,15 @@ impl Resolver<'_> {
                 out.push((class, ty, rank));
             }
             level = next;
+        }
+        if let Some((first, _, _)) = out.first()
+            && self.db.symbol(*first).kind != rivo_syntax::Kind::Interface
+            && out.len() < 64
+            && let [object] = self.db.types_named("java.lang.Object")
+            && !out.iter().any(|(c, _, _)| *c == *object)
+        {
+            let rank = out.last().map_or(1, |(_, _, r)| r + 1);
+            out.push((*object, Ty::named("Object"), rank));
         }
         out
     }

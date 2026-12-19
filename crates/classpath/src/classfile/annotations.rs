@@ -26,6 +26,7 @@ pub(super) struct Attributes<'a> {
     pub enclosing: Option<u16>,
     pub nested: Option<&'a [u8]>,
     pub bootstrap: Option<&'a [u8]>,
+    pub annotation_default: Option<&'a [u8]>,
 }
 
 impl<'a> Reader<'a> {
@@ -58,6 +59,7 @@ impl<'a> Reader<'a> {
                 }
                 Some("InnerClasses") => result.nested = Some(value),
                 Some("BootstrapMethods") => result.bootstrap = Some(value),
+                Some("AnnotationDefault") if capture => result.annotation_default = Some(value),
                 Some("Deprecated") if capture && size == 0 => {
                     result.annotations.push(Record::Deprecated)
                 }

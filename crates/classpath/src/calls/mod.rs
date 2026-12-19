@@ -2,6 +2,7 @@
 //! lifetime is one query. The archive catalog caches only declaration units.
 
 mod attachment;
+mod library_overrides;
 mod platform;
 mod scope;
 mod selection;

@@ -174,6 +174,11 @@ impl<'a> Resolver<'a> {
             && self.platform_type(&ty)
     }
 
+    pub fn expr_type_name(&mut self, file: u32, at: u32, value: &Expr) -> Option<String> {
+        let ty = self.expr_ty_at(file, None, value, at);
+        (!ty.unknown()).then(|| ty.display())
+    }
+
     pub fn inferred_type(&mut self, id: RefId) -> Option<String> {
         let ty = self.resolve(id).ty;
         (!ty.unknown()).then(|| ty.display())

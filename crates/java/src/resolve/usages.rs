@@ -316,6 +316,15 @@ impl Resolver<'_> {
                 }) = self.definition(reference)
                 {
                     let k = db.symbol(symbol).kind;
+                    // Annotation attribute assignments (`@Ann(attr = ...)`) are incoming
+                    // references to the annotation element, never outgoing method calls.
+                    if matches!(r.receiver, rivo_syntax::Expr::Typed(_))
+                        && db
+                            .owner_type(symbol)
+                            .is_some_and(|o| db.symbol(o).kind == Kind::Annotation)
+                    {
+                        continue;
+                    }
                     if idea_compat
                         && r.kind == UseKind::New
                         && k == Kind::Interface

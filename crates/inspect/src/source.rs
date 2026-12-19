@@ -72,6 +72,7 @@ impl Collector<'_> {
         text: &str,
         level: Option<u16>,
         project_files: usize,
+        classpath: &rivo_classpath::CheckClasspath,
     ) -> Result<()> {
         let unit = db.unit(file);
         for d in &unit.diagnostics {
@@ -258,7 +259,23 @@ impl Collector<'_> {
         }
         if let Some(tree) = tree {
             self.library_usage(&mut resolver, file, text, tree.root_node(), project_files)?;
-            self.check_tree(&mut resolver, file, text, level, tree.root_node())?;
+            self.check_tree(
+                &mut resolver,
+                classpath,
+                file,
+                text,
+                level,
+                tree.root_node(),
+            )?;
+            crate::nullability::check_overrides(
+                self,
+                &resolver,
+                classpath,
+                file,
+                tree.root_node(),
+                text,
+            )?;
+            crate::style::boolean::check(self, &mut resolver, file, tree.root_node(), text)?;
             self.unused_declarations(&mut resolver, file, level, tree.root_node(), text)?;
         }
         Ok(())
@@ -302,6 +319,7 @@ impl Collector<'_> {
     fn check_tree(
         &mut self,
         r: &mut Resolver<'_>,
+        classpath: &rivo_classpath::CheckClasspath,
         file: u32,
         text: &str,
         level: Option<u16>,
@@ -310,7 +328,7 @@ impl Collector<'_> {
         let unit = r.db.unit(file);
         let results = self.result_check_enabled();
         let containers = crate::containers::enabled(self);
-        let style = crate::style::Checks::new(self, text);
+        let mut style = crate::style::Checks::new(self, text, level);
         let level = level.filter(|&v| v < crate::language::LATEST_FEATURE);
         let console = crate::console::enabled(self) && text.contains("print");
         let mut stack = vec![(root, None)];
@@ -321,8 +339,8 @@ impl Collector<'_> {
             }
             steps += 1;
             let kind = node.kind();
-            if let Some(checks) = &style {
-                checks.visit(self, r, file, node, kind, text)?;
+            if let Some(checks) = &mut style {
+                checks.visit(self, r, classpath, file, node, kind, text)?;
             }
             if let Some(v) = level {
                 self.feature(r.db, node, kind, text, v)?;

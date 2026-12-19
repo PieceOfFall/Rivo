@@ -17,6 +17,7 @@ pub(super) struct Visibility<'a> {
     platform: Option<super::platform::Session>,
     compiler: Option<CheckClasspath>,
     decisions: HashMap<(u32, u32), bool>,
+    lib_targets: Vec<super::library_overrides::LibMethod>,
 }
 
 impl<'a> Visibility<'a> {
@@ -36,6 +37,7 @@ impl<'a> Visibility<'a> {
             compiler: None,
             platform: None,
             decisions: HashMap::new(),
+            lib_targets: Vec::new(),
         }
     }
 
@@ -54,63 +56,113 @@ impl rivo_java::CallProvider for Visibility<'_> {
         key: CallKey,
         direction: Direction,
     ) -> Result<Vec<ExternalCall>> {
+        use super::library_overrides::{self, LIB_KEY_BIT};
         use super::platform::Query;
-        let mut query = Query::Member(key);
-        if let CallKey::Symbol(id) = key {
-            let method = db.symbol(id);
-            let Some(prefix) = &self.sdk else {
+        if direction == Direction::Outgoing
+            && let CallKey::External(k) = key
+            && k & (1 << 31 | 1 << 30) == 0
+            && k & LIB_KEY_BIT != 0
+        {
+            let idx = (k & !LIB_KEY_BIT) as usize;
+            let Some(target) = self.lib_targets.get(idx).cloned() else {
                 return Ok(vec![]);
             };
+            let catalog = self.libraries.index(self.project, self.budget)?;
+            return library_overrides::search(
+                &catalog,
+                self.project,
+                &target,
+                &mut self.lib_targets,
+                self.budget,
+            );
+        }
+        let mut query = Query::Member(key);
+        let mut run_platform = true;
+        let mut lib_target = None;
+        if let CallKey::Symbol(id) = key {
+            let method = db.symbol(id);
             if method.kind != Kind::Method {
                 return Ok(vec![]);
             }
-            let sdk = |m: SymbolId| m.file >= self.files && db.path(m.file).starts_with(prefix);
-            if !sdk(id) {
-                if direction != Direction::Incoming
-                    || method.has_flag("static")
-                    || method.has_flag("private")
-                    || db.files.len() <= self.files as usize
-                {
-                    return Ok(vec![]);
-                }
-                let r = rivo_java::Resolver::new(db);
-                let mut contracts = Vec::new();
-                for (i, &candidate) in db.named(&method.name).iter().enumerate() {
-                    if i % 256 == 0 {
-                        self.budget.check()?;
-                    }
-                    if sdk(candidate) && r.overrides(id, candidate) {
-                        contracts.push(candidate);
-                    }
-                }
-                if contracts.is_empty() {
-                    return Ok(vec![]);
-                }
-                query = Query::Contracts(contracts);
-            }
-            if direction == Direction::Outgoing
+            let is_non_overridable = direction == Direction::Outgoing
                 && (["private", "static", "final"]
                     .iter()
                     .any(|flag| method.has_flag(flag))
                     || db
                         .owner_type(id)
-                        .is_some_and(|owner| db.symbol(owner).has_flag("final")))
-            {
+                        .is_some_and(|owner| db.symbol(owner).has_flag("final")));
+            if is_non_overridable {
                 return Ok(vec![]);
             }
+            let sdk = |m: SymbolId| {
+                self.sdk.as_ref().is_some_and(|prefix| {
+                    m.file >= self.files && db.path(m.file).starts_with(prefix)
+                })
+            };
+            if direction == Direction::Outgoing {
+                let catalog = self.libraries.index(self.project, self.budget)?;
+                lib_target = library_overrides::target_from_symbol(db, &catalog, id);
+            }
+            if !sdk(id) {
+                if direction != Direction::Incoming
+                    || method.has_flag("static")
+                    || method.has_flag("private")
+                    || db.files.len() <= self.files as usize
+                    || self.sdk.is_none()
+                {
+                    run_platform = false;
+                } else {
+                    let r = rivo_java::Resolver::new(db);
+                    let mut contracts = Vec::new();
+                    for (i, &candidate) in db.named(&method.name).iter().enumerate() {
+                        if i % 256 == 0 {
+                            self.budget.check()?;
+                        }
+                        if sdk(candidate) && r.overrides(id, candidate) {
+                            contracts.push(candidate);
+                        }
+                    }
+                    if contracts.is_empty() {
+                        run_platform = false;
+                    } else {
+                        query = Query::Contracts(contracts);
+                    }
+                }
+            } else if self.sdk.is_none() {
+                run_platform = false;
+            }
         }
-        if self.platform.is_none() {
-            self.platform = Some(super::platform::Session::new(
-                self.libraries,
-                self.project,
+        let mut out = if run_platform {
+            if self.platform.is_none() {
+                self.platform = Some(super::platform::Session::new(
+                    self.libraries,
+                    self.project,
+                    direction,
+                    self.budget,
+                )?);
+            }
+            self.platform.as_ref().unwrap().related(
+                db,
+                query,
                 direction,
+                self.project,
                 self.budget,
-            )?);
+            )?
+        } else {
+            Vec::new()
+        };
+        if let Some(target) = lib_target {
+            let catalog = self.libraries.index(self.project, self.budget)?;
+            let lib_calls = library_overrides::search(
+                &catalog,
+                self.project,
+                &target,
+                &mut self.lib_targets,
+                self.budget,
+            )?;
+            out.extend(lib_calls);
         }
-        self.platform
-            .as_ref()
-            .unwrap()
-            .related(db, query, direction, self.project, self.budget)
+        Ok(out)
     }
 
     fn visible(&mut self, db: &Snapshot, a: SymbolId, b: SymbolId) -> Result<bool> {

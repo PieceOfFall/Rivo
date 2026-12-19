@@ -330,3 +330,152 @@ class RepoTest {
     assert!(tree.contains("test()"), "{calls}");
     Ok(())
 }
+
+#[tokio::test]
+async fn quick_docs_infer_contracts_not_null_params_br_empty_return_and_jdk_supers() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fs::create_dir(root.path().join(".idea"))?;
+    fs::write(
+        root.path().join(".idea/misc.xml"),
+        r#"<project><component name="ProjectRootManager" languageLevel="JDK_17" project-jdk-name="jdk17" project-jdk-type="JavaSDK"/></project>"#,
+    )?;
+    fs::write(
+        root.path().join("Sample.java"),
+        r#"package demo;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+
+public class Sample implements InvocationHandler {
+    /**
+     * Line one<br>
+     * Line two<br>
+     *
+     * @return
+     */
+    public static Sample create() {
+        return create("ok");
+    }
+
+    public static Sample create(String label) {
+        return new Sample();
+    }
+
+    public static Sample maybeCreate(Object input) {
+        if (input == null) {
+            return null;
+        }
+        return new Sample();
+    }
+
+    public String describe(Object target, String extra) {
+        String s = target.toString();
+        if (s.isEmpty()) {
+            return extra;
+        }
+        return s;
+    }
+
+    @Override
+    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        return null;
+    }
+}
+"#,
+    )?;
+    let engine = Engine::new(&[root.path().into()], Config::default())?;
+    let call_doc = |line, col| {
+        engine.call(
+            "get_symbol_info",
+            json!({"filePath":"Sample.java","line":line,"column":col}),
+            Default::default(),
+        )
+    };
+    let create = call_doc(12, 26).await?;
+    let cdoc = create["documentation"].as_str().unwrap();
+    assert!(cdoc.contains("_@Contract(\" -> new\")_"), "{cdoc}");
+    assert!(cdoc.contains("_@NotNull_"), "{cdoc}");
+    assert!(cdoc.contains("Line one\nLine two"), "{cdoc}");
+    assert!(!cdoc.contains("Line one\n\nLine two"), "{cdoc}");
+    assert!(cdoc.contains("| \nReturns:\n | \n |"), "{cdoc}");
+
+    let maybe = call_doc(20, 26).await?;
+    let mdoc = maybe["documentation"].as_str().unwrap();
+    assert!(
+        mdoc.contains("_@Contract(\"null -> null; !null -> new\")_"),
+        "{mdoc}"
+    );
+    assert!(!mdoc.contains("_@NotNull_"), "{mdoc}");
+
+    let desc = call_doc(27, 19).await?;
+    let ddoc = desc["documentation"].as_str().unwrap();
+    assert_eq!(ddoc.matches("_@NotNull_").count(), 1, "{ddoc}");
+
+    if rivo_toolchain::jdk::java_home().is_some() {
+        let inv = call_doc(36, 19).await?;
+        let idoc = inv["documentation"].as_str().unwrap();
+        assert!(idoc.contains("Specified by:"), "{idoc}");
+        assert!(
+            idoc.contains("java.lang.reflect.InvocationHandler#invoke(java.lang.Object, java.lang.reflect.Method, java.lang.Object[])"),
+            "{idoc}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn quick_docs_infer_purity_guarded_return_field_doc_and_unresolved_links() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fs::write(
+        root.path().join("Purity.java"),
+        r#"package demo;
+import java.util.Collection;
+
+public final class Purity {
+    /**
+     * Error detail referencing {@link MissingType#getDetail()}.
+     *
+     * Plain blank line ignored.
+     */
+    private String detail;
+
+    public String getDetail() {
+        return detail;
+    }
+
+    public static <T extends CharSequence> T findMatch(Collection<T> items, int len) {
+        for (T item : items) {
+            if (item.length() == len) {
+                return item;
+            }
+        }
+        throw new IllegalArgumentException();
+    }
+}
+"#,
+    )?;
+    let engine = Engine::new(&[root.path().into()], Config::default())?;
+    let call_doc = |line, column| {
+        engine.call(
+            "get_symbol_info",
+            json!({"filePath":"Purity.java","line":line,"column":column}),
+            Default::default(),
+        )
+    };
+
+    let getter = call_doc(12, 19).await?;
+    let gdoc = getter["documentation"].as_str().unwrap();
+    assert!(gdoc.contains("_@Contract(pure = true)_"), "{gdoc}");
+    assert!(gdoc.contains("From field:"), "{gdoc}");
+    assert!(gdoc.contains("MissingType.getDetail()"), "{gdoc}");
+    assert!(!gdoc.contains("`MissingType.getDetail()`"), "{gdoc}");
+    assert!(
+        gdoc.contains("MissingType.getDetail(). Plain blank line ignored."),
+        "{gdoc}"
+    );
+
+    let finder = call_doc(16, 46).await?;
+    let fdoc = finder["documentation"].as_str().unwrap();
+    // Both return type (dereferenced `item.length()` in enclosing `if`) and `items` param are `@NotNull`.
+    assert_eq!(fdoc.matches("_@NotNull_").count(), 2, "{fdoc}");
+    Ok(())
+}

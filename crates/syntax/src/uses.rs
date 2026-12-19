@@ -75,6 +75,19 @@ pub fn record(x: &mut Extractor<'_>, n: Node<'_>, owner: Option<u32>) {
                 UseKind::Value
             }
             "annotation" | "marker_annotation" | "user_type" => UseKind::Type,
+            "element_value_pair" if field(p, "key") == Some(n) => {
+                let Some(ann) = p
+                    .parent()
+                    .filter(|list| list.kind() == "annotation_argument_list")
+                    .and_then(|list| list.parent())
+                    .filter(|ann| ann.kind() == "annotation")
+                    .and_then(|ann| field(ann, "name"))
+                else {
+                    return;
+                };
+                receiver = Expr::Typed(x.text(ann).into());
+                UseKind::Call
+            }
             "scoped_identifier" => {
                 let (target, outer) = qualifier(x, n, p);
                 if !outer
@@ -378,10 +391,10 @@ fn bounded_expression(
                             "void" => "Void",
                             other => other,
                         };
-                        return Expr::Typed(format!("Class<{arg}>").into());
+                        return Expr::Typed(format!("java.lang.Class<{arg}>").into());
                     }
                 }
-                "Class"
+                "java.lang.Class"
             }
             "lambda_expression" | "lambda_literal" => {
                 return Expr::Functional(n.start_byte() as u32);

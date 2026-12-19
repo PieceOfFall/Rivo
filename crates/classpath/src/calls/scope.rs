@@ -214,23 +214,72 @@ impl Seed {
             budget.check()?;
             let site = db.reference(id);
             let unit = db.unit(id.file);
-            if let Some(method) = r.api_method(id, db.release(id.file)) {
-                result.insert(method.owner);
-            }
             let ty = if site.kind == UseKind::New {
                 result.insert("java.lang.Object".into());
                 r.inferred_type(id)
             } else {
                 r.receiver_type(id)
             };
+            if let Some(method) = r.api_method(id, db.release(id.file)) {
+                if let Some(ref raw_ty) = ty {
+                    let raw_base = raw_ty.split(['<', '[']).next().unwrap_or(raw_ty);
+                    let qualified_base = if raw_base.contains('.') {
+                        Some(raw_base.to_owned())
+                    } else {
+                        qualify(catalog, unit, raw_base).into_iter().next()
+                    };
+                    if let Some(base_fqn) = qualified_base {
+                        incoming::sdk_path(
+                            &mut result,
+                            &base_fqn,
+                            &method.owner,
+                            db.release(id.file),
+                            budget,
+                        )?;
+                    }
+                }
+                result.insert(method.owner);
+            }
             if let Some(ty) = ty {
                 let base = ty.split(['<', '[']).next().unwrap_or(&ty);
-                if site.kind == UseKind::New
-                    && let [owner] = db.types_named(base)
-                {
-                    constructors.insert(*owner);
-                }
-                if db.types_named(base).is_empty() {
+                let resolved_owner = match db.types_named(base) {
+                    [owner] => Some(*owner),
+                    [] if !base.contains('.') => {
+                        match db.types_named(&format!("java.lang.{base}")) {
+                            [owner] => Some(*owner),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(owner) = resolved_owner {
+                    if site.kind == UseKind::New {
+                        constructors.insert(owner);
+                    } else if r.definition(id).is_none() {
+                        // A library type loaded by CheckClasspath (e.g. Spring's
+                        // Page -> Slice -> Streamable) can inherit from a JDK
+                        // supertype (java.lang.Iterable) omitted from the
+                        // check-classpath overlay. Pull missing supertypes into
+                        // the call scope so inherited calls resolve.
+                        let mut walk = VecDeque::from([owner]);
+                        let mut visited = BTreeSet::new();
+                        while let Some(cur) = walk.pop_front() {
+                            if !visited.insert(cur) || visited.len() > super::MAX_CLASSES {
+                                continue;
+                            }
+                            for parent in &db.symbol(cur).parents {
+                                let name = r.type_name(cur, parent);
+                                for full in qualify(catalog, db.unit(cur.file), &name) {
+                                    if let [ty] = db.types_named(&full) {
+                                        walk.push_back(*ty);
+                                    } else {
+                                        result.insert(full);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
                     // The declared type of a field or result is resolved in
                     // the declaring unit. For example System.out inherits its
                     // java.io.* import from System.java, not the user's file.

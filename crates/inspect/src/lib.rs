@@ -189,6 +189,7 @@ impl<'a> Analyzer<'a> {
             (self.project.text(path)?, None)
         };
         let mut report = Collector {
+            project: self.project,
             problems: vec![],
             comments: None,
             lines: Lines::new(&text),
@@ -213,7 +214,7 @@ impl<'a> Analyzer<'a> {
                 .and_then(|module| module.java_version_for(Path::new(path)))
                 .and_then(rivo_toolchain::jdk::version)
                 .or(self.sdk);
-            report.source(&db, file, &text, level, project_files)?;
+            report.source(&db, file, &text, level, project_files, classpath)?;
             if let Some(v @ 8..=24) = level {
                 report.platform(&db, file, v, &self.libraries.platform)?;
             }
@@ -267,6 +268,7 @@ impl<'a> Analyzer<'a> {
     }
 }
 struct Collector<'a> {
+    project: &'a Project,
     lines: Lines<'a>,
     comments: Option<suppression::Comments>,
     profile: &'a Profile,

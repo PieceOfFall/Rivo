@@ -13,7 +13,9 @@ use std::{
     path::Path,
 };
 
-use crate::documentation::{NBSP, code_link, inferred, type_link};
+use crate::documentation::{ExternalSuperMethod, NBSP, code_link, inferred, type_link};
+
+pub type ExternalSuperLookup<'a> = &'a dyn Fn(&[String], &str, usize) -> Vec<ExternalSuperMethod>;
 
 struct Doc<'a> {
     db: &'a Snapshot,
@@ -24,9 +26,12 @@ struct Doc<'a> {
     budget: &'a Budget,
     library: &'a dyn Fn(&Unit, &str) -> Option<String>,
     is_documented: &'a dyn Fn(&Unit, &str) -> Option<bool>,
+    external_supers: ExternalSuperLookup<'a>,
+    in_file_scope: &'a dyn Fn(&str) -> bool,
 }
 
 impl Snapshot {
+    #[allow(clippy::too_many_arguments)]
     pub fn java_info(
         &self,
         project: &Project,
@@ -35,6 +40,8 @@ impl Snapshot {
         budget: &Budget,
         library: &dyn Fn(&Unit, &str) -> Option<String>,
         is_documented: &dyn Fn(&Unit, &str) -> Option<bool>,
+        external_supers: ExternalSuperLookup<'_>,
+        in_file_scope: &dyn Fn(&str) -> bool,
     ) -> Result<Value> {
         let source = &self.files[d.symbol.file as usize];
         let text = source.checked_text(project)?;
@@ -59,6 +66,8 @@ impl Snapshot {
             budget,
             library,
             is_documented,
+            external_supers,
+            in_file_scope,
         };
         let markdown = doc.render(d.parameter)?;
         ensure!(markdown.len() <= 1_048_576, "Documentation exceeds 1 MiB");
@@ -292,9 +301,52 @@ impl Doc<'_> {
             }
         } else if symbol.kind.callable() {
             self.write_annotations(&mut text, &symbol.annotations, true);
-            let required = self.non_null_parameter()?;
-            if required.is_some() {
-                text.push_str(&format!("{}{NBSP}\n", inferred("NotNull")));
+            let inferred_info = self.infer_method()?;
+            match (&inferred_info.contract, inferred_info.pure) {
+                (Some(contract), true) => {
+                    let args = format!("(value = \"{contract}\",{NBSP}pure = true)");
+                    text.push_str(&format!(
+                        "{}{NBSP}\n",
+                        self.inferred_ann(
+                            "org.jetbrains.annotations.Contract",
+                            "Contract",
+                            Some(&args)
+                        )
+                    ));
+                }
+                (Some(contract), false) => {
+                    let args = format!("(\"{contract}\")");
+                    text.push_str(&format!(
+                        "{}{NBSP}\n",
+                        self.inferred_ann(
+                            "org.jetbrains.annotations.Contract",
+                            "Contract",
+                            Some(&args)
+                        )
+                    ));
+                }
+                (None, true) => {
+                    text.push_str(&format!(
+                        "{}{NBSP}\n",
+                        self.inferred_ann(
+                            "org.jetbrains.annotations.Contract",
+                            "Contract",
+                            Some("(pure = true)")
+                        )
+                    ));
+                }
+                (None, false) => {}
+            }
+            if inferred_info.return_not_null {
+                text.push_str(&format!(
+                    "{}{NBSP}\n",
+                    self.inferred_ann("org.jetbrains.annotations.NotNull", "NotNull", None)
+                ));
+            } else if inferred_info.return_nullable {
+                text.push_str(&format!(
+                    "{}{NBSP}\n",
+                    self.inferred_ann("org.jetbrains.annotations.Nullable", "Nullable", None)
+                ));
             }
             if !flags.is_empty() {
                 text.push_str(&flags);
@@ -321,8 +373,17 @@ impl Doc<'_> {
                 text.push('\n');
                 text.push_str(&indent);
                 self.write_annotations(&mut text, unit.parameter_annotations(p), false);
-                if required == Some(n) {
-                    text.push_str(&inferred("NotNull"));
+                if inferred_info
+                    .not_null_params
+                    .get(n)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    text.push_str(&self.inferred_ann(
+                        "org.jetbrains.annotations.NotNull",
+                        "NotNull",
+                        None,
+                    ));
                     text.push(NBSP);
                 }
                 text.push_str(&self.ty(&p.ty));
@@ -357,6 +418,15 @@ impl Doc<'_> {
         }
         text.push_str(&comment.render(self));
         Ok(text)
+    }
+
+    fn inferred_ann(&self, fqn: &str, simple: &str, args: Option<&str>) -> String {
+        let head = if (self.in_file_scope)(fqn) {
+            type_link(simple, fqn)
+        } else {
+            simple.to_owned()
+        };
+        inferred(&format!("{head}{}", args.unwrap_or("")))
     }
 
     fn format_type_params(&self, symbol: &rivo_syntax::Symbol) -> String {

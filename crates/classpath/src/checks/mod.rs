@@ -51,6 +51,78 @@ impl CheckClasspath {
         &self.model
     }
 
+    /// Read JVMS 4.7.22 `AnnotationDefault` values for a compiled `@interface`
+    /// on the active module's classpath.
+    pub fn annotation_defaults(&self, fqn: &str, budget: &Budget) -> Result<Vec<(String, String)>> {
+        let Some(index) = self.active() else {
+            return Ok(Vec::new());
+        };
+        let Some(loc) = index.locate(fqn) else {
+            return Ok(Vec::new());
+        };
+        if !loc.binary() {
+            return Ok(Vec::new());
+        }
+        let bytes = index.archives.content(&loc, budget)?;
+        let Ok((_, members, details)) = crate::classfile::view::parse(&bytes) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for (member, info) in members.iter().zip(&details.members) {
+            if let Some(raw) = info.annotation_default
+                && let Ok(val) = details.display_default(raw)
+            {
+                out.push((member.name.to_owned(), val));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Check whether `package-info.class` in the same archive root as `type_fqn`
+    /// carries a container non-null annotation such as JSpecify `@NullMarked` or
+    /// Spring `@NonNullApi`, returning the presentable annotation simple name.
+    pub fn package_nullability(&self, type_fqn: &str, budget: &Budget) -> Result<Option<String>> {
+        let Some(index) = self.active() else {
+            return Ok(None);
+        };
+        let Some(loc) = index.locate(type_fqn) else {
+            return Ok(None);
+        };
+        if !loc.binary() {
+            return Ok(None);
+        }
+        let pkg_entry = match loc.entry.rsplit_once('/') {
+            Some((dir, _)) => format!("{dir}/package-info.class"),
+            None => "package-info.class".into(),
+        };
+        let pkg_loc = crate::archive::Location {
+            root: loc.root,
+            entry: pkg_entry,
+        };
+        let Ok(bytes) = index.archives.content(&pkg_loc, budget) else {
+            return Ok(None);
+        };
+        let Ok((_, _, details)) = crate::classfile::view::parse(&bytes) else {
+            return Ok(None);
+        };
+        let mut expanded = 0usize;
+        let Ok(attrs) = details.presentation(None, rivo_syntax::Kind::Class, 0, &mut expanded)
+        else {
+            return Ok(None);
+        };
+        for attr in attrs.declarations(None) {
+            match attr.name.as_str() {
+                "org.jspecify.annotations.NullMarked" => return Ok(Some("NullMarked".into())),
+                "org.springframework.lang.NonNullApi" => return Ok(Some("NonNullApi".into())),
+                "javax.annotation.ParametersAreNonnullByDefault" => {
+                    return Ok(Some("ParametersAreNonnullByDefault".into()));
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
     pub fn for_file(
         &mut self,
         project: &Project,
