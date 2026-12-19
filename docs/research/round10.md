@@ -47,3 +47,13 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 方法和构造器以名字为位置。record 的规范构造器如果只有隐式声明则定位 record 名，有显式或紧凑构造器则定位构造器名。反向检查 `SafeVarargsOnNonReifiableTypeInspection` 的实际短名含 Non，位置是参数类型。它只在 `GenericsUtil.isSafeVarargsNoOverridingCondition` 成立时检查带注解的可具体化元素类型，private 方法从 Java 9 开始符合该条件。原实现按少数类名识别类型，且在没有修饰符时提前返回。
 
 公开测试暴露了更早的分歧。合法的 `(names) = null` 和 `((names)) = null` 被 tree-sitter-java 当作错误，导致整份文件不再执行检查。在已有的二次解析入口中，仅当首次解析有错、左侧子树完整且为可赋值变量时，暂时用等宽空格屏蔽外层括号。只有全文件无语法错误才采纳，源码、换行和位置不变。单测覆盖字段、数组、非 ASCII 名字、字符串和非法左值。三组[公开回归](../../crates/engine/tests/analysis/java_inspections/varargs.rs)已通过。
+
+### 父类文件的依赖范围
+
+第一轮增量逐条比较发现 Jackson 有 6 条原本命中的 protected 诊断丢失。上述 `isHierarchyResolved` 要求可解析完整父类型链。跟踪第一次解析失败的位置可见，一个源文件的父类在另一个源文件中导入的二进制接口没有载入当前检查。显式导入保留了限定名却缺声明，星号导入还缺少库名称供候选选择。独立项目分离子类、父类及只提供字节码的库，用显式导入、星号导入和真正缺失的父类分别验证。检查应在活动模块库内按各层声明自己的导入解析，沿源文件父类型到达二进制边界后再沿用既有的库签名遍历。
+
+### 声明和使用位置的解析范围
+
+* `PsiClassImplUtil.getSuperTypes` 收集 extends 和 implements，必要时补 Object。`IncompleteModelUtil.isHierarchyResolved` 对每一条边执行 `PsiClassType.resolve` 并继续访问已解析的父类。`PsiClassReferenceType.resolveGenerics` 使用该引用的 advancedResolve。`PsiJavaCodeReferenceElementImpl.resolve` 将引用所在文件交给 `ClassResolverProcessor`，由 `PsiScopesUtil.resolveAndWalk` 访问词法声明和 `PsiJavaFileBaseImpl` 的导入。两个可访问的星号导入同名时不能随意选中其中之一。显式导入相对星号导入优先。
+* `JavaResolveScopeProvider`（`fd11dec28f82`）按文件所属模块和 TestSourcesFilter 选择 moduleWithDependenciesAndLibrariesScope。`PsiSuperMethodImplUtil.getHierarchicalMethodSignature` 以被检查方法的 resolveScope 为键。`ScopedClassHierarchy` 递归时经 `TypeCorrector`、`PsiSuperMethodUtil.correctClassByScope`（`7c83ea6712c7`）和 isInScope 检查父类。父类能解析自身的非导出依赖时，层次仍完整，但该依赖上的方法在子模块不可见。测试目录的依赖也不能用于补全生产目录父类自身的未解析引用。
+* 用独立 IDEA 工程分别验证双星号歧义、显式导入、同包遮蔽、全名、生产与测试目录、无依赖的兄弟模块、导出和未导出库，以及未导出的源模块。第一份 iml 用项目根宏指向模块目录外的 JAR，IDEA 没能解析父类。改用模块相对路径，额外检查每个父文件的诊断，固定可解析与不可解析两类对照。

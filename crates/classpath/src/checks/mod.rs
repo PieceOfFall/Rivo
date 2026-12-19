@@ -1,6 +1,8 @@
 //! Read-only Java compilation context. The project snapshot stays available
 //! to search and refactoring unchanged, including during a multi-file check.
 mod directory;
+mod hierarchy;
+pub use hierarchy::MemberHierarchy;
 pub(super) mod index;
 pub(super) use index::Cache;
 mod paths;
@@ -22,6 +24,7 @@ pub struct CheckClasspath {
     model: ProjectModel,
     imported: Option<gradle::Model>,
     last: Option<Selection>,
+    ancestors: hierarchy::Ancestors,
     nonnull_cache:
         std::cell::RefCell<std::collections::HashMap<(String, String, String, usize), bool>>,
 }
@@ -40,6 +43,7 @@ impl Libraries {
             model,
             imported,
             last: None,
+            ancestors: Default::default(),
             nonnull_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
         })
     }
@@ -339,6 +343,7 @@ impl CheckClasspath {
         file: u32,
         budget: &Budget,
     ) -> Result<Arc<Snapshot>> {
+        self.ancestors = hierarchy::Ancestors::new(&self.model, db);
         let unit = db.unit(file);
         if unit.lang != Lang::Java || !unit.diagnostics.is_empty() {
             return Ok(db.clone());
@@ -347,6 +352,21 @@ impl CheckClasspath {
             return Ok(db.clone());
         };
         scope::overlay(&index, project, db, file, budget)
+    }
+
+    fn catalog_for(
+        &self,
+        project: &Project,
+        module: &rivo_project::Module,
+        tests: bool,
+        budget: &Budget,
+    ) -> Result<Option<Arc<index::Index>>> {
+        let roots = self.roots(project, module, tests, budget)?;
+        if roots.is_empty() {
+            Ok(None)
+        } else {
+            self.libraries.compile_index(roots, budget).map(Some)
+        }
     }
 
     pub(super) fn for_path(
@@ -374,12 +394,7 @@ impl CheckClasspath {
             .as_ref()
             .is_some_and(|s| s.module == module.name && s.tests == tests)
         {
-            let roots = self.roots(project, module, tests, budget)?;
-            let catalog = if roots.is_empty() {
-                None
-            } else {
-                Some(self.libraries.compile_index(roots, budget)?)
-            };
+            let catalog = self.catalog_for(project, module, tests, budget)?;
             self.last = Some(Selection {
                 module: module.name.clone(),
                 tests,

@@ -39,6 +39,7 @@ public class Storage implements AutoCloseable {
     }
     public static Channel connect(){return new Channel();}
     public int count(){return 3;}
+    protected void configure(String name) {}
     public interface Reader {String get(String key);}
     public interface Decoder {String decode(int n);}
     public static String decode(int n){return "";}

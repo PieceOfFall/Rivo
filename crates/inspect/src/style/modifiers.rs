@@ -2,6 +2,7 @@
 //! `UnnecessaryModifierInspection`, `FinalStaticMethodInspection`,
 //! `FieldMayBeFinalInspection`, and `MissingSerialAnnotationInspection`.
 mod members;
+pub(super) use members::protected;
 mod varargs;
 use super::{Checks, warn};
 use crate::Collector;
@@ -14,11 +15,10 @@ pub(super) const UNNECESSARY_MODIFIER: &str = "UnnecessaryModifier";
 const FINAL_STATIC_METHOD: &str = "FinalStaticMethod";
 const FINAL_PRIVATE_METHOD: &str = "FinalPrivateMethod";
 const FINAL_METHOD_IN_FINAL: &str = "FinalMethodInFinalClass";
-pub(super) const METHOD_RULES: [&str; 4] = [
+pub(super) const METHOD_RULES: [&str; 3] = [
     FINAL_STATIC_METHOD,
     FINAL_PRIVATE_METHOD,
     FINAL_METHOD_IN_FINAL,
-    PROTECTED_IN_FINAL,
 ];
 pub(super) const FIELD_MAY_BE_FINAL: &str = "FieldMayBeFinal";
 pub(super) const MISSING_SERIAL: &str = "MissingSerialAnnotation";
@@ -226,9 +226,6 @@ pub(super) fn check_field(
     missing_serial: bool,
 ) -> Result<()> {
     let mods = modifier_nodes(node);
-    if let Some(&token) = mods.iter().find(|m| m.kind() == "protected") {
-        members::protected(report, r, file, node, text, token)?;
-    }
     let parent_kind = enclosing_type_kind(node);
     let mut has_private = false;
     let mut has_static = false;

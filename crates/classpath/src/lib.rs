@@ -4,7 +4,7 @@ mod archive;
 mod calls;
 mod catalog;
 mod checks;
-pub use checks::CheckClasspath;
+pub use checks::{CheckClasspath, MemberHierarchy};
 mod classfile;
 pub use classfile::executable_lines;
 mod compiled;

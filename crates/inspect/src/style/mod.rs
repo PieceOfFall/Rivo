@@ -190,6 +190,9 @@ impl Checks {
             }
         }
         match kind {
+            "modifiers" if self.protected_member => {
+                modifiers::protected(report, resolver, file, node, text, classpath)
+            }
             "spread_parameter" if self.varargs => {
                 modifiers::check_varargs(report, resolver, file, node, text, self.level)
             }
@@ -303,17 +306,12 @@ impl Checks {
             }
             "field_declaration" | "constant_declaration"
                 if self.unnecessary_modifier
-                    || self.protected_member
                     || self.field_may_be_final
                     || self.missing_serial
                     || self.class_escapes
                     || self.static_init_subclass =>
             {
-                if self.unnecessary_modifier
-                    || self.protected_member
-                    || self.field_may_be_final
-                    || self.missing_serial
-                {
+                if self.unnecessary_modifier || self.field_may_be_final || self.missing_serial {
                     modifiers::check_field(
                         report,
                         resolver,

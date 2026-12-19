@@ -55,14 +55,29 @@ pub(super) fn safe_varargs(r: &Resolver<'_>, file: u32, node: Node<'_>, text: &s
     )
 }
 
-pub(super) fn protected(
+pub(in crate::style) fn protected(
     report: &mut Collector<'_>,
     r: &Resolver<'_>,
     file: u32,
     node: Node<'_>,
     text: &str,
-    token: Node<'_>,
+    classpath: &rivo_classpath::CheckClasspath,
 ) -> Result<()> {
+    let mut cursor = node.walk();
+    let Some(token) = node
+        .children(&mut cursor)
+        .find(|ch| ch.kind() == "protected")
+    else {
+        return Ok(());
+    };
+    let Some(node) = node.parent().filter(|n| {
+        matches!(
+            n.kind(),
+            "method_declaration" | "constructor_declaration" | "field_declaration"
+        )
+    }) else {
+        return Ok(());
+    };
     let Some(class) = owner(node) else {
         return Ok(());
     };
@@ -80,9 +95,12 @@ pub(super) fn protected(
     let Some(owner) = declaration(r, file, class) else {
         return Ok(());
     };
-    if !r.hierarchy_resolved(owner)
-        || (node.kind() == "method_declaration"
-            && declaration(r, file, node).is_none_or(|method| r.has_super_signature(method)))
+    let Some(hierarchy) = classpath.member_hierarchy(report.project, r, owner, report.budget)?
+    else {
+        return Ok(());
+    };
+    if node.kind() == "method_declaration"
+        && declaration(r, file, node).is_none_or(|method| hierarchy.has_super_signature(r, method))
     {
         return Ok(());
     }
@@ -129,9 +147,6 @@ pub(super) fn method(
     mods: &[Node<'_>],
     level: Option<u16>,
 ) -> Result<()> {
-    if let Some(&token) = mods.iter().find(|m| m.kind() == "protected") {
-        protected(report, r, file, node, text, token)?;
-    }
     if node.kind() != "method_declaration" {
         return Ok(());
     }

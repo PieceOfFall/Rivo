@@ -52,6 +52,19 @@ impl platform::View {
 }
 
 impl Resolver<'_> {
+    /// Resolve direct parent declarations in the extending type's own
+    /// lexical scope. The name remains available at a binary boundary where
+    /// the declaration has not yet been added to the inspection snapshot.
+    pub fn direct_super_types(&self, owner: SymbolId) -> Vec<(String, Option<SymbolId>)> {
+        self.immediate_parents(owner, &self.declaration_type(owner))
+            .into_iter()
+            .map(|parent| {
+                let class = self.class(&parent);
+                (parent.name, class)
+            })
+            .collect()
+    }
+
     /// Check the full source/ABI ancestry, including transitive unresolved
     /// parents. An incomplete hierarchy cannot prove the absence of a member.
     pub fn hierarchy_resolved(&self, owner: SymbolId) -> bool {
@@ -62,20 +75,32 @@ impl Resolver<'_> {
                     if let Some(resolved) = self.class(&parent) {
                         return hierarchy.iter().any(|(id, _, _)| *id == resolved);
                     }
-                    let name = if parent.name.contains('.') {
-                        parent.name
-                    } else {
-                        format!("java.lang.{}", parent.name)
-                    };
-                    generics::class_for_inheritance(&name, self.db.release(owner.file)).is_some()
+                    self.platform_parent(&parent.name, base.file)
                 })
             })
     }
 
+    /// Platform declarations come from the selected release catalog rather
+    /// than from the project or transient archive overlay.
+    pub fn platform_parent(&self, name: &str, file: u32) -> bool {
+        let release = self.db.release(file);
+        if name.contains('.') {
+            generics::class_for_inheritance(name, release).is_some()
+        } else {
+            generics::class_for_inheritance(&format!("java.lang.{name}"), release).is_some()
+        }
+    }
+
     /// A PSI hierarchical signature includes inherited static methods from
     /// classes. Interfaces do not pass their static methods to implementors.
-    pub fn has_super_signature(&self, id: SymbolId) -> bool {
-        self.matching_super(id, |_| true, |_| true, Some(&|_| true))
+    pub fn has_super_signature(&self, id: SymbolId, visible: impl Fn(u32) -> bool) -> bool {
+        self.matching_super(
+            id,
+            |base| visible(base.file),
+            |_| true,
+            Some(&|_| true),
+            &visible,
+        )
     }
 
     pub(crate) fn has_navigation_super(
@@ -85,7 +110,8 @@ impl Resolver<'_> {
         matches: impl Fn(&str) -> bool,
     ) -> bool {
         let method = self.db.symbol(id);
-        !method.has_flag("static") && self.matching_super(id, in_scope, matches, self.catalog)
+        !method.has_flag("static")
+            && self.matching_super(id, in_scope, matches, self.catalog, &|_| true)
     }
 
     fn matching_super(
@@ -94,6 +120,7 @@ impl Resolver<'_> {
         in_scope: impl Fn(SymbolId) -> bool,
         matches: impl Fn(&str) -> bool,
         known: Option<&(dyn Fn(&str) -> bool + Sync)>,
+        visible_file: &dyn Fn(u32) -> bool,
     ) -> bool {
         let method = self.db.symbol(id);
         if method.kind != Kind::Method || method.has_flag("private") {
@@ -131,6 +158,9 @@ impl Resolver<'_> {
         // extends list, including for an interface. Follow the owner chain
         // through project declarations and the platform with the same rule.
         for (base, ty, _) in self.lineage(&self.declaration_type(owner)) {
+            if !visible_file(base.file) {
+                continue;
+            }
             let parents = self.immediate_parents(base, &ty);
             let mut resolved = false;
             for parent in &parents {
