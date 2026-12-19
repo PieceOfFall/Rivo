@@ -2,6 +2,7 @@
 //! executable starts with its own control targets. No JVM or source rewrite.
 mod attempts;
 mod expressions;
+pub(super) mod fields;
 mod jumps;
 mod locals;
 mod loops;
@@ -26,6 +27,8 @@ enum Returns {
 
 struct Flow<'s> {
     text: &'s str,
+    unit: Option<&'s rivo_syntax::Unit>,
+    fields: Option<Box<fields::Effects>>,
     escaped_names: bool,
     budget: &'s Budget,
     returns: Returns,
@@ -77,7 +80,15 @@ pub(super) fn check(
 ) -> Result<Vec<usize>> {
     let checks = nulls::Checks::for_method(report, db, classpath, file, method, declaration, text);
     let usage = usage::Usage::for_method(report, db, file, method);
-    let Some(flow) = analyze(declaration, text, report.budget, checks, usage)? else {
+    let Some(flow) = analyze(
+        declaration,
+        text,
+        report.budget,
+        checks,
+        usage,
+        Some(db.unit(file)),
+    )?
+    else {
         return Ok(vec![]);
     };
     for (start, description) in flow.issues {
@@ -104,7 +115,7 @@ pub fn verify_java_method(
     text: &str,
     budget: &Budget,
 ) -> Result<Option<String>> {
-    let Some(flow) = analyze(declaration, text, budget, None, None)? else {
+    let Some(flow) = analyze(declaration, text, budget, None, None, None)? else {
         return Ok(Some("Method has no body.".into()));
     };
     if flow.incomplete {
@@ -121,6 +132,7 @@ fn analyze<'a>(
     budget: &'a Budget,
     checks: Option<nulls::Checks<'a>>,
     usage: Option<usage::Usage<'a>>,
+    unit: Option<&'a rivo_syntax::Unit>,
 ) -> Result<Option<Flow<'a>>> {
     let Some(body) = declaration.child_by_field_name("body") else {
         return Ok(None);
@@ -130,26 +142,10 @@ fn analyze<'a>(
         Some(ty) if ty.kind() == "void_type" => Returns::Void,
         Some(_) => Returns::Value,
     };
-    let mut flow = Flow {
-        text,
-        escaped_names: text[declaration.byte_range()].contains("\\u"),
-        returns,
-        budget,
-        path: Path {
-            open: true,
-            ..Default::default()
-        },
-        checks,
-        usage,
-        locals: Vec::new(),
-        captures: Vec::new(),
-        loops: Vec::new(),
-        targets: Vec::new(),
-        issues: Vec::new(),
-        steps: 0,
-        incomplete: false,
-        abrupt_finally: Vec::new(),
-    };
+    let mut flow = Flow::new(declaration, text, budget, returns);
+    flow.unit = unit;
+    flow.checks = checks;
+    flow.usage = usage;
     if let Some(parameters) = declaration.child_by_field_name("parameters") {
         flow.parameters(parameters);
     }
@@ -164,6 +160,31 @@ fn analyze<'a>(
 }
 
 impl<'s> Flow<'s> {
+    fn new(declaration: Node<'_>, text: &'s str, budget: &'s Budget, returns: Returns) -> Self {
+        Self {
+            text,
+            unit: None,
+            fields: None,
+            escaped_names: text[declaration.byte_range()].contains("\\u"),
+            returns,
+            budget,
+            path: Path {
+                open: true,
+                ..Default::default()
+            },
+            checks: None,
+            usage: None,
+            locals: Vec::new(),
+            captures: Vec::new(),
+            loops: Vec::new(),
+            targets: Vec::new(),
+            issues: Vec::new(),
+            steps: 0,
+            incomplete: false,
+            abrupt_finally: Vec::new(),
+        }
+    }
+
     fn raw(&self, n: Node<'_>) -> &'s str {
         &self.text[n.byte_range()]
     }

@@ -342,3 +342,17 @@ CalleeMethodsTreeStructure.collectCallees 对主体所有子节点递归，再�
 3. finally 有独立的正常、返回和抛出路径。自身不能正常完成的 finally 不会让上述路径正常结束。局部模式变量作用域复现这项差异，不改变异常检查、编译或其他数据流的语义。
 
 三项公开测试从找不到调用方变为通过，完整回放分别为 30/30、25/25、16/16。当前覆盖带显式类型的 instanceof 名字模式。循环条件的恒真判断限于 true 字面量和省略条件的 for，switch 正常完成判断尚未解析穷举枚举，深于 64 层的控制流不推断后继可见性。
+
+## 模式变量的使用与字段
+
+用[六个源文件](../../tests/fixtures/navigation/pattern-inspections)分别请求文件检查和批量检查。已经正确解析调用的版本仍有三项公开测试失败。Names 中两处未使用的声明被同名字段掩盖；Hide 的五个字段遮蔽提示全部缺失；Data 的五个字段全部被建议改成局部变量，IDEA 只报告其中四个。
+
+* UnusedSymbolLocalInspection.visitParameter 按 PsiPatternVariable 分支走 checkUnusedParameter。LocalRefUseInfo.isReferenced 按导航声明找候选并验证 isReferenceTo。忽略名称规则来自 PsiUtil.isIgnoredName，完整匹配 ignore 或 ignored 开头、后跟 ASCII 字母和数字的名字。显式写入也算使用，初始值未读另由 DefUseInspection 检查。
+* PatternVariableHidesFieldInspection 委托 LocalVariableHidingMemberVariableInspection.findSurroundingClassWithHiddenField，两个布尔选项均为真。逐层找 findFieldByName(name, true)，用 ClassUtils.isFieldVisible 检查所属类、访问修饰符和包。CommonJavaRefactoringUtil.isInStaticContext 委托 PsiUtil.getEnclosingStaticElement 检查引用位置到当前外围类之间的静态声明。命中时显示当前外围类名，即使字段声明在父类中。
+* FieldCanBeLocalInspection.removeReadFields 用 AllVariablesControlFlowPolicy 的 getUsedVariables，最后只保留被实际使用的字段；后续 VariableAccessUtils.getVariableReferences 也按声明取引用。原先在每个成员中重复按拼写搜索，混入了同名局部变量、模式变量甚至异类的成员。
+
+追加两项失败用例。ControlFlowAnalyzer.visitInstanceOfExpression 先访问左操作数，再让 processPattern 生成模式变量的写指令。DefUseInspection 从 DefUseUtil.getUnusedDefs 接收定义和使用关系，模式的初始定义未到达读取且存在外部写入时才报告初始值未使用。条件覆盖后仍有路径能读取原值的反例不报告。原先丢失三条诊断。
+
+另录[字段引用](../../tests/fixtures/navigation/pattern-inspections/Fields.java)与[初始化](../../tests/fixtures/navigation/pattern-inspections/More.java)。checkCodeBlock 对方法、构造器、类初始化块和 lambda 处理各自的控制流。读取发生在确定写入之前时，通常要求字段是不可变类型、常量表达式初始化且当前块没有写入。当前类构造器中已初始化的实例字段有例外。读写交叠的更新、来自其他对象的限定访问和多方法使用会排除。两个分支都写入的字段在汇合后可读，仅一个分支写入的不能保证。第一份复测前 6 条建议中只有 3 条与 IDEA 相同，还缺 5 条。
+
+复测五项公开用例通过，同组 20 项测试通过。三个工程的 16 次检查中，模式变量使用、遮蔽、未使用的初始值和字段可局部化与 IDEA 相同，批量检查按 ID、位置和描述新增 9 条命中、减少 3 条误报。其他检查仍有差异。Jackson、Guava 和 Commons Lang 的 659 个请求无归一化变化。当前对不确定的初始化常量、带注解的字段、嵌套 lambda 和控制流模型无法处理的读写仍保守排除，不声称实现完整的常量求值和闭包分析。

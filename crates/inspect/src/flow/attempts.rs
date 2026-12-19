@@ -8,6 +8,7 @@ impl Path {
         if !after.open {
             *self = Path::default();
         } else if self.open {
+            self.field_writes |= after.field_writes & !before.field_writes;
             self.facts.through_finally(&before.facts, &after.facts);
             self.reaching
                 .through_finally(&before.reaching, &after.reaching);

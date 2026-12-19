@@ -27,6 +27,45 @@ fn outer(unit: &Unit, class: u32, instance: &mut bool) -> Option<u32> {
 }
 
 impl Resolver<'_> {
+    /// Nearest lexical class in which a local hides a visible field.
+    /// Search each class with its bases, retaining the lexical class in
+    /// the result. Crossing a static boundary removes the outer instance.
+    pub fn hidden_field_context(&self, local: SymbolId, static_block: bool) -> Option<SymbolId> {
+        let db = self.db;
+        let unit = db.unit(local.file);
+        let variable = db.symbol(local);
+        let mut instance = !static_block;
+        let mut class = enclosing(unit, variable.owner, &mut instance)?;
+        loop {
+            let context = SymbolId {
+                file: local.file,
+                local: class,
+            };
+            for (owner, _, _) in self.lineage(&self.declaration_type(context)) {
+                let source = db.unit(owner.file);
+                let Some(field) = source.symbols.iter().find(|s| {
+                    s.owner == Some(owner.local)
+                        && matches!(s.kind, Kind::Field | Kind::Constant)
+                        && s.name == variable.name
+                }) else {
+                    continue;
+                };
+                let constant = field.kind == Kind::Constant;
+                let visible = owner == context
+                    || constant
+                    || (!field.has_flag("private")
+                        && (field.has_flag("public")
+                            || field.has_flag("protected")
+                            || unit.package == source.package));
+                if visible && (instance || constant || field.has_flag("static")) {
+                    return Some(context);
+                }
+                break;
+            }
+            class = outer(unit, class, &mut instance)?;
+        }
+    }
+
     fn interface_type(&self, ty: &Ty, file: u32) -> bool {
         if let Some(id) = self.class(ty) {
             return matches!(self.db.symbol(id).kind, Kind::Interface | Kind::Annotation);

@@ -18,6 +18,7 @@ const LIMIT: usize = 4096;
 enum Kind {
     Local,
     Parameter,
+    Pattern,
     Other,
 }
 

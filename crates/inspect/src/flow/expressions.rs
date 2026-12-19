@@ -13,6 +13,12 @@ impl Flow<'_> {
             return Ok(());
         }
         match node.kind() {
+            "instanceof_expression" => {
+                self.operand(node, "left", depth)?;
+                if let Some(name) = node.child_by_field_name("name") {
+                    self.declare(name, node, true, true);
+                }
+            }
             "identifier" => {
                 self.use_name(node, true, false);
                 if self.checks.is_some() {
@@ -42,7 +48,7 @@ impl Flow<'_> {
                 }
                 self.operand(node, "right", depth)?;
                 if self.path.facts.has_reads()
-                    && !local.is_some_and(|id| self.lookup(self.raw(id)).is_some())
+                    && !local.is_some_and(|id| self.lookup(self.raw(id), id.start_byte()).is_some())
                 {
                     self.path.facts.invalidate_reads();
                 }
@@ -54,7 +60,7 @@ impl Flow<'_> {
                 if let Some(id) = local {
                     self.use_name(id, false, true);
                     if self.checks.is_some()
-                        && let Some(index) = self.lookup(self.raw(id))
+                        && let Some(index) = self.lookup(self.raw(id), id.start_byte())
                     {
                         let rhs = node
                             .child_by_field_name("right")
@@ -129,7 +135,6 @@ impl Flow<'_> {
                     self.path.merge(&first);
                 }
             }
-            "instanceof_expression" => self.operand(node, "left", depth)?,
             "cast_expression" => self.operand(node, "value", depth)?,
             "switch_expression" => self.switch(node, depth, true)?,
             "string_literal" | "character_literal" | "modifiers" | "marker_annotation"
@@ -140,6 +145,9 @@ impl Flow<'_> {
                     self.expression(child, depth + 1)?;
                 }
             }
+        }
+        if let Some(fields) = &mut self.fields {
+            fields.apply(node, &mut self.path);
         }
         Ok(())
     }

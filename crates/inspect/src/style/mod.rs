@@ -272,7 +272,7 @@ impl Checks {
                 if self.field_can_be_local
                     && matches!(kind, "class_declaration" | "enum_declaration")
                 {
-                    field_local::check_class(report, node, text)?;
+                    field_local::check_class(report, resolver, file, node, text)?;
                 }
                 Ok(())
             }

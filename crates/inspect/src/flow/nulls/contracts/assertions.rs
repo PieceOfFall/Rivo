@@ -170,7 +170,7 @@ impl Flow<'_> {
         let qualifier = call.child_by_field_name("object").map(|q| self.raw(q));
         if let Some(q) = qualifier {
             let first = q.split('.').next()?;
-            if self.lookup(first).is_some()
+            if self.lookup(first, call.start_byte()).is_some()
                 || unit
                     .symbols
                     .iter()

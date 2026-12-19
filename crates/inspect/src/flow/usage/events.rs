@@ -20,6 +20,7 @@ impl Flow<'_> {
         let var = usage.vars.len();
         let kind = match group.kind() {
             "local_variable_declaration" => Kind::Local,
+            "instanceof_expression" => Kind::Pattern,
             "formal_parameters"
                 if group.parent().is_some_and(|p| {
                     matches!(p.kind(), "method_declaration" | "constructor_declaration")
@@ -42,7 +43,7 @@ impl Flow<'_> {
             alias: None,
             immediate: None,
         });
-        if parameter && kind == Kind::Parameter {
+        if parameter && matches!(kind, Kind::Parameter | Kind::Pattern) {
             usage.define(
                 &mut self.path.reaching,
                 self.locals.len(),
@@ -59,7 +60,7 @@ impl Flow<'_> {
         };
         let expr = syntax::ungroup(value);
         let source = if expr.kind() == "identifier" {
-            self.lookup(self.raw(expr))
+            self.lookup(self.raw(expr), expr.start_byte())
                 .and_then(|i| self.locals[i].binding)
         } else {
             None
@@ -177,7 +178,7 @@ impl Flow<'_> {
         for r in &refs[first..last] {
             if r.kind == UseKind::Value
                 && r.receiver == Expr::Unqualified
-                && let Some(slot) = self.lookup(&r.name)
+                && let Some(slot) = self.lookup(&r.name, r.at.start as usize)
                 && let Some(var) = self.locals[slot].binding
                 && let Some(usage) = self.usage.as_mut()
             {

@@ -171,6 +171,12 @@ impl Snapshot {
     pub fn references_named(&self, name: &str) -> &[RefId] {
         self.refs.get(name)
     }
+    /// Initial and incremental reference lists are in file and source order.
+    pub fn file_references_named(&self, file: u32, name: &str) -> &[RefId] {
+        let sites = self.references_named(name);
+        let start = sites.partition_point(|r| r.file < file);
+        &sites[start..sites.partition_point(|r| r.file <= file)]
+    }
     pub fn types_named(&self, fqn: &str) -> &[SymbolId] {
         self.types.get(fqn)
     }

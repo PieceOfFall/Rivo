@@ -393,6 +393,17 @@ impl Unit {
             })
     }
 
+    pub fn is_pattern_variable(&self, id: u32) -> bool {
+        self.pattern_scopes.contains_key(&id)
+    }
+
+    pub fn pattern_variable_at(&self, at: u32) -> Option<u32> {
+        self.pattern_scopes
+            .keys()
+            .copied()
+            .find(|&id| self.symbols[id as usize].at.start == at)
+    }
+
     /// Test lexical or flow scope at the reference, after name and owner match.
     pub fn local_visible(&self, id: u32, at: u32) -> bool {
         if let Some(regions) = self.pattern_scopes.get(&id) {

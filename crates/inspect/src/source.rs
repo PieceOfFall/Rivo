@@ -124,6 +124,12 @@ impl Collector<'_> {
                 local: n as u32,
             };
             let at = position(s.at);
+            if s.kind == Kind::Local && unit.is_pattern_variable(id.local) {
+                if let Some(tree) = &tree {
+                    crate::variables::pattern(self, &mut resolver, id, tree.root_node(), text)?;
+                }
+                continue;
+            }
             if unit.lang == Lang::Java
                 && s.kind.is_type()
                 && s.owner.is_none()

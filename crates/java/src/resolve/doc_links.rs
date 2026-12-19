@@ -176,7 +176,7 @@ impl Resolver<'_> {
         Ok(Vec::new())
     }
 
-    pub(super) fn doc_references(
+    pub fn doc_references(
         &self,
         file: u32,
         site: &DocReference,

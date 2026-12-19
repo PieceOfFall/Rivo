@@ -16,6 +16,7 @@ mod source;
 mod style;
 mod suppression;
 mod unused;
+mod variables;
 
 pub use flow::verify_java_method;
 pub use imports::unnecessary_imports;
