@@ -336,3 +336,109 @@ async fn nested_constructor_arguments_belong_to_the_closest_named_or_anonymous_c
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn nested_local_classes_contribute_methods_constructors_and_initializer_calls() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("Holder.java"),
+        include_str!("../../../../../tests/fixtures/navigation/call-local-classes/Holder.java"),
+    )?;
+    let e = Engine::new(&[dir.path().into()], Config::default())?;
+    for (name, paths, count) in [
+        ("implicit", &["Worker.Worker()", "Worker.read()"][..], 1),
+        (
+            "explicit",
+            &["WithCtor.WithCtor(int)", "WithCtor.read()"][..],
+            3,
+        ),
+        ("unused", &[][..], 1),
+        ("inside", &["In.In()", "In.run()"][..], 4),
+        (
+            "block",
+            &["Child.Child()", "Child.run()", "Parent.run()"][..],
+            2,
+        ),
+        (
+            "mixed",
+            &["Defined.Defined()", "anonymous Defined.hit()"][..],
+            2,
+        ),
+    ] {
+        let tree = calls(&e, &format!("check.Holder.{name}"), OUT, json!({"depth":1})).await?;
+        assert_eq!(tree.lines().count(), paths.len() + 2, "{tree}");
+        for sig in paths {
+            assert!(tree.contains(sig), "{tree}");
+        }
+        let value = tree
+            .lines()
+            .find(|line| line.contains("check.Holder.value()"))
+            .unwrap_or("");
+        if count > 1 {
+            assert!(value.contains(&format!("[{count} usages,")), "{tree}");
+        } else {
+            assert!(value.contains("[filePath="), "{tree}");
+        }
+    }
+    let tree = calls(&e, "check.Holder.value", IN, json!({"depth":1})).await?;
+    for sig in [
+        "inside().In",
+        "WithCtor.WithCtor(int)",
+        "Nested.other()",
+        "In.field",
+        "check.Holder.same(Date)",
+    ] {
+        assert!(tree.contains(sig), "{tree}");
+    }
+    assert!(tree.contains("same(Date) [3 usages"), "{tree}");
+    let both = calls(&e, "check.Holder.both", OUT, json!({"depth":1})).await?;
+    assert_eq!(both.lines().count(), 2, "{both}");
+    assert!(both.contains("same(Date) [2 usages"), "{both}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_class_initializer_paths_preserve_their_immediate_parent_signature() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("Upper.java"),
+        include_str!("../../../../../tests/fixtures/navigation/call-local-classes/Upper.java"),
+    )?;
+    let e = Engine::new(&[dir.path().into()], Config::default())?;
+    let tree = calls(&e, "check.Upper.target", IN, json!({"depth":1})).await?;
+    let expected = [
+        "Explicit.Explicit(int)",
+        "enter(int, String).First",
+        "overloaded(float).Part",
+        "overloaded(int).Part",
+        "First.Second",
+        "Second.read()",
+        "check.Upper.Nested.read()",
+        "Member.value()",
+        "Second.y",
+    ];
+    assert_eq!(tree.lines().count(), expected.len() + 1, "{tree}");
+    for (row, label) in
+        tree.lines()
+            .skip(1)
+            .zip(["Explicit(int)", "First", "Part", "Part", "Second"])
+    {
+        assert!(row.contains(&format!("+ {label} [")), "{tree}");
+    }
+    for sig in expected {
+        assert!(tree.contains(&format!("\"{sig}\"")), "{tree}");
+    }
+    let tree = calls(&e, "check.Upper.enter", OUT, json!({"depth":1})).await?;
+    for sig in [
+        "First.First()",
+        "Second.Second()",
+        "Second.read()",
+        "First.value()",
+        "check.Upper.target()",
+    ] {
+        assert!(tree.contains(sig), "{tree}");
+    }
+    assert!(tree.contains("target() [4 usages"), "{tree}");
+    Ok(())
+}

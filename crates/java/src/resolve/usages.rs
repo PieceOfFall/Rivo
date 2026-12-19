@@ -312,26 +312,8 @@ impl Resolver<'_> {
                 if !matches!(r.kind, UseKind::Call | UseKind::New | UseKind::MethodRef) {
                     continue;
                 }
-                let Some(local) = r.owner() else { continue };
-                let owner = SymbolId {
-                    file: target.file,
-                    local,
-                };
-                if owner != target {
-                    // An implicit constructor runs instance initializers. Methods
-                    // on the same class have independent call graphs.
-                    let member = db.symbol(owner);
-                    let included = if idea_compat {
-                        kind.callable() && db.is_callback_in(owner, target)
-                    } else {
-                        kind.is_type()
-                            && db.owner_type(owner) == Some(target)
-                            && member.kind == Kind::Field
-                            && !member.has_flag("static")
-                    };
-                    if !included {
-                        continue;
-                    }
+                if !db.visits_outgoing_body(target, r, idea_compat) {
+                    continue;
                 }
                 let reference = RefId {
                     file: target.file,

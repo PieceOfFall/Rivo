@@ -209,18 +209,8 @@ impl Seed {
                 if i % 512 == 0 {
                     budget.check()?;
                 }
-                if site.owner() != Some(id.local) {
-                    let field = !idea_compat
-                        && item.kind == Kind::Class
-                        && site.owner().is_some_and(|local| {
-                            let member = &unit.symbols[local as usize];
-                            member.owner == Some(id.local)
-                                && member.kind == Kind::Field
-                                && !member.has_flag("static")
-                        });
-                    if !field {
-                        continue;
-                    }
+                if !db.visits_outgoing_body(id, site, idea_compat) {
+                    continue;
                 }
                 visited += 1;
                 if visited > MAX_REFERENCES {

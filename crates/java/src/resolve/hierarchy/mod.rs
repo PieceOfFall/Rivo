@@ -43,6 +43,19 @@ pub struct CallNode {
     pub recursive: bool,
 }
 
+/// A parameter list can belong to the parent of a local class. Keep only
+/// the current node's parameters when rendering and sorting its label.
+fn display_name(signature: &str) -> &str {
+    let base = if signature.ends_with(')') {
+        signature
+            .rsplit_once('(')
+            .map_or(signature, |(name, _)| name)
+    } else {
+        signature
+    };
+    &signature[base.rfind('.').map_or(0, |dot| dot + 1)..]
+}
+
 impl CallNode {
     pub fn render(&self) -> Result<String> {
         let mut text = String::new();
@@ -64,15 +77,10 @@ impl CallNode {
         };
         let path = serde_json::to_string(&self.tree_path)?;
         let file = serde_json::to_string(&self.file_path)?;
-        let name = self
-            .symbol
-            .split_once('(')
-            .map_or(self.symbol.as_str(), |(base, _)| base);
-        let short = name.rsplit('.').next().unwrap_or(name);
-        let params = &self.symbol[name.len()..];
+        let label = display_name(&self.symbol);
         writeln!(
             out,
-            "{prefix}{connector} {expand}{short}{params} [{usage}filePath={file}, treePath={path}]"
+            "{prefix}{connector} {expand}{label} [{usage}filePath={file}, treePath={path}]"
         )?;
         let Some(total) = self.total_children else {
             return Ok(());

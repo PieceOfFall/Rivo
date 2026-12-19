@@ -64,12 +64,7 @@ impl Step {
         }
     }
     fn order(&self) -> (&str, &str) {
-        let name = self
-            .signature
-            .split_once('(')
-            .map_or(self.signature.as_str(), |(s, _)| s);
-        let start = name.rfind('.').map_or(0, |n| n + 1);
-        (&self.signature[start..], &self.signature)
+        (super::display_name(&self.signature), &self.signature)
     }
 }
 
@@ -82,7 +77,7 @@ impl Snapshot {
                 rivo_syntax::Kind::Method | rivo_syntax::Kind::Field | rivo_syntax::Kind::Constant
             )
         {
-            self.fqn(caller)
+            self.initializer_signature(caller)
         } else {
             self.tree_signature(caller, true)
         }
@@ -226,11 +221,14 @@ impl Builder<'_, '_> {
         if strict {
             let external = self.provider.related(db, key, self.direction)?;
             if !external.is_empty() {
-                let names: HashSet<_> = steps.iter().map(|s| s.signature.clone()).collect();
+                // An attached source may navigate to a declaration that
+                // has already contributed through the binary snapshot.
+                let seen: HashSet<_> = steps.iter().map(|step| step.key).collect();
                 for call in external {
-                    if !names.contains(&call.signature) {
+                    let key = self.provider.external_key(call.key);
+                    if !seen.contains(&key) {
                         steps.push(Step {
-                            key: self.provider.external_key(call.key),
+                            key,
                             signature: call.signature,
                             usages: call.usages,
                             external_path: Some(call.file_path),
@@ -244,13 +242,11 @@ impl Builder<'_, '_> {
         }
         steps.sort_by(|a, b| a.order().cmp(&b.order()));
         if strict {
-            // Anonymous implementations and long overloads can share a
-            // displayed path. Combine only for strict trees, after binding.
+            // IDEA accumulates by the complete displayed signature after
+            // name resolution, regardless of file or declaration kind.
+            // Stable sorting keeps the first node available for expansion.
             steps.dedup_by(|next, first| {
-                if next.signature == first.signature
-                    && (next.signature.starts_with("anonymous ")
-                        || next.signature.ends_with(", ...)"))
-                {
+                if next.signature == first.signature {
                     first.usages += next.usages;
                     true
                 } else {

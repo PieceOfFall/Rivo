@@ -306,3 +306,17 @@ MethodDeepestSuperSearcher.findDeepestSuperOrSelfSignature 递归访问 findSupe
 | 合成 AbstractSet<String> 子类的 size | 123 | 97 / 13 | 9 / 0 |
 
 空工程的同名重载均不触发 SDK 调用树，但正常重写仍有上述 SDK 数量差异。另有附加源码的普通依赖未搜索到 SDK 的重写调用方。限定符冷查询还要解析较多 SDK 文件。对合成工程的两棵分页树采集 3430 个 CPU 样本，71.3% 经过语法单元提取，其中 33.1% 经过底层语法树构造。此项要单独验证性能与输出等价性。
+
+## 跨文件与库的调用路径
+
+Guava 的 371 个 size 调用方全都存在，有一行计数为 1，IDEA 为 3。工程里的匿名类贡献一次，SDK 里同样显示为 anonymous AbstractSet.size() 的两项在去重时被跳过。录制[混合工程](../../tests/fixtures/navigation/call-attachments/local/Collisions.java)和[库](../../tests/fixtures/navigation/call-attachments/collide)。Worker.read 的本地类、Inspector.read 的匿名类、参数简单名相同而完整类型不同的同一类重载都应分别合并。同名但完整签名中的声明类不同，保持两项。9 条查询原来只对上 1 条，公共测试中根加子节点 10 行，应为 7 行。
+
+CallHierarchyAnalyzer.hierarchyChildren 先用实际描述符创建调用节点，CallHierarchyAnalysisSupportKt.addUsage 以 node.symbol.signature 为键，在 LinkedHashMap 保留首个节点并累加次数。readableSignature 使用 parentQualifiedName 与显示参数。只对语义解析后的节点应用该规则。同一真实声明从编译视图与导航视图同时取得时只算一次。第一次录制中，展开 Worker.read 进入 other；原样再建工程录制进入 inner。CallerMethodsTreeStructure 的成员表是 HashMap，values() 的顺序没有稳定保证。因此分别检查路径、次数和可展开的真实节点，Rivo 采用稳定的声明顺序，不按实录任意选择其中一个。
+
+CalleeMethodsTreeStructure.collectCallees 对主体所有子节点递归，再收集调用表达式、创建和方法引用。具名局部类声明下的调用也在遍历内。原来把局部类构造器放到词法外层方法的路径，并遗漏局部方法中对依赖方法的调用，正向树 3 行，应为 4 行。
+
+另用[嵌套与重载](../../tests/fixtures/navigation/call-local-classes/Upper.java)验证父节点规则。JavaQualifiedNameProvider 对局部声明取不到全限定类名。CallHierarchyAnalyzer.parentQualifiedName 从最近的有名字元素取 qualifiedName，后者可回退到 LONG_NAME。若结果不以点加当前名字结尾，就追加点和名字，最后 readableSignature 补上当前节点的参数。这解释了局部类的显式和隐式构造器为什么都重复类名，也解释了类初始化块的 enter(int, String).First、First.Second 以及成员的 Second.read()。修正前两个不同父方法的 Part 被合并，9 行，应为 10 行。
+
+首次修正后上面 135 个调用测试通过，完整回放仍有两处差异。路径正确，但显示名仍为 enter(int, String).First，使其排在 Second 后面。sortedForRendering 的 compareBy 字节码先比较 getDisplayName()，thenBy 再比较 getSignature()。父方法的参数属于路径，显示名仅为 First。增加严格的显示名称和顺序断言。
+
+复测 19 个局部、匿名和库测试通过，局部类 9/9、嵌套和重载 5/5、其他签名顺序 21/21、第二次跨库工程 15/15 完全相同。第一次录制仍有上述两个下钻请求因展开根不同而不一致，第一层路径和次数相同。

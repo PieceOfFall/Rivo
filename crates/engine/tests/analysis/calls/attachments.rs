@@ -4,6 +4,7 @@ use super::{Arc, Config, Engine, IN, OUT, Result, calls, fs, json};
 use std::{path::Path, process::Command};
 
 enum Library {
+    Collisions,
     Detached,
     Attached,
     DifferentRevision,
@@ -14,6 +15,12 @@ fn setup(home: &Path, library: Library) -> Result<(tempfile::TempDir, Arc<Engine
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/navigation/call-attachments");
     let (package, client, compiled, sources) = match library {
+        Library::Collisions => (
+            "sample",
+            "Collisions.java",
+            fixture.join("collide"),
+            Some(fixture.join("collide")),
+        ),
         Library::DifferentRevision | Library::CrossFile => (
             "check",
             "Client.java",
@@ -310,5 +317,84 @@ async fn an_attachment_resolves_its_own_declarations_and_other_files_see_the_com
         "{tree}"
     );
     assert_eq!(tree.lines().count(), 8, "{tree}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn incoming_usage_counts_merge_by_full_display_signature_across_library_sources() -> Result<()>
+{
+    let Some(home) = rivo_toolchain::jdk::java_home() else {
+        return Ok(());
+    };
+    let (_dir, e) = setup(&home, Library::Collisions)?;
+    for target in ["local.Fixed.amount", "sample.Source.amount"] {
+        let tree = calls(&e, target, IN, json!({"depth":1,"timeout":60000})).await?;
+        assert_eq!(tree.lines().count(), 7, "{tree}");
+        for signature in [
+            "local.Client.normal(Source)",
+            "sample.Source.Uses.normal(Source)",
+            "local.Client.same(Date, Source)",
+            "sample.Source.Uses.same(Date, Source)",
+        ] {
+            assert_eq!(tree.matches(signature).count(), 1, "{tree}");
+        }
+        assert_eq!(
+            tree.matches("same(Date, Source) [2 usages").count(),
+            2,
+            "{tree}"
+        );
+        for (path, count) in [("anonymous Inspector.read()", 4), ("Worker.read()", 3)] {
+            let head = format!("read() [{count} usages, filePath=\"src/local/Collisions.java\"");
+            let item = tree.lines().find(|line| line.contains(path)).unwrap_or("");
+            assert!(item.contains(&head), "{tree}");
+            let child = calls(
+                &e,
+                target,
+                IN,
+                json!({"depth":1,"treePath":[path],"timeout":60000}),
+            )
+            .await?;
+            assert!(
+                child
+                    .lines()
+                    .next()
+                    .is_some_and(|line| line.contains(&head)),
+                "{child}"
+            );
+            assert_eq!(child.lines().count(), 2, "{child}");
+            if count == 4 {
+                assert!(child.contains("work(Source) [2 usages"), "{child}");
+            } else {
+                assert!(
+                    child.contains("local.Client.inner(Source)")
+                        || child.contains("local.Client.other(Source)"),
+                    "{child}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn outgoing_calls_visit_named_local_class_bodies_and_keep_the_local_constructor_path()
+-> Result<()> {
+    let Some(home) = rivo_toolchain::jdk::java_home() else {
+        return Ok(());
+    };
+    let (_dir, e) = setup(&home, Library::Collisions)?;
+    for method in ["inner", "other"] {
+        let tree = calls(
+            &e,
+            &format!("local.Client.{method}"),
+            OUT,
+            json!({"depth":1,"timeout":60000}),
+        )
+        .await?;
+        assert_eq!(tree.lines().count(), 4, "{tree}");
+        for sig in ["Worker.Worker()", "Worker.read()", "sample.Source.amount()"] {
+            assert!(tree.contains(sig), "{tree}");
+        }
+    }
     Ok(())
 }
