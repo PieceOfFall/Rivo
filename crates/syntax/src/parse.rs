@@ -164,9 +164,28 @@ pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
         diagnostics: vec![],
     };
     let mut extract = Extractor { src: source, unit };
-    let mut stack = vec![(tree.root_node(), None)];
+    // Keep the parent alongside the declaration scope. Asking Tree-sitter
+    // for Node::parent() on every visit walks from the root each time.
+    struct Scope<'a> {
+        node: Node<'a>,
+        owner: Option<u32>,
+        fields: std::ops::Range<usize>,
+    }
+    let mut stack = Vec::<Scope<'_>>::new();
+    let mut cursor = tree.walk();
     let mut steps = 0;
-    while let Some((node, owner)) = stack.pop() {
+    'walk: loop {
+        let node = cursor.node();
+        let owner = stack.last_mut().and_then(|parent| {
+            if !parent.fields.is_empty()
+                && node.kind() == "variable_declarator"
+                && node.child_by_field_name("name").is_some()
+            {
+                parent.fields.next().map(|i| i as u32)
+            } else {
+                parent.owner
+            }
+        });
         steps += 1;
         if steps % 512 == 0 {
             budget.check()?
@@ -186,7 +205,11 @@ pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
             let at = extract.at(node);
             extract.unit.diagnostics.push(Diagnostic { at, message });
         }
-        crate::uses::record(&mut extract, node, owner);
+        if let Some(parent) = stack.last()
+            && matches!(node.kind(), "identifier" | "type_identifier")
+        {
+            crate::uses::record(&mut extract, node, parent.node, owner);
+        }
         let before = extract.unit.symbols.len();
         let next = match lang {
             Lang::Java => crate::java::visit(&mut extract, node, owner),
@@ -194,26 +217,33 @@ pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
         };
         // A Java field declaration can contain multiple declarators.
         // Each initializer belongs to its field, even on a shared line.
-        let fields = lang == Lang::Java
-            && matches!(node.kind(), "field_declaration" | "constant_declaration");
-        let mut declared = before..extract.unit.symbols.len();
-        let start = stack.len();
-        for kid in node
-            .children(&mut node.walk())
-            .filter(|n| n.is_named() || n.is_missing())
-        {
-            let child_owner = if fields
-                && kid.kind() == "variable_declarator"
-                && kid.child_by_field_name("name").is_some()
+        if cursor.goto_first_child() {
+            let fields = if lang == Lang::Java
+                && matches!(node.kind(), "field_declaration" | "constant_declaration")
             {
-                declared.next().map(|i| i as u32).or(next)
+                before..extract.unit.symbols.len()
             } else {
-                next
+                0..0
             };
-            stack.push((kid, child_owner));
+            stack.push(Scope { node, owner: next, fields });
+        } else if !next_sibling(&mut cursor, &mut stack) {
+            break;
         }
-        stack[start..].reverse();
+        while !cursor.node().is_named() && !cursor.node().is_missing() {
+            if !next_sibling(&mut cursor, &mut stack) {
+                break 'walk;
+            }
+        }
     }
+
+    fn next_sibling(cursor: &mut tree_sitter::TreeCursor<'_>, stack: &mut Vec<Scope<'_>>) -> bool {
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() { return false; }
+            stack.pop();
+        }
+        true
+    }
+
     // A method reference is visited before any lambdas in its qualifier.
     extract
         .unit

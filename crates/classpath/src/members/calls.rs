@@ -44,7 +44,12 @@ impl Catalog {
             .bytes()
             .next()
             .filter(u8::is_ascii_alphanumeric);
-        let incomplete = self.visit_tables(budget, |root, table, scan| {
+        // Qualified requests can reject an SDK owner using its archive path
+        // before decompressing the class. Use the same full and short-owner
+        // predicate again on cached rows. The member ranking is unchanged.
+        let filter = pattern.spelling().contains(['.', '#', '$'])
+            .then_some(&accepts as &dyn Fn(&str) -> bool);
+        let incomplete = self.visit_tables(budget, filter, |root, table, scan| {
             table.navigation(anchor, scan, |entry, members| {
                 let Some(class) = self.class_name(root, entry) else {
                     return;

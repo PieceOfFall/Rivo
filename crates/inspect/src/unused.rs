@@ -6,7 +6,7 @@ use crate::{Collector, Severity};
 use anyhow::Result;
 use rivo_java::{Resolver, SymbolId};
 use rivo_syntax::{Expr, Kind, Lang, Symbol, Unit, UseKind, is_main};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 const REFERENCE_LIMIT: usize = 512;
 
@@ -439,8 +439,8 @@ impl Collector<'_> {
             .collect::<HashSet<_>>();
         // A containing type precedes its members in the syntax unit.
         let mut unused_types = HashSet::new();
-        let mut property_expensive = HashMap::new();
-        let mut text_cache = HashMap::new();
+        let mut property_expensive = usage::WordCostCache::new(self.index);
+        let mut contexts = usage::CallContexts::new(self.project, file, text, root);
         for (n, s) in unit.symbols.iter().enumerate() {
             if n % 32 == 0 {
                 self.budget.check()?;
@@ -466,7 +466,6 @@ impl Collector<'_> {
                         r,
                         id,
                         level,
-                        self.project,
                         module_dirs.as_deref(),
                         &mut property_expensive,
                         self.budget,
@@ -504,7 +503,6 @@ impl Collector<'_> {
                 && has_non_deprecated_usage(
                     r,
                     id,
-                    self.project,
                     module_dirs.as_deref(),
                     &mut property_expensive,
                     self.budget,
@@ -527,10 +525,9 @@ impl Collector<'_> {
                     r,
                     id,
                     level,
-                    self.project,
                     module_dirs.as_deref(),
                     &mut property_expensive,
-                    &mut text_cache,
+                    &mut contexts,
                     self.budget,
                 )?
             {
@@ -578,9 +575,8 @@ fn is_inside_deprecated(db: &rivo_java::Snapshot, site: rivo_java::RefId) -> boo
 fn has_non_deprecated_usage(
     r: &mut Resolver<'_>,
     id: SymbolId,
-    project: &rivo_core::Project,
     module_dirs: Option<&[String]>,
-    word_expensive: &mut usage::WordCostCache,
+    word_expensive: &mut usage::WordCostCache<'_>,
     budget: &rivo_core::Budget,
 ) -> Result<bool> {
     let db = r.db;
@@ -630,7 +626,6 @@ fn has_non_deprecated_usage(
     };
     let scope_dirs = package_dirs.as_deref().or(module_dirs);
     Ok(!usage::word_too_many_occurrences(
-        project,
         None,
         scope_dirs,
         &s.name,

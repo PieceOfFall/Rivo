@@ -9,6 +9,8 @@ pub use search::{CallPattern, LocalRank, SymbolPage, SymbolRank, SymbolSearch};
 mod snapshot;
 mod update;
 mod watch;
+mod words;
+pub use words::WordIndex;
 pub use snapshot::{IndexStats, RefId, Snapshot, Source, SymbolId};
 
 use anyhow::{Context, Result, ensure};
@@ -33,6 +35,7 @@ const MAX_PROJECT_FILES: usize = 60_000;
 
 #[derive(Default)]
 struct State {
+    words: words::Slot,
     current: Option<Arc<Snapshot>>,
     watcher: Option<Listener>,
     last_scan: Option<Instant>,
@@ -160,6 +163,10 @@ impl Index {
                 current.is_some_and(|s| s.file(path).is_err())
                     || !self.project.root().join(path).is_file()
             });
+        if full || changes.words {
+            state.words = Default::default();
+        }
+        let current = state.current.as_ref();
         if !full
             && changes.paths.is_empty()
             && let Some(snapshot) = current

@@ -2,17 +2,17 @@
 //! unread parameters does not require a search for calls to their method.
 use super::{REFERENCE_LIMIT, spring};
 use anyhow::Result;
-use rivo_core::{Budget, Project, slash};
-use rivo_java::{RefId, Resolver, Snapshot, SymbolId};
+use rivo_core::{Budget, Project};
+use std::sync::Arc;
+use rivo_java::{Index, WordIndex, RefId, Resolver, Snapshot, SymbolId};
 use rivo_syntax::{Kind, Symbol, UseKind};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 // IDEA's PsiSearchHelperImpl.isCheapEnoughToSearch defaults:
 // ide.unused.symbol.calculation.maxFilesToSearchUsagesIn = 10
 // ide.unused.symbol.calculation.maxFilesSizeToSearchUsagesIn = 524288
 const PUBLIC_SEARCH_FILES: usize = 10;
 const PUBLIC_SEARCH_BYTES: u64 = 524_288;
-const MAX_SCANNED_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 fn expensive(db: &Snapshot, s: &Symbol, refs: &[RefId]) -> bool {
     if refs.len() > REFERENCE_LIMIT {
@@ -172,118 +172,48 @@ fn accessor_property_name(s: &Symbol) -> Option<String> {
     }
 }
 
-fn contains_word(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return false;
-    }
-    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    let mut start = 0;
-    while start + needle.len() <= haystack.len() {
-        let Some(pos) = haystack[start..]
-            .windows(needle.len())
-            .position(|w| w == needle)
-        else {
-            return false;
-        };
-        let at = start + pos;
-        let left_ok = at == 0 || !is_word(haystack[at - 1]);
-        let right_ok = at + needle.len() == haystack.len() || !is_word(haystack[at + needle.len()]);
-        if left_ok && right_ok {
-            return true;
-        }
-        start = at + 1;
-    }
-    false
+pub(super) struct WordCostCache<'a> {
+    index: &'a Index,
+    words: Option<Arc<WordIndex>>,
 }
 
-pub(super) type WordCostCache = HashMap<(Option<Vec<String>>, Option<String>, String), bool>;
+impl<'a> WordCostCache<'a> {
+    pub(super) fn new(index: &'a Index) -> Self {
+        Self { index, words: None }
+    }
+}
 
-/// Mirrors `UnusedSymbolUtil.processUsages` + `PsiSearchHelperImpl.isCheapEnoughToSearch`:
-/// counts project files inside `useScope` (`allowed_dirs` = `moduleWithDependentsScope`
-/// or package dir, excluding `ignore_path` when set) containing `word` as a whole word;
-/// stops at >10 files or >=512 KiB.
+/// Search across all file types in the effective use scope. The caller
+/// determines whether the file containing the declaration is eligible.
 pub(super) fn word_too_many_occurrences(
-    project: &Project,
     ignore_path: Option<&str>,
     allowed_dirs: Option<&[String]>,
     word: &str,
-    cache: &mut WordCostCache,
+    cache: &mut WordCostCache<'_>,
     budget: &Budget,
 ) -> Result<bool> {
-    let key = (
-        allowed_dirs.map(|d| d.to_vec()),
-        ignore_path.map(str::to_owned),
-        word.to_owned(),
-    );
-    if let Some(&cached) = cache.get(&key) {
-        return Ok(cached);
-    }
-    let needle = word.as_bytes();
+    let words = match &cache.words {
+        Some(index) => index,
+        None => cache.words.insert(cache.index.word_index(budget)?),
+    };
     let mut files_count = 0usize;
     let mut total_bytes = 0u64;
-    let mut too_many = false;
-    for (idx, entry) in project.walk(false).enumerate() {
-        if idx % 32 == 0 {
-            budget.check()?;
-        }
-        let Ok(entry) = entry else {
-            continue;
-        };
-        if !entry.file_type().is_some_and(|t| t.is_file()) {
-            continue;
-        }
-        let Ok(rel) = entry.path().strip_prefix(project.root()) else {
-            continue;
-        };
-        let rel_slash = slash(rel);
-        if ignore_path.is_some_and(|p| rel_slash == p)
-            || rel_slash.starts_with(".idea/")
-            || rel_slash.starts_with(".git/")
-            || rel_slash.contains("/target/")
-            || rel_slash.starts_with("target/")
-            || rel_slash.contains("/build/")
-            || rel_slash.starts_with("build/")
-        {
-            continue;
-        }
-        if let Some(dirs) = allowed_dirs
-            && !dirs.iter().any(|dir| rel_slash.starts_with(dir.as_str()))
-        {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        let len = meta.len();
-        if len == 0 || len > MAX_SCANNED_FILE_BYTES {
-            continue;
-        }
-        let Ok(bytes) = project.bytes(rel, MAX_SCANNED_FILE_BYTES) else {
-            continue;
-        };
-        if bytes.iter().take(4096).any(|&b| b == 0) {
-            continue;
-        }
-        if contains_word(&bytes, needle) {
-            files_count += 1;
-            total_bytes = total_bytes.saturating_add(len);
-            if files_count > PUBLIC_SEARCH_FILES || total_bytes >= PUBLIC_SEARCH_BYTES {
-                too_many = true;
-                break;
-            }
-        }
-    }
-    cache.insert(key, too_many);
-    Ok(too_many)
+    words.process_files(word, |path| {
+        Some(path) != ignore_path &&
+        allowed_dirs.is_none_or(|dirs| dirs.iter().any(|dir| path.starts_with(dir)))
+    }, |len| {
+        files_count += 1;
+        total_bytes = total_bytes.saturating_add(len);
+        files_count > PUBLIC_SEARCH_FILES || total_bytes >= PUBLIC_SEARCH_BYTES
+    }, budget)
 }
 
 pub(super) fn unreferenced(
     r: &mut Resolver<'_>,
     id: SymbolId,
     level: Option<u16>,
-    project: &Project,
     module_dirs: Option<&[String]>,
-    word_expensive: &mut WordCostCache,
+    word_expensive: &mut WordCostCache<'_>,
     budget: &Budget,
 ) -> Result<bool> {
     let db = r.db;
@@ -318,7 +248,6 @@ pub(super) fn unreferenced(
     if (s.has_flag("public") || s.has_flag("protected"))
         && matches!(s.kind, Kind::Method | Kind::Field | Kind::Constant)
         && word_too_many_occurrences(
-            project,
             Some(containing_path),
             member_scope,
             &s.name,
@@ -334,7 +263,6 @@ pub(super) fn unreferenced(
             // is module-with-dependents scope for property-name searches.
             if let Some(prop) = accessor_property_name(s)
                 && word_too_many_occurrences(
-                    project,
                     Some(containing_path),
                     module_dirs,
                     &prop,
@@ -351,19 +279,45 @@ pub(super) fn unreferenced(
     }
 }
 
+/// Reuse the declaration's checked syntax tree, and at most the most recent
+/// external caller. Reference postings for one file are contiguous.
+pub(super) struct CallContexts<'a> {
+    project: &'a Project,
+    file: u32,
+    text: &'a str,
+    root: tree_sitter::Node<'a>,
+    caller: Option<(u32, tree_sitter::Tree)>,
+}
+
+impl<'a> CallContexts<'a> {
+    pub(super) fn new(project: &'a Project, file: u32, text: &'a str, root: tree_sitter::Node<'a>) -> Self {
+        Self { project, file, text, root, caller: None }
+    }
+
+    fn root_for(&mut self, db: &Snapshot, file: u32, budget: &Budget) -> Result<tree_sitter::Node<'_>> {
+        if file == self.file {
+            return Ok(self.root);
+        }
+        if self.caller.as_ref().is_none_or(|(id, _)| *id != file) {
+            let source = db.files[file as usize].checked_text(self.project)?;
+            let tree = rivo_syntax::syntax_tree(rivo_syntax::Lang::Java, &source, budget)?;
+            self.caller = Some((file, tree));
+        }
+        Ok(self.caller.as_ref().unwrap().1.root_node())
+    }
+}
+
 /// Mirrors IDEA's `UnusedReturnValueLocalInspection.checkMethod`: returns `true` if
 /// `id` is a non-void, non-constructor method with no super method (`!MethodUtils.hasSuper`),
 /// at least one resolved project caller (including calls to overriding implementations), and
 /// every call site ignores the return value (standalone `expression_statement`).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn return_value_never_used(
     r: &mut Resolver<'_>,
     id: SymbolId,
     level: Option<u16>,
-    project: &Project,
     module_dirs: Option<&[String]>,
-    word_expensive: &mut WordCostCache,
-    text_cache: &mut HashMap<u32, String>,
+    word_expensive: &mut WordCostCache<'_>,
+    contexts: &mut CallContexts<'_>,
     budget: &Budget,
 ) -> Result<bool> {
     let db = r.db;
@@ -386,8 +340,7 @@ pub(super) fn return_value_never_used(
     if refs.is_empty() || expensive(db, s, refs) {
         return Ok(false);
     }
-    // Check in-memory overrides and call sites BEFORE any disk word scan (`word_too_many_occurrences`),
-    // because >99% of methods either have a non-void call site or a super method and fail cheaply.
+    // Eliminate super methods and consumed results before consulting the word index.
     let same_name = db.named(&s.name);
     if same_name.len() > REFERENCE_LIMIT {
         return Ok(false);
@@ -449,17 +402,8 @@ pub(super) fn return_value_never_used(
     // matching `ExpressionUtils.isVoidContext`).
     for site in call_sites.into_iter().chain(unresolved_sites) {
         budget.check()?;
-        let caller_text = if let Some(cached) = text_cache.get(&site.file) {
-            cached.as_str()
-        } else {
-            let loaded = db.files[site.file as usize].checked_text(project)?;
-            text_cache.insert(site.file, loaded);
-            text_cache[&site.file].as_str()
-        };
-        let tree = rivo_syntax::syntax_tree(rivo_syntax::Lang::Java, caller_text, budget)?;
         let span = db.reference(site).at;
-        let Some(node) = tree
-            .root_node()
+        let Some(node) = contexts.root_for(db, site.file, budget)?
             .named_descendant_for_byte_range(span.start as usize, span.end as usize)
         else {
             return Ok(false);
@@ -477,20 +421,11 @@ pub(super) fn return_value_never_used(
     // Mirrors IDEA's `UnusedReturnValueLocalInspection.checkMethod`: Javadoc `{@link #name(...)}`
     // / `@see #name(...)` references to this overload are non-`PsiReferenceExpression` usages
     // in `UnusedSymbolUtil.processUsages`, causing the inspection callback to return `false`.
-    let decl_text = if let Some(cached) = text_cache.get(&id.file) {
-        cached.as_str()
-    } else {
-        let loaded = db.files[id.file as usize].checked_text(project)?;
-        text_cache.insert(id.file, loaded);
-        text_cache[&id.file].as_str()
-    };
-    if has_javadoc_overload_link(decl_text, s) {
+    if has_javadoc_overload_link(contexts.text, s) {
         return Ok(false);
     }
-    // Only run the disk `isCheapEnoughToSearch` check for the rare methods whose every
-    // resolved call site truly ignored the return value.
     Ok(!((s.has_flag("public") || s.has_flag("protected"))
-        && word_too_many_occurrences(project, None, module_dirs, &s.name, word_expensive, budget)?))
+        && word_too_many_occurrences(None, module_dirs, &s.name, word_expensive, budget)?))
 }
 
 fn has_javadoc_overload_link(src: &str, s: &Symbol) -> bool {

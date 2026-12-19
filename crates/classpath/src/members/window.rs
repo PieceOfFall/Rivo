@@ -107,7 +107,7 @@ impl Catalog {
         let mut entries = VecDeque::new();
         let mut types = Vec::new();
         let lower = member.to_lowercase();
-        let incomplete = self.visit_tables(budget, |root, table, scan| {
+        let incomplete = self.visit_tables(budget, None, |root, table, scan| {
             for (i, entry) in table.entries().enumerate() {
                 if types.len() >= CallPattern::LIMIT {
                     return Ok(());

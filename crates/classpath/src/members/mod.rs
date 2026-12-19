@@ -26,7 +26,7 @@ impl Catalog {
         budget: &Budget,
         mut hit: impl FnMut(usize, &str, &str, Option<&str>),
     ) -> Result<bool> {
-        self.visit_tables(budget, |root, table, scan| {
+        self.visit_tables(budget, None, |root, table, scan| {
             let kind = &self.archives.roots[root].kind;
             for (i, entry) in table.entries().enumerate() {
                 if i % 512 == 0 {
@@ -52,6 +52,7 @@ impl Catalog {
     fn visit_tables(
         &self,
         budget: &Budget,
+        sdk_owner: Option<&dyn Fn(&str) -> bool>,
         mut accept: impl FnMut(usize, &table::Table, &Budget) -> Result<()>,
     ) -> Result<bool> {
         let mut incomplete = false;
@@ -75,7 +76,7 @@ impl Catalog {
             );
             let result = self
                 .members
-                .get(id, root, &scan)
+                .get(id, root, sdk_owner.filter(|_| root.sdk()), &scan)
                 .and_then(|table| accept(id, &table, &scan));
             if result.is_err() {
                 budget.check()?;

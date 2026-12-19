@@ -15,10 +15,12 @@ use std::{collections::HashSet, path::Path};
 #[derive(Default)]
 pub(super) struct Dirty {
     pub scan: bool,
+    pub words: bool,
     pub paths: HashSet<String>,
 }
 impl Dirty {
     pub fn mark(&mut self, path: &Path) {
+        self.words = true;
         if self.scan {
             return;
         }

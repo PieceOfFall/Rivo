@@ -21,8 +21,8 @@ pub(crate) struct Table {
 }
 
 impl Table {
-    fn load(root: &Root, budget: &Budget) -> Result<Self> {
-        let raw = names(root, budget)?;
+    fn load(root: &Root, owner: Option<&dyn Fn(&str) -> bool>, budget: &Budget) -> Result<Self> {
+        let raw = names(root, owner, budget)?;
         let mut rows = Vec::new();
         let mut unicode = Vec::new();
         let mut folded = String::with_capacity(raw.len());
@@ -158,7 +158,7 @@ struct State {
 #[derive(Default)]
 pub(crate) struct Tables(Mutex<State>);
 impl Tables {
-    pub(crate) fn get(&self, id: usize, root: &Root, budget: &Budget) -> Result<Arc<Table>> {
+    pub(crate) fn get(&self, id: usize, root: &Root, owner: Option<&dyn Fn(&str) -> bool>, budget: &Budget) -> Result<Arc<Table>> {
         let mut state = loop {
             budget.check()?;
             if let Some(slot) = self.0.try_lock_for(Duration::from_millis(20)) {
@@ -168,7 +168,11 @@ impl Tables {
         if let Some(table) = state.by_root.get(&id) {
             return Ok(table.clone());
         }
-        let table = Arc::new(Table::load(root, budget)?);
+        if owner.is_some() {
+            drop(state);
+            return Ok(Arc::new(Table::load(root, owner, budget)?));
+        }
+        let table = Arc::new(Table::load(root, None, budget)?);
         let bytes = table.bytes();
         if state.bytes + bytes <= MAX_RESIDENT {
             state.by_root.insert(id, table.clone());

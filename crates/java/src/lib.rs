@@ -5,7 +5,7 @@ mod index;
 pub mod lombok;
 pub use index::{
     CallPattern, Index, IndexStats, LocalRank, RefId, Snapshot, Source, SymbolId, SymbolPage,
-    SymbolRank, SymbolSearch,
+    SymbolRank, SymbolSearch, WordIndex,
 };
 
 mod navigation;
