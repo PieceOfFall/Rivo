@@ -389,3 +389,56 @@ fn cross_file_queries_observe_completed_writes_and_directory_moves_without_a_pol
     assert_eq!(index.snapshot(&budget)?.named("Rewritten").len(), 1);
     Ok(())
 }
+
+#[test]
+fn file_words_are_generation_scoped_and_cancellable() -> Result<()> {
+    use std::{sync::Arc, time::Duration};
+
+    let dir = tempfile::tempdir()?;
+    let project = Project::open(dir.path())?;
+    fs::write(
+        dir.path().join("User.java"),
+        "class User { /* token token */ }",
+    )?;
+    fs::write(dir.path().join("names.txt"), "token\n")?;
+    fs::write(dir.path().join("binary.dat"), b"\0token")?;
+    fs::create_dir(dir.path().join("target"))?;
+    fs::write(dir.path().join("target/ignored.txt"), "token")?;
+    let index = Index::new(project);
+    let budget = Budget::seconds(10);
+    let lengths = |words: &rivo_java::WordIndex| -> Result<Vec<u64>> {
+        let mut lengths = vec![];
+        words.process_files(
+            "token",
+            |_| true,
+            |len| {
+                lengths.push(len);
+                false
+            },
+            &budget,
+        )?;
+        Ok(lengths)
+    };
+    let first = index.word_index(&budget)?;
+    assert!(Arc::ptr_eq(&first, &index.word_index(&budget)?));
+    let before = lengths(&first)?;
+    assert_eq!(before.len(), 2);
+    assert!(first.process_files("token", |p| p.ends_with(".txt"), |n| n == 6, &budget)?);
+    fs::write(dir.path().join("names.txt"), "other\n")?;
+    index.invalidate("names.txt");
+    let cancelled = Budget::seconds(10);
+    cancelled.cancel.cancel();
+    assert!(index.word_index(&cancelled).is_err());
+    assert!(
+        first
+            .process_files("token", |_| true, |_| true, &cancelled)
+            .is_err()
+    );
+    let next = index.word_index(&budget)?;
+    assert!(!Arc::ptr_eq(&first, &next));
+    assert_eq!(lengths(&first)?, before);
+    assert_eq!(lengths(&next)?.len(), 1);
+    assert!(index.release_if_idle(Duration::ZERO));
+    assert!(!Arc::ptr_eq(&next, &index.word_index(&budget)?));
+    Ok(())
+}

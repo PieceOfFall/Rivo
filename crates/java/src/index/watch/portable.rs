@@ -10,7 +10,6 @@ use super::Dirty;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use parking_lot::Mutex;
 use rivo_core::{Budget, Project};
-use rivo_syntax::Lang;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -83,7 +82,8 @@ impl Tracked {
                 {
                     let stamp = entry_stamp(abs)?;
                     descriptors.push((abs.to_path_buf(), stamp));
-                } else if Lang::for_path(rel).is_some() {
+                } else {
+                    // Non-source text also contributes to the word index.
                     if files.len() >= MAX_SYNC_FILES {
                         return None;
                     }

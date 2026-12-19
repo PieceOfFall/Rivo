@@ -189,6 +189,7 @@ impl<'a> Analyzer<'a> {
             (self.project.text(path)?, None)
         };
         let mut report = Collector {
+            index: self.index,
             project: self.project,
             problems: vec![],
             comments: None,
@@ -268,6 +269,7 @@ impl<'a> Analyzer<'a> {
     }
 }
 struct Collector<'a> {
+    index: &'a Index,
     project: &'a Project,
     lines: Lines<'a>,
     comments: Option<suppression::Comments>,
