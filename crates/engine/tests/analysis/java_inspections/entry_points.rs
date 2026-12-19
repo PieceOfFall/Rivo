@@ -314,3 +314,108 @@ async fn public_type_names_share_the_member_search_cost_limit() -> Result<()> {
     assert_eq!(at(&rows, "unused"), [(3, 20)]);
     Ok(())
 }
+
+#[tokio::test]
+async fn junit_and_testng_apply_distinct_class_visibility_and_method_rules() -> Result<()> {
+    let (root, engine) = workspace(&[
+        ("J4.java", fixture!("J4")),
+        ("J5.java", fixture!("J5")),
+        ("NG.java", fixture!("NG")),
+        ("Tests.java", fixture!("Tests")),
+        ("AnnotationOnly.java", fixture!("AnnotationOnly")),
+    ])?;
+    for (package, name, meta) in [
+        ("org.junit", "Test", ""),
+        ("org.testng.annotations", "Test", ""),
+        ("org.junit.platform.commons.annotation", "Testable", ""),
+        (
+            "org.junit.jupiter.api",
+            "Test",
+            "@org.junit.platform.commons.annotation.Testable ",
+        ),
+        (
+            "org.junit.jupiter.api",
+            "TestTemplate",
+            "@org.junit.platform.commons.annotation.Testable ",
+        ),
+        ("org.junit.jupiter.api", "BeforeEach", ""),
+        ("org.junit.jupiter.api", "BeforeAll", ""),
+        (
+            "org.junit.jupiter.params",
+            "ParameterizedTest",
+            "@org.junit.jupiter.api.TestTemplate ",
+        ),
+    ] {
+        let dir = root.path().join("src").join(package.replace('.', "/"));
+        fs::create_dir_all(&dir)?;
+        fs::write(
+            dir.join(format!("{name}.java")),
+            format!("package {package}; {meta}public @interface {name} {{}}"),
+        )?;
+    }
+    for (file, expected) in [
+        (
+            "J4",
+            vec![
+                (5, 24),
+                (6, 39),
+                (7, 16),
+                (8, 30),
+                (9, 17),
+                (11, 7),
+                (12, 16),
+                (13, 23),
+                (14, 23),
+                (14, 45),
+                (15, 17),
+            ],
+        ),
+        (
+            "J5",
+            vec![(5, 24), (6, 39), (8, 30), (9, 17), (14, 45), (15, 17)],
+        ),
+        (
+            "NG",
+            vec![
+                (5, 24),
+                (6, 39),
+                (9, 17),
+                (11, 7),
+                (12, 16),
+                (13, 23),
+                (14, 23),
+                (14, 45),
+                (15, 17),
+            ],
+        ),
+        ("Tests", vec![(14, 88), (15, 68), (17, 17), (23, 17)]),
+        (
+            "AnnotationOnly",
+            vec![
+                (6, 7),
+                (7, 26),
+                (9, 7),
+                (10, 33),
+                (15, 7),
+                (16, 46),
+                (18, 7),
+                (19, 29),
+            ],
+        ),
+    ] {
+        let rows = findings(&engine, file, "warning").await?;
+        assert_eq!(at(&rows, "unused"), expected, "{file}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn deprecated_members_keep_their_class_but_can_be_unused_in_private_scope() -> Result<()> {
+    let (_root, engine) = workspace(&[("Deprecations.java", fixture!("Deprecations"))])?;
+    let rows = findings(&engine, "Deprecations", "warning").await?;
+    assert_eq!(
+        at(&rows, "unused"),
+        [(4, 18), (4, 31), (5, 17), (5, 33), (8, 30), (8, 50)]
+    );
+    Ok(())
+}

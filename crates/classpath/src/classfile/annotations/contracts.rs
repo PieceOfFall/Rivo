@@ -30,7 +30,10 @@ impl Details<'_> {
             // on their containers. Only array depth is modeled by data flow.
             if target.path.is_some_and(|path| path.iter().any(|&b| b != 0)) {
                 r.annotation(0)?;
-            } else if let Some(attr) = self.contract(r)? {
+            } else if let Some(attr) = self.contract(
+                r,
+                kind == rivo_syntax::Kind::Annotation && target.path.is_none(),
+            )? {
                 declared |= attr.name == "java.lang.Deprecated";
                 save(
                     target.parameter,
@@ -50,7 +53,7 @@ impl Details<'_> {
         Ok(())
     }
 
-    fn contract(&self, r: &mut Reader<'_>) -> Result<Option<Annotation>> {
+    fn contract(&self, r: &mut Reader<'_>, meta: bool) -> Result<Option<Annotation>> {
         let string = |index| self.names.get(index).copied().flatten();
         let ty = string(r.short()?).unwrap_or_default();
         let pairs = r.short()?;
@@ -60,6 +63,8 @@ impl Details<'_> {
                 | "Ljavax/annotation/CheckReturnValue;"
                 | "Lcom/google/errorprone/annotations/CheckReturnValue;"
                 | "Lcom/google/errorprone/annotations/CanIgnoreReturnValue;"
+                | "Lorg/assertj/core/util/CanIgnoreReturnValue;"
+                | "Lorg/assertj/core/annotation/CanIgnoreReturnValue;"
                 | "Lorg/jetbrains/annotations/CheckReturnValue;"
                 | "Lorg/jetbrains/annotations/Nullable;"
                 | "Lorg/jetbrains/annotations/NotNull;"
@@ -95,9 +100,18 @@ impl Details<'_> {
                 _ => r.value(0)?,
             }
         }
-        if !contract && !keep {
+        // A user-defined meta-annotation can be an intermediate step to a
+        // registered entry point. Preserve its name, not arbitrary values.
+        if !contract && !keep && !meta {
             return Ok(None);
         }
+        let Some(name) = ty
+            .strip_prefix('L')
+            .and_then(|t| t.strip_suffix(';'))
+            .filter(|s| !s.is_empty() && !s.contains([';', '[', '.']))
+        else {
+            return Ok(None);
+        };
         let mut args = String::new();
         if let Some(s) = value {
             args = format!("value={}", serde_json::to_string(s)?);
@@ -108,10 +122,7 @@ impl Details<'_> {
             }
             args.push_str(if flag { "pure=true" } else { "pure=false" });
         }
-        Ok(Some(annotation(
-            &ty[1..ty.len() - 1].replace('/', "."),
-            args,
-        )))
+        Ok(Some(annotation(&name.replace(['/', '$'], "."), args)))
     }
 }
 

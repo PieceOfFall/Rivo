@@ -164,6 +164,18 @@ impl Resolver<'_> {
         Some(target)
     }
 
+    /// An unresolved functional interface is not evidence of a void result.
+    pub fn discards_result(&mut self, site: RefId, context: rivo_syntax::ResultContext) -> bool {
+        use rivo_syntax::ResultContext;
+        match context {
+            ResultContext::Value => false,
+            ResultContext::Discarded => true,
+            ResultContext::Functional(offset) => {
+                self.functional_returns_void(site.file, self.db.reference(site).owner(), offset)
+            }
+        }
+    }
+
     /// True only when the target interface is bound and its declared
     /// single abstract method requires no return value.
     pub fn functional_returns_void(&mut self, file: u32, owner: Option<u32>, start: u32) -> bool {

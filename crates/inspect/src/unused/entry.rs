@@ -6,6 +6,8 @@ use anyhow::Result;
 use rivo_syntax::{Annotation, Kind, Symbol, is_main};
 use std::collections::HashSet;
 mod module;
+mod results;
+mod testing;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Role {
@@ -14,11 +16,21 @@ pub(super) struct Role {
     pub injected: bool,
     entry: bool,
     implicit: bool,
+    can_ignore: bool,
+    marked_override: bool,
 }
 
 impl Role {
-    pub fn used(self) -> bool {
-        self.entry || self.implicit
+    pub fn used(self, s: &Symbol) -> bool {
+        // In the current file private methods consult implicit providers,
+        // but do not perform the global entry-point search.
+        self.implicit
+            || self.injected
+            || self.entry && !(s.kind.callable() && s.has_flag("private"))
+    }
+
+    pub fn check_return(self) -> bool {
+        !self.entry && !self.can_ignore && !self.marked_override
     }
 }
 
@@ -49,17 +61,25 @@ impl Entries {
                 file,
                 local: index as u32,
             };
+            let outer_can_ignore = s
+                .owner
+                .is_some_and(|owner| roles[owner as usize].can_ignore);
             let role = &mut roles[index];
-            role.entry |= is_main(s, unit.lang, level) || is_deprecated_symbol(unit, s);
+            role.entry |= is_main(s, unit.lang, level) || is_deprecated_symbol(r, id);
+            role.can_ignore = outer_can_ignore || results::can_ignore(r, id);
+            role.marked_override = s.kind == Kind::Method
+                && s.annotated("Override")
+                    .is_some_and(|a| qualified(r, id, a) == "java.lang.Override");
             if report.enhanced {
                 role.implicit = possibly_invoked_by_framework(unit, s);
                 role.entry |= role.implicit && s.annotated("Override").is_none();
             } else {
+                role.entry |= testing::lifecycle(s);
                 for annotation in &s.annotations {
                     let name = qualified(r, id, annotation);
                     role.injected |= injected(report.profile, r, &name);
                     role.implicit |= provider(s, &name);
-                    role.entry |= junit_config(s, &name);
+                    role.entry |= junit_config(s, &name) || testing::test(r, id, &name);
                 }
                 role.entry |= role.injected;
             }
@@ -91,13 +111,13 @@ impl Entries {
     }
 }
 
-fn qualified(r: &Resolver<'_>, id: SymbolId, annotation: &Annotation) -> String {
+pub(super) fn qualified(r: &Resolver<'_>, id: SymbolId, annotation: &Annotation) -> String {
     let unit = r.db.unit(id.file);
     let name = rivo_java::annotations::imported(unit, &annotation.name);
     if name.contains('.') {
         name.to_owned()
     } else {
-        r.type_name(id, name)
+        r.canonical_type(id, name)
     }
 }
 
@@ -139,6 +159,13 @@ fn injected(profile: &Profile, r: &Resolver<'_>, name: &str) -> bool {
     }
     // Pattern matching is on the direct annotation. MetaAnnotationUtil
     // follows the declarations for concrete qualified names only.
+    meta_matches(r, name, |name| registered(profile, name))
+}
+
+fn meta_matches(r: &Resolver<'_>, name: &str, matches: impl Fn(&str) -> bool) -> bool {
+    if matches(name) {
+        return true;
+    }
     let [start] = r.db.types_named(name) else {
         return false;
     };
@@ -157,7 +184,7 @@ fn injected(profile: &Profile, r: &Resolver<'_>, name: &str) -> bool {
         }
         for a in declaration.annotations.iter().take(128) {
             let meta = qualified(r, id, a);
-            if registered(profile, &meta) {
+            if matches(&meta) {
                 return true;
             }
             if let [next] = r.db.types_named(&meta)

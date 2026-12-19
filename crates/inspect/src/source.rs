@@ -471,22 +471,4 @@ impl Collector<'_> {
     }
 }
 
-pub(super) fn switch_statement(switch: Node<'_>) -> bool {
-    // The same syntax is also legal as a standalone switch statement.
-    switch.parent().is_some_and(|n| {
-        matches!(
-            n.kind(),
-            "block"
-                | "constructor_body"
-                | "switch_block_statement_group"
-                | "switch_rule"
-                | "labeled_statement"
-                | "if_statement"
-                | "while_statement"
-                | "for_statement"
-                | "enhanced_for_statement"
-                | "do_statement"
-        ) && n.child_by_field_name("condition") != Some(switch)
-            && n.child_by_field_name("value") != Some(switch)
-    })
-}
+pub(super) use rivo_syntax::switch_statement;

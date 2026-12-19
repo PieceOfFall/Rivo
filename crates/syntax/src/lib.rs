@@ -15,6 +15,8 @@ mod operation;
 pub use operation::{Operation, Operator, Promotion};
 mod parse;
 mod recovery;
+mod result_context;
+pub use result_context::{ResultContext, switch_statement};
 
 pub use entry::is_main;
 pub use java::visits::OWNER_VISIT_LIMIT;

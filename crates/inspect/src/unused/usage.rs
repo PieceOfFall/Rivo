@@ -341,10 +341,8 @@ impl<'a> CallContexts<'a> {
     }
 }
 
-/// Mirrors IDEA's `UnusedReturnValueLocalInspection.checkMethod`: returns `true` if
-/// `id` is a non-void, non-constructor method with no super method (`!MethodUtils.hasSuper`),
-/// at least one resolved project caller (including calls to overriding implementations), and
-/// every call site ignores the return value (standalone `expression_statement`).
+/// UnusedReturnValueLocalInspection processes all usages, even a method's
+/// own recursive calls. Its reference search is independent of "unused".
 pub(super) fn return_value_never_used(
     r: &mut Resolver<'_>,
     id: SymbolId,
@@ -357,17 +355,6 @@ pub(super) fn return_value_never_used(
     let db = r.db;
     let s = db.symbol(id);
     if s.kind != Kind::Method || s.ty.is_empty() || s.ty == "void" || s.has_flag("native") {
-        return Ok(false);
-    }
-    // Skip methods annotated with `@CanIgnoreReturnValue` or framework annotations.
-    if s.annotations.iter().any(|a| {
-        let short = rivo_java::annotations::short(&a.name);
-        short == "CanIgnoreReturnValue"
-            || short == "Override"
-            || short == "Bean"
-            || short == "Test"
-            || short.ends_with("Mapping")
-    }) {
         return Ok(false);
     }
     let refs = db.references_named(&s.name);
@@ -396,8 +383,12 @@ pub(super) fn return_value_never_used(
             }
         }
     }
-    let mut call_sites = Vec::new();
-    let mut unresolved_sites = Vec::new();
+    if let Some(property) = accessor_property_name(r, id)
+        && word_too_many_occurrences(None, module_dirs, &property, word_expensive, budget)?
+    {
+        return Ok(false);
+    }
+    let mut found = false;
     for (index, &site) in refs.iter().enumerate() {
         if index.is_multiple_of(64) {
             budget.check()?;
@@ -406,10 +397,12 @@ pub(super) fn return_value_never_used(
         if !matches!(
             v.kind,
             UseKind::Call | UseKind::MethodRef | UseKind::MethodLookup
-        ) {
+        ) || module_dirs
+            .is_some_and(|dirs| !dirs.iter().any(|dir| db.path(site.file).starts_with(dir)))
+        {
             continue;
         }
-        if matches!(v.kind, UseKind::MethodRef | UseKind::MethodLookup) {
+        if v.kind == UseKind::MethodLookup {
             if targets.iter().any(|&t| possible_use(r, t, site, level)) {
                 return Ok(false);
             }
@@ -418,46 +411,37 @@ pub(super) fn return_value_never_used(
         if s.has_flag("private") && site.file != id.file {
             continue;
         }
-        if v.args.len() != s.params.len()
+        if v.kind == UseKind::Call
+            && v.args.len() != s.params.len()
             && !(s.params.last().is_some_and(|p| p.ty.ends_with("..."))
                 && v.args.len() + 1 >= s.params.len())
         {
             continue;
         }
-        if let Some(d) = r.definition(site) {
-            if targets.contains(&d.symbol) {
-                call_sites.push(site);
-            }
-        } else if r.api_method(site, level).is_none() {
-            // Unresolved call with matching name and arity: still safe if it is
-            // also in a void context (`expression_statement`), otherwise bail out.
-            unresolved_sites.push(site);
-        }
-    }
-    if call_sites.is_empty() || r.has_non_call_usage(id, false, || Ok(true), module_dirs, budget)? {
-        return Ok(false);
-    }
-    // Verify EVERY resolved (and potentially matching unresolved) call site is in a void
-    // context (`expression_statement` directly containing the `method_invocation`,
-    // matching `ExpressionUtils.isVoidContext`).
-    for site in call_sites.into_iter().chain(unresolved_sites) {
-        budget.check()?;
-        let span = db.reference(site).at;
-        let Some(node) = contexts
-            .root_for(db, site.file, budget)?
-            .named_descendant_for_byte_range(span.start as usize, span.end as usize)
-        else {
-            return Ok(false);
-        };
-        let Some(inv) = node.parent().filter(|p| p.kind() == "method_invocation") else {
-            return Ok(false);
-        };
-        if !inv
-            .parent()
-            .is_some_and(|p| p.kind() == "expression_statement")
+        // A same-name occurrence alone does not yield a UsageInfo.
+        if r.definition(site)
+            .is_none_or(|d| !targets.contains(&d.symbol))
         {
+            continue;
+        }
+        found = true;
+        let context = if v.kind == UseKind::MethodRef {
+            rivo_syntax::ResultContext::Functional(v.at.start)
+        } else {
+            let Some(node) = contexts
+                .root_for(db, site.file, budget)?
+                .named_descendant_for_byte_range(v.at.start as usize, v.at.end as usize)
+            else {
+                return Ok(false);
+            };
+            let Some(call) = node.parent().filter(|p| p.kind() == "method_invocation") else {
+                return Ok(false);
+            };
+            rivo_syntax::ResultContext::call(call)
+        };
+        if !r.discards_result(site, context) {
             return Ok(false);
         }
     }
-    Ok(true)
+    Ok(found && !r.has_non_call_usage(id, false, || Ok(true), module_dirs, budget)?)
 }

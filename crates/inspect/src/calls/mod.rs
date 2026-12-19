@@ -34,17 +34,8 @@ impl Collector<'_> {
         let Some(parent) = call.parent() else {
             return Ok(());
         };
-        if !matches!(
-            parent.kind(),
-            "expression_statement" | "lambda_expression" | "for_statement"
-        ) {
-            return Ok(());
-        }
-        if parent.kind() == "expression_statement" && yields_switch_value(parent) {
-            return Ok(());
-        }
-        if parent.kind() == "for_statement" && parent.child_by_field_name("condition") == Some(call)
-        {
+        let context = rivo_syntax::ResultContext::call(call);
+        if context == rivo_syntax::ResultContext::Value {
             return Ok(());
         }
         let Some(name) = call.child_by_field_name("name") else {
@@ -74,9 +65,7 @@ impl Collector<'_> {
         if !candidates.platform && !candidates.declared && !writes {
             return Ok(());
         }
-        if parent.kind() == "lambda_expression"
-            && !resolver.functional_returns_void(file, r.owner(), parent.start_byte() as u32)
-        {
+        if !resolver.discards_result(site, context) {
             return Ok(());
         }
         if writes {
@@ -95,18 +84,6 @@ impl Collector<'_> {
         }
         Ok(())
     }
-}
-
-/// The Java grammar wraps a switch rule expression in an expression
-/// statement even when the switch as a whole supplies a value (JLS 15.28).
-fn yields_switch_value(statement: Node<'_>) -> bool {
-    let Some(rule) = statement.parent().filter(|n| n.kind() == "switch_rule") else {
-        return false;
-    };
-    let Some(switch) = rule.parent().and_then(|block| block.parent()) else {
-        return false;
-    };
-    !crate::source::switch_statement(switch)
 }
 
 struct Candidates {

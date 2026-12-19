@@ -37,6 +37,7 @@ fn symbol(name: &str, kind: Kind, flags: usize) -> Symbol {
         parents: vec![],
         type_params: vec![],
         annotations: vec![],
+        doc_deprecated: false,
         value: Default::default(),
     }
 }

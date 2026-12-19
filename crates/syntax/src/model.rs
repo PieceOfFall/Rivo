@@ -141,6 +141,9 @@ pub struct Symbol {
     pub parents: Vec<String>,
     pub type_params: Vec<String>,
     pub annotations: Vec<Annotation>,
+    /// A top-level @deprecated tag on the bound documentation comment.
+    /// This is independent of any annotation with a similar name.
+    pub doc_deprecated: bool,
     pub flags: Vec<String>,
     pub value: Expr,
 }

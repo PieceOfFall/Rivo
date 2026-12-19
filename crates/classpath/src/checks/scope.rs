@@ -109,6 +109,18 @@ impl<'a> Needed<'a> {
                 self.include(&import.path);
             }
         }
+        // A fully qualified annotation is a scoped identifier. There need
+        // not be a corresponding import or unqualified type occurrence.
+        for s in &unit.symbols {
+            if self.full() {
+                break;
+            }
+            for annotation in &s.annotations {
+                if annotation.name.contains('.') {
+                    self.include(&annotation.name);
+                }
+            }
+        }
         let resolver = Resolver::new(self.db);
         let mut tried = HashSet::new();
         for (n, r) in unit.refs.iter().enumerate() {
@@ -195,6 +207,13 @@ impl<'a> Needed<'a> {
             }
             if self.full() {
                 break;
+            }
+            // Meta-annotations are declarations too. Follow them in the
+            // same module selection, with the same byte and class limits.
+            if member.kind == Kind::Annotation {
+                for annotation in &member.annotations {
+                    self.include(&annotation.name);
+                }
             }
             for ty in &member.parents {
                 self.signature(ty);

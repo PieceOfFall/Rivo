@@ -33,7 +33,7 @@ fn candidate(
 ) -> bool {
     let s = r.db.symbol(id);
     let unit = r.db.unit(id.file);
-    if role.used()
+    if role.used(s)
         || s.name == "_"
         || s.name.starts_with("ignored")
         || s.has_flag("native")
@@ -403,7 +403,6 @@ impl Collector<'_> {
                 local: n as u32,
             };
             let role = entries.roles[n];
-            let mut is_unused_method = false;
             // Both inspections ask SuperMethodsSearch for a non-static
             // signature. Only the method check also considers an interface
             // implemented by a subclass that inherits this implementation.
@@ -431,7 +430,6 @@ impl Collector<'_> {
                     self.unused_type_parameters(r, id, s, root, text)?;
                 }
                 if eligible
-                    && !is_deprecated_symbol(unit, s)
                     && (s.kind != Kind::Constructor
                         || usage::check_constructor(db, id, &unused_types))
                     && usage::unreferenced(
@@ -445,9 +443,6 @@ impl Collector<'_> {
                 {
                     if s.kind.is_type() {
                         unused_types.insert(id.local);
-                    }
-                    if s.kind == Kind::Method {
-                        is_unused_method = true;
                     }
                     let at = self.lines.position(s.at.start as usize)?;
                     self.add_through(
@@ -465,7 +460,7 @@ impl Collector<'_> {
             if check_deprecated_used
                 && (s.kind.is_type()
                     || matches!(s.kind, Kind::Method | Kind::Field | Kind::Constant))
-                && is_deprecated_symbol(unit, s)
+                && is_deprecated_symbol(r, id)
                 && !crate::suppression::java(
                     root,
                     text,
@@ -489,9 +484,9 @@ impl Collector<'_> {
                 );
             }
             if check_unused_return
-                && !is_unused_method
                 && s.kind == Kind::Method
-                && eligible
+                && !overrides
+                && role.check_return()
                 && !crate::suppression::java(root, text, s.at.start as usize, "UnusedReturnValue")
                 && usage::return_value_never_used(
                     r,
@@ -516,23 +511,28 @@ impl Collector<'_> {
     }
 }
 
-fn is_deprecated_symbol(unit: &rivo_syntax::Unit, s: &Symbol) -> bool {
-    s.annotated("Deprecated").is_some_and(|a| {
-        matches!(
-            rivo_java::annotations::imported(unit, &a.name),
-            "Deprecated" | "java.lang.Deprecated"
-        )
-    })
+fn is_deprecated_symbol(r: &Resolver<'_>, id: SymbolId) -> bool {
+    let s = r.db.symbol(id);
+    s.doc_deprecated
+        || s.annotated("Deprecated")
+            .is_some_and(|a| entry::qualified(r, id, a) == "java.lang.Deprecated")
 }
 
 /// Mirrors IDEA's `DeprecationInspectionBase.isElementInsideDeprecated`:
 /// returns `true` if `site` sits inside any enclosing declaration that is deprecated.
-fn is_inside_deprecated(db: &rivo_java::Snapshot, site: rivo_java::RefId) -> bool {
+fn is_inside_deprecated(r: &Resolver<'_>, site: rivo_java::RefId) -> bool {
+    let db = r.db;
     let unit = db.unit(site.file);
     let mut cur = db.reference(site).owner();
     while let Some(local) = cur {
         let sym = &unit.symbols[local as usize];
-        if is_deprecated_symbol(unit, sym) {
+        if is_deprecated_symbol(
+            r,
+            SymbolId {
+                file: site.file,
+                local,
+            },
+        ) {
             return true;
         }
         cur = sym.owner;
@@ -566,7 +566,7 @@ fn has_non_deprecated_usage(
         if site.file == id.file && s.extent.contains(&v.at.start) {
             continue;
         }
-        if is_inside_deprecated(db, site) {
+        if is_inside_deprecated(r, site) {
             continue;
         }
         if let Some(d) = r.definition(site)

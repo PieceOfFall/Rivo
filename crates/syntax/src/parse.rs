@@ -110,6 +110,12 @@ impl<'s> Extractor<'s> {
             end_line: end.row as u32 + 1,
             end_column,
         };
+        let doc_deprecated = self.unit.lang == Lang::Java
+            && first.start_byte() < node.start_byte()
+            && self.src[first.start_byte()..node.start_byte()].contains("@deprecated")
+            && crate::javadoc::attached(&self.unit, self.src, node.start_byte(), None).is_some_and(
+                |doc| crate::javadoc::block_tags(&doc).any(|tag| tag.name == "deprecated"),
+            );
         Symbol {
             declaration,
             name: self.text(name).trim_matches('`').to_owned(),
@@ -122,6 +128,7 @@ impl<'s> Extractor<'s> {
             type_params: vec![],
             parents: vec![],
             annotations: vec![],
+            doc_deprecated,
             flags: vec![],
             value: Default::default(),
         }
