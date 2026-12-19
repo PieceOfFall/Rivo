@@ -100,10 +100,11 @@ impl Doc<'_> {
                 let class = &param[..at];
                 // Only array brackets and spaces delimit the class name
                 // for the label. An explicit ellipsis remains part of it.
-                if class.ends_with("...") || class.contains('<') {
+                if class.ends_with("...") {
                     label.push_str(class);
                 } else {
-                    label.push_str(&self.class_label(class));
+                    let base = class.split_once('<').map_or(class, |(base, _)| base);
+                    label.push_str(&self.class_label(base));
                 }
                 label.push_str(&param[at..]);
             }
@@ -128,15 +129,6 @@ impl Doc<'_> {
                 })
                 .map(Target::class));
         };
-        // The display provider tokenizes the signature on commas before
-        // asking the PSI factory for each type. The usage collector instead
-        // receives the original parameter elements.
-        if link.parameters.is_some_and(|p| {
-            p.split(',')
-                .any(|arg| arg.matches('<').count() != arg.matches('>').count())
-        }) {
-            return Ok(None);
-        }
         let context = Some(self.id.local);
         let roots = if let Some(scope) = self.resolver.doc_class(self.id.file, context, qualifier) {
             let ids =
@@ -221,15 +213,17 @@ impl Doc<'_> {
 }
 
 pub(super) fn format_link_tag(data: &str, plain: bool, d: &Doc<'_>) -> Result<String> {
+    render_reference(data, plain, true, d)
+}
+
+fn render_reference(data: &str, plain: bool, inline: bool, d: &Doc<'_>) -> Result<String> {
     let Some(mut link) = Link::parse(data) else {
         return markup::label(data);
     };
     // A class reference with type arguments ends at its closing angle
     // bracket. The following fragment is a label, not a second reference.
-    if let Some((class, _)) = link.qualifier.split_once('<')
-        && let Some(end) = link.qualifier.rfind('>')
-    {
-        let tail = data[end + 1..].trim();
+    if let Some((class, _)) = link.qualifier.split_once('<') {
+        let tail = data[link.class_holder().len()..].trim();
         link = Link {
             qualifier: class,
             target: class,
@@ -237,6 +231,11 @@ pub(super) fn format_link_tag(data: &str, plain: bool, d: &Doc<'_>) -> Result<St
             parameters: None,
             label: (!tail.is_empty()).then_some(tail),
         };
+    } else if link.member == Some("") && link.parameters.is_some() {
+        // No name token followed '#'. Parentheses belong to the label.
+        return markup::label(data.split_once('#').map_or(data, |(_, rest)| rest));
+    } else if let Some(label) = link.interrupted_label(inline) {
+        return markup::label(&label);
     }
     let target = d.find_doc_target(link)?;
     let label = d.link_label(link, target.as_ref())?;
@@ -254,9 +253,10 @@ pub(super) fn format_see_tag(data: &str, d: &Doc<'_>) -> Result<String> {
     if data.starts_with(['<', '"']) {
         markup::render(data, d)
     } else {
-        format_link_tag(
+        render_reference(
             data,
             Link::parse(data).is_some_and(|link| link.label.is_some()),
+            false,
             d,
         )
     }

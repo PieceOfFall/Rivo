@@ -474,3 +474,19 @@ ConstantExpressionVisitor.visitClassObjectAccessExpression 第 592–602 行返�
 ### 引用检查回放
 
 新增 19 个公共接口测试，和已有 4 个标签测试一起通过。11 组临时工程共 50 份文件，逐条比较 lint_files 中 inspectionId 为 JavadocReference 的完整对象，包括出现次数、位置、文本、严重性和同检查器内的顺序。535 条均相同，50 份顺序一致。拆分声明收集、可访问性判断和测试后，110 份完整响应保持相同。这里仅评价该检查器。全部检查器合并后匹配 792 条、额外 0 条、缺 124 条，其中无 inspectionId 的 ERROR 缺 44 条。快速文档 8/10 完全相同，另两份涉及截断后标签。
+
+### 类型片段错误与快速文档的标签
+
+再录两份含行内链接、块标签和抑制注解的 Java 文件，共九个请求。连同前一组，出现三种不同的输出来源。
+
+- JavaDocParser.parseMaybeGenericType 在方法签名内折叠 DOC_TYPE_HOLDER，在类引用处折叠 DOC_REFERENCE_HOLDER。JavaDocElementType 的惰性片段回到 JavaDocParser.parseJavadocType / parseJavadocReference。ReferenceParser.parseReferenceParameterList 第 276–307 行若读不到类型就报告 expected.identifier，接着仍要求右尖括号或逗号。嵌套列表各生成自己的错误节点。DefaultHighlightVisitor 第 47–59 行按 PsiErrorElement 报出，未受 JavadocReference 的抑制控制。JavaErrorVisitor.visitKeyword 调用 TypeChecker.checkIllegalVoidType。返回类型与 void.class 是允许的位置，文档里的类型引用不在此列。
+- JavadocDeclarationInspection.checkForBadCharacters 第 333–340 行逐个报告 DOC_COMMENT_BAD_CHARACTER。括号与尖括号内使用不同的词法状态。问号只在后者能作为合法的通配符，方括号只在前者能作为参数类型的一部分。两个 inspectionId 的抑制开关独立。
+- JavaDocInfoGenerator.generateLinkValue 先用 getRefElement 确定引用，再用 getLinkLabel 合并其后的数据元素。PsiInlineDocTagImpl.VALUE_BIT_SET 包含坏字符，PsiDocTagImpl 的集合没有它。参数范围内的空白不属于数据元素，回到注释正文后保留标签内的空格。JavaDocUtil.findReferenceTarget 对缺少右括号的成员直接返回空结果。快速文档使用标签文本，引用检查仍可按已生成的类型元素匹配。
+
+进一步录制的两个文件把类型引用、嵌套形参和链接标签分开。JavaDocParser.parseJavadocReference 传入 diamonds=true，parseJavadocType 的 flags=7 不含位 8。ReferenceParser.parseReferenceParameterList 把相应位传给第一个类型，消费逗号后清零，parseTypeInfo 只在启用该位且当前令牌为 GT 时允许空实参。List<> 和 List<List<>> 作为类引用均可，Map<String,List<>> 的第二项会产生缺失标识符错误。
+
+LocalRefUseInfo.visitReferenceElement 第 773 行起独立注册嵌套的类引用。类引用的泛型实参及其通配符上界能使用类型，闭合尖括号后的标签文本不能。JavaDocUtil.getMemberLabelText 第 466–501 行对类型名再次调用 getLabelText。PsiResolveHelperImpl.resolveReferencedClass 通过 createReferenceFromText 解析类名，显示最短类名。JavaDocUtil.findReferencedMember 在解析前以逗号分割，类型片段中的逗号也会拆开。这个分割方式只适用于展示，检查器沿用类型持有者。
+
+复测 13 组，54 个文件各请求 get_file_problems、lint_files，另作 17 次 get_symbol_info。581 条 JavadocReference 的完整对象、次数和同检查器内顺序均相同，17 份快速文档完整相同。合并所有检查器后，lint_files 中 1,013 条相同，无额外项，仍缺 53 条。未命中项包括 11 条冗余重写、9 条未使用、7 条 JavadocDeclaration、5 条除零和 2 条继承签名冲突。缺失的第三条 ERROR 是标记移除的 finalize()。47 项相关公共接口测试通过。绑定最短类型名需要与实录一致的项目 SDK 配置；未配置的普通目录仍按原有模式处理。
+
+在 91bd1a8 的发布版上，与改动前的相同请求逐项比较，Jackson 和 Guava 的文件检查各多命中 2、6 条。Commons Lang 及其补充文件有 10 条由找不到符号改为不可访问。原先命中的诊断、符号查询与调用查询均保持。更完整的汇总见[兼容基线](../MCP_COMPATIBILITY.md)。

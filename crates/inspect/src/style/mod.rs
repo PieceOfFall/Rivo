@@ -93,12 +93,20 @@ pub(super) struct Checks {
 }
 
 impl Checks {
-    pub(super) fn new(report: &Collector<'_>, text: &str, level: Option<u16>) -> Option<Self> {
+    pub(super) fn new(
+        report: &Collector<'_>,
+        text: &str,
+        level: Option<u16>,
+        has_doc_refs: bool,
+    ) -> Option<Self> {
         let javadoc_ref = report
             .profile
             .level(javadoc::REFERENCE, Severity::Error)
             .is_some_and(|severity| severity >= report.minimum);
-        if report.minimum == Severity::Error && !report.profile.promotes_warnings() && !javadoc_ref
+        if report.minimum == Severity::Error
+            && !report.profile.promotes_warnings()
+            && !javadoc_ref
+            && !has_doc_refs
         {
             return None;
         }
@@ -343,7 +351,8 @@ impl Checks {
                     || self.javadoc_link
                     || self.javadoc_dangling
                     || self.javadoc_blank_lines
-                    || self.javadoc_ref =>
+                    || self.javadoc_ref
+                    || !resolver.db.unit(file).doc_references.is_empty() =>
             {
                 javadoc::check_comment(report, resolver, classpath, file, node, text, self)
             }

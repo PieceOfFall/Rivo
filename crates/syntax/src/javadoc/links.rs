@@ -2,6 +2,9 @@
 //! not references. Binding happens against the current snapshot.
 use super::{block_tags, inline_tags, trim_doc_lines};
 use crate::parse::Extractor;
+mod holder;
+pub use holder::DocTypeIssue;
+use holder::{class_holder, parameter_parts};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use tree_sitter::Node;
@@ -42,6 +45,16 @@ impl<'a> Link<'a> {
                 false
             })
             .unwrap_or(text.len());
+        // A closing parenthesis leaves the signature lexer state even
+        // when an argument list in the type fragment did not close.
+        let end = if let Some((_, member)) = text[..end].split_once('#')
+            && member.contains('(')
+            && let Some(close) = text[..end].find(')')
+        {
+            close + 1
+        } else {
+            end
+        };
         let target = &text[..end];
         let rest = text[end..].trim();
         let label = (!rest.is_empty()).then_some(rest);
@@ -49,7 +62,6 @@ impl<'a> Link<'a> {
             .split_once('#')
             .map_or((target, None), |(q, t)| (q, Some(t)));
         let (member, parameters) = match tail {
-            Some("") => return None,
             Some(t) => match t.split_once('(') {
                 Some((m, p)) => (Some(m), Some(p.strip_suffix(')')?.trim())),
                 None => (Some(t), None),
@@ -181,7 +193,7 @@ impl DocReference {
         };
         // JavaDocParser separates a module reference. Java code references
         // exclude the trailing array/ellipsis tokens and URL punctuation.
-        let qualifier = link.qualifier.split(':').next()?;
+        let qualifier = link.class_holder().split(':').next()?;
         let qualifier_start = qualifier.find('/').map_or(0, |at| at + 1);
         link.qualifier = qualifier[qualifier_start..]
             .trim_end_matches("[]")
@@ -230,48 +242,6 @@ impl<'a> Link<'a> {
     }
 }
 
-fn value_char(c: char) -> bool {
-    c.is_ascii_digit() || matches!(c, '.' | '-' | '[' | ']') || crate::java_identifier_start(c)
-}
-
-/// _JavaDocLexer in DOC_TAG_VALUE_IN_PAREN, after the comment lexer
-/// has handled leading asterisks. BAD_CHARACTER ends parseMethodRef.
-fn parameter_parts(args: &str) -> (&str, &str) {
-    let mut line_start = false;
-    for (at, c) in args.char_indices() {
-        match c {
-            '\r' | '\n' => line_start = true,
-            ' ' | '\t' | '\x0c' => (),
-            '*' if line_start => (),
-            ',' | '<' | '>' => line_start = false,
-            _ if value_char(c) => line_start = false,
-            _ => return args.split_at(at),
-        }
-    }
-    (args, "")
-}
-
-/// Subsequent value tokens are independent holders. Consume separators
-/// by byte length to keep offsets correct for non-ASCII identifiers.
-fn remaining_types(mut rest: &str, end: usize) -> impl Iterator<Item = (usize, &str)> {
-    std::iter::from_fn(move || {
-        loop {
-            rest = rest.trim_start_matches(|c| !value_char(c));
-            if rest.is_empty() {
-                return None;
-            }
-            let at = end - rest.len();
-            let len = rest.find(|c| !value_char(c)).unwrap_or(rest.len());
-            let token = &rest[..len];
-            rest = &rest[len..];
-            let ty = token.split('[').next()?.trim_end_matches("...");
-            if !ty.is_empty() && !crate::java_keyword(ty) {
-                return Some((at, ty));
-            }
-        }
-    })
-}
-
 impl<'a> SourceLink<'a> {
     pub fn member(&self) -> Option<(usize, &'a str)> {
         self.link.member?;
@@ -301,12 +271,8 @@ impl<'a> SourceLink<'a> {
             let offset = self.raw.len().saturating_sub(args.len() + 1);
             let (prefix, rest) = parameter_parts(args);
             (prefix, rest, offset)
-        } else if let Some((before, tail)) = self.raw.split_once('<') {
-            (
-                tail.rsplit_once('>').map_or(tail, |(args, _)| args),
-                "",
-                before.len() + 1,
-            )
+        } else if let Some((before, tail)) = class_holder(self.raw).split_once('<') {
+            (tail.strip_suffix('>').unwrap_or(tail), "", before.len() + 1)
         } else {
             ("", "", 0)
         };
@@ -341,6 +307,6 @@ impl<'a> SourceLink<'a> {
             let target = trimmed[..end].trim_end().trim_end_matches("...");
             (!target.is_empty() && !crate::java_keyword(target)).then_some((at, target))
         })
-        .chain(remaining_types(rest, end))
+        .chain(holder::remaining_types(rest, end))
     }
 }

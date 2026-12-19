@@ -7,7 +7,7 @@ use crate::{Collector, Severity, suppression};
 use anyhow::Result;
 use rivo_classpath::{CheckClasspath, DocAccess, DocLinks, ValueError};
 use rivo_java::Resolver;
-use rivo_syntax::javadoc::{block_tags, inline_tags, trim_doc_lines};
+use rivo_syntax::javadoc::{DocReference, DocTypeIssue, block_tags, inline_tags, trim_doc_lines};
 use tree_sitter::Node;
 
 pub(super) const DECLARATION: &str = "JavadocDeclaration";
@@ -53,6 +53,9 @@ pub(super) fn check_comment(
     }
     if checks.javadoc_blank_lines && !suppressed(BLANK_LINES) {
         check_javadoc_blank_lines(report, node, text, raw, base)?;
+    }
+    if raw.contains('@') {
+        check_type_holders(report, r.db.unit(file), node, text, check_decl)?;
     }
     let first = report.problems.len();
     if (check_decl || check_reference) && raw.contains('@') {
@@ -679,6 +682,66 @@ fn strip_doc_prefix(line: &str) -> &str {
     }
 }
 
+fn sites<'a>(
+    unit: &'a rivo_syntax::Unit,
+    node: Node<'_>,
+) -> impl Iterator<Item = &'a DocReference> {
+    let base = node.start_byte();
+    let end = node.end_byte();
+    // References are grouped by comment. Inline and block tags within a
+    // group are not necessarily in source order.
+    let first = unit
+        .doc_references
+        .partition_point(|site| (site.start as usize) < base);
+    unit.doc_references[first..]
+        .iter()
+        .take_while(move |site| (site.start as usize) < end)
+}
+
+/// A type holder feeds both the normal Java parser and a separate
+/// JavadocDeclaration inspection. Only the latter can be suppressed.
+fn check_type_holders(
+    report: &mut Collector<'_>,
+    unit: &rivo_syntax::Unit,
+    node: Node<'_>,
+    text: &str,
+    declaration: bool,
+) -> Result<()> {
+    for site in sites(unit, node) {
+        report.budget.check()?;
+        if site.is_java_snippet || !(site.text.contains(['(', '<']) || site.text.ends_with("void"))
+        {
+            continue;
+        }
+        let Some(target) = site.in_source(text) else {
+            continue;
+        };
+        target.visit_type_issues(|offset, issue| {
+            let at = site.start as usize + offset;
+            let (message, subject) = match issue {
+                DocTypeIssue::BadCharacter if declaration => {
+                    return warn(
+                        report,
+                        node,
+                        text,
+                        at,
+                        DECLARATION,
+                        "Illegal character".into(),
+                    );
+                }
+                DocTypeIssue::BadCharacter => return Ok(()),
+                DocTypeIssue::Identifier => ("Identifier expected", None),
+                DocTypeIssue::Separator(depth) => ("'>' or ',' expected", Some(depth)),
+                DocTypeIssue::Void => ("Illegal type: 'void'", None),
+            };
+            let pos = report.lines.position(at)?;
+            report.add_from(pos, pos, Severity::Error, None, message.into(), subject);
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 /// Visit the parent tag before its qualifier. The method and class are
 /// separate references and use different highlight ranges.
 fn check_javadoc_references(
@@ -691,17 +754,7 @@ fn check_javadoc_references(
     check_deprecation: bool,
 ) -> Result<()> {
     let unit = r.db.unit(file);
-    let base = node.start_byte();
-    let end = node.end_byte();
-    // References are grouped by comment. Inline and block tags within a
-    // group are not necessarily in source order.
-    let first = unit
-        .doc_references
-        .partition_point(|site| (site.start as usize) < base);
-    for site in unit.doc_references[first..]
-        .iter()
-        .take_while(|site| (site.start as usize) < end)
-    {
+    for site in sites(unit, node) {
         let start = site.start as usize;
         let Some(status) = links.get(site.start) else {
             continue;

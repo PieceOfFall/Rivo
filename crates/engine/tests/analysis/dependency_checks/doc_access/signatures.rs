@@ -129,6 +129,7 @@ public class References { }
     assert_eq!(
         errors(&engine, "src/demo/References.java").await?,
         [
+            (7, "Illegal type: 'void'".into()),
             missing(3, "missing()"),
             missing(4, "Missing"),
             missing(5, "Unknown<Absent>"),
@@ -160,8 +161,20 @@ import java.util.List;
 class Example { void run(List<?> x){} void map(java.util.Map<String, ?> m){} }"#,
     )?;
     let engine = open(root)?;
+    let (syntax, references): (Vec<_>, Vec<_>) = errors(&engine, "src/demo/Example.java")
+        .await?
+        .into_iter()
+        .partition(|(_, message)| message.ends_with("expected"));
+    let mut expected = Vec::new();
+    for line in [3, 3, 3, 5, 5, 6, 7] {
+        expected.push((line, "Identifier expected".to_owned()));
+        expected.push((line, "'>' or ',' expected".to_owned()));
+    }
+    // The nested List<Class<...> has two unfinished argument lists.
+    expected.insert(10, (5, "'>' or ',' expected".to_owned()));
+    assert_eq!(syntax, expected);
     assert_eq!(
-        errors(&engine, "src/demo/Example.java").await?,
+        references,
         [
             missing(3, "missing(List<"),
             missing(4, "missing(Unknown"),
@@ -178,5 +191,258 @@ class Example { void run(List<?> x){} void map(java.util.Map<String, ?> m){} }"#
             missing(7, "Y"),
         ]
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn type_holder_syntax_errors_survive_reference_suppression_and_retain_multiplicity()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    module(root, "")?;
+    let path = "src/demo/Demo.java";
+    let source = r#"package demo;
+import java.util.List;
+class Demo {
+    /** {@link #run(List<Class<?>>)}
+     * {@link #run(List<Bad|Other>)}
+     * {@link #run(List<>)}
+     * {@link #run(List<String>)}
+     * {@link #run(List<String, ?>)}
+     * {@link List<Integer>#run(List<String>)}
+     */
+    @SuppressWarnings("JavadocReference")
+    public void showSyntax(){}
+    void run(List<?> x){}
+}"#;
+    fs::write(root.join(path), source)?;
+    let engine = open(root)?;
+    let response = engine
+        .call(
+            "get_file_problems",
+            serde_json::json!({"filePath":path,"errorsOnly":true}),
+            Default::default(),
+        )
+        .await?;
+    let errors = response["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            (
+                p["line"].as_u64().unwrap(),
+                p["column"].as_u64().unwrap(),
+                p["description"].as_str().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let at = |line: usize, marker: &str| {
+        1 + source.lines().nth(line - 1).unwrap().find(marker).unwrap() as u64
+    };
+    let ident = "Identifier expected";
+    let close = "'>' or ',' expected";
+    assert_eq!(
+        errors,
+        [
+            (4, at(4, "?"), ident),
+            (4, at(4, "?"), close),
+            (4, at(4, "?"), close),
+            (5, at(5, "|"), close),
+            (6, at(6, ">"), ident),
+            (8, at(8, " ?"), ident),
+            (8, at(8, " ?"), close)
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn quick_documentation_uses_data_elements_after_a_closed_reference_as_the_label() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    module(root, "")?;
+    let path = "src/demo/Display.java";
+    fs::write(
+        root.join(path),
+        r#"package demo;
+import java.util.List;
+class Display {
+    public void work(List<String> x){}
+    /** {@link #work(List<?>)} / {@link #work(List<? extends Number>) nice label} / {@link #work(List<String>)}
+     * / {@link #work(List<?> arg) hello world} / {@link #missing(X|Y)} / {@link #work(List<String>) label}
+     * / {@link Display#()} / {@link #()} / {@link Display#}
+     */
+    public void showLinks(){}
+}"#,
+    )?;
+    let engine = open(root)?;
+    let result = engine
+        .call(
+            "get_symbol_info",
+            serde_json::json!({"filePath":path,"line":9,"column":17}),
+            Default::default(),
+        )
+        .await?;
+    let doc = result["documentation"].as_str().unwrap();
+    assert!(doc.ends_with(concat!(
+        "?>) / ?extendsNumber>)nice label / [`work(List)`](psi_element://demo.Display#work(java.util.List)) ",
+        "/ ?>arg)hello world / |Y) / [`label`](psi_element://demo.Display#work(java.util.List)) / () / () / Display."
+    )), "{doc}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn declaration_checks_bad_characters_in_their_lexer_state() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    module(root, "")?;
+    let path = "src/demo/Example.java";
+    let source = r#"package demo;
+import java.util.List;
+class Example {
+    /** {@link #run(List<?>)} {@link List<?>}
+     * {@link List<String[]>} {@link #run(String[])}
+     * {@link #run(X|Y)} {@link #run(X&Y)} {@code #run(List<?>)}
+     */
+    @SuppressWarnings("JavadocReference")
+    void first(){}
+    /** {@link #run(List<?>)} */
+    @SuppressWarnings("JavadocDeclaration")
+    void second(){}
+}"#;
+    fs::write(root.join(path), source)?;
+    let engine = open(root)?;
+    let result = engine
+        .call(
+            "lint_files",
+            serde_json::json!({"files":[path],"min_severity":"warning"}),
+            Default::default(),
+        )
+        .await?;
+    let errors = result["items"][0]["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["inspectionId"] == "JavadocDeclaration")
+        .map(|p| {
+            assert_eq!(p["description"], "Illegal character");
+            assert_eq!(p["severity"], "WARNING");
+            (p["line"].as_u64().unwrap(), p["column"].as_u64().unwrap())
+        })
+        .collect::<Vec<_>>();
+    let at = |line: usize, marker: char| {
+        1 + source.lines().nth(line - 1).unwrap().find(marker).unwrap() as u64
+    };
+    assert_eq!(
+        errors,
+        [
+            (4, at(4, '?')),
+            (5, at(5, '[')),
+            (5, at(5, ']')),
+            (6, at(6, '|')),
+            (6, at(6, '&'))
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn class_holders_use_type_arguments_but_not_member_text_in_the_label() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    module(root, "")?;
+    let path = "src/demo/Usage.java";
+    fs::write(
+        root.join(path),
+        r#"package demo;
+import java.util.List;
+import java.util.Map;
+public class Usage {
+    public static class Direct {}
+    public static class Nested {}
+    public static class Bounded {}
+    public static class Qualified {}
+    public static class LabelOnly {}
+    public static class Ignored {}
+    public static class Argument {}
+    /** {@link List<Direct>} {@link List<List<Nested>>}
+     * {@link List<? extends Bounded>} {@link List<demo.Usage.Qualified>}
+     * {@link List<Direct>#missing(Ignored)} {@link List<?> LabelOnly}
+     * {@link #missing(List<Argument>)} {@link List<>} {@link List<List<>>}
+     * {@link Map<String,List<>>}
+     */
+    public void display(){}
+}"#,
+    )?;
+    let engine = open(root)?;
+    let result = engine
+        .call(
+            "lint_files",
+            serde_json::json!({"files":[path],"min_severity":"warning"}),
+            Default::default(),
+        )
+        .await?;
+    let problems = result["items"][0]["problems"].as_array().unwrap();
+    let unused = problems
+        .iter()
+        .filter(|p| {
+            p["inspectionId"] == "unused"
+                && p["description"].as_str().unwrap().starts_with("Class '")
+        })
+        .map(|p| p["line"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(unused, [9, 10, 4]);
+    let syntax = problems
+        .iter()
+        .filter(|p| p["description"] == "Identifier expected")
+        .map(|p| p["line"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(syntax, [16]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn link_provider_resolves_type_fragments_and_splits_signature_tokens_before_parsing()
+-> Result<()> {
+    if rivo_toolchain::commands::java_home().is_none() {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    module(root, r#"<orderEntry type="inheritedJdk"/>"#)?;
+    fs::write(
+        root.join(".idea/misc.xml"),
+        r#"<project><component name="ProjectRootManager" languageLevel="JDK_17" project-jdk-name="temurin21" project-jdk-type="JavaSDK"/></project>"#,
+    )?;
+    let path = "src/demo/Labels.java";
+    fs::write(
+        root.join(path),
+        r#"package demo;
+import java.util.List;
+import java.util.Map;
+public class Labels {
+    public void work(List<String> x){}
+    public void two(Map<String, Integer> x){}
+    /** {@link #work(List<>)} / {@link #work(List<String)} / {@link #work(java.util.List<java.lang.String>)}
+     * / {@link #work(List<String)>} / {@link #two(Map<String,Integer>)} / {@link #two(Map)}
+     */
+    public void showLabels(){}
+}"#,
+    )?;
+    let engine = open(root)?;
+    let result = engine
+        .call(
+            "get_symbol_info",
+            serde_json::json!({"filePath":path,"line":10,"column":17}),
+            Default::default(),
+        )
+        .await?;
+    let doc = result["documentation"].as_str().unwrap();
+    let work = "[`work(List)`](psi_element://demo.Labels#work(java.util.List))";
+    let expected = format!(
+        "{work} / {work} / {work} / [`>`](psi_element://demo.Labels#work(java.util.List)) / two(Map) / [`two(Map)`](psi_element://demo.Labels#two(java.util.Map))"
+    );
+    assert!(doc.ends_with(&expected), "{doc}");
     Ok(())
 }

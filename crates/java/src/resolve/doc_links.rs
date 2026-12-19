@@ -203,8 +203,16 @@ impl Resolver<'_> {
     }
 
     fn doc_signature(&self, file: u32, context: Option<u32>, parameters: &str) -> Vec<Ty> {
-        let mut types: Vec<_> = split_generics(parameters)
-            .into_iter()
+        self.parameter_types(file, context, split_generics(parameters).into_iter())
+    }
+
+    fn parameter_types<'a>(
+        &self,
+        file: u32,
+        context: Option<u32>,
+        parts: impl Iterator<Item = &'a str>,
+    ) -> Vec<Ty> {
+        let mut types: Vec<_> = parts
             .map(|p| self.ty(file, context, doc_parameter(p).0, &Bindings::new()))
             .collect();
         if let Some(local) = context
@@ -255,9 +263,19 @@ impl Resolver<'_> {
         let Some(name) = link.member else {
             return Ok(Vec::new());
         };
-        let signature = link
-            .signature()
-            .map(|params| self.doc_signature(file, context, params));
+        let signature = link.signature().map(|params| {
+            if for_display {
+                // JavaDocUtil tokenizes on commas before creating each
+                // type independently. PSI inspection uses whole holders.
+                self.parameter_types(
+                    file,
+                    context,
+                    params.split(',').filter(|s| !s.trim().is_empty()),
+                )
+            } else {
+                self.doc_signature(file, context, params)
+            }
+        });
         let db = self.db;
         let named = db.named(name);
         let mut current = Some(scope);
@@ -349,9 +367,16 @@ impl Resolver<'_> {
     ) -> Result<bool> {
         let db = self.db;
         let symbol = db.symbol(target);
-        let Some(link) = Link::parse(&site.text) else {
+        let Some(mut link) = Link::parse(&site.text) else {
             return Ok(false);
         };
+        if link.qualifier.contains('<') {
+            // The closing angle returns the lexer to comment text.
+            // A following '#...' is a label, not another usage.
+            link.qualifier = link.class_holder();
+            link.member = None;
+            link.parameters = None;
+        }
         if symbol.kind.is_type() {
             // LocalRefUseInfo.Builder.registerLocalRef ignores self-references.
             if target.file == file
@@ -379,15 +404,20 @@ impl Resolver<'_> {
                     rest = prefix;
                 }
             }
-            if let Some(params) = link.signature() {
-                let mut types = self.doc_signature(file, site.context, params);
-                while let Some(mut ty) = types.pop() {
-                    ty.dims = 0;
-                    if self.class(&ty) == Some(target) {
-                        return Ok(true);
-                    }
-                    types.extend(ty.args);
+            let mut types = if link.qualifier.contains('<') {
+                self.ty(file, site.context, link.qualifier, &Bindings::new())
+                    .args
+            } else if let Some(params) = link.signature() {
+                self.doc_signature(file, site.context, params)
+            } else {
+                return Ok(false);
+            };
+            while let Some(mut ty) = types.pop() {
+                ty.dims = 0;
+                if self.class(&ty) == Some(target) {
+                    return Ok(true);
                 }
+                types.extend(ty.args);
             }
             return Ok(false);
         }
