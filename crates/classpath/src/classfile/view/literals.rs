@@ -10,30 +10,35 @@ impl Constant {
 }
 
 impl Details<'_> {
-    /// Quick docs print Java object values, while the declaration view
-    /// spells out a compilable expression for non-finite constants.
+    /// StubBuildingVisitor writes non-finite constants as division
+    /// expressions. The compiled PSI evaluator only visits a literal or
+    /// a prefix and its operand when evaluating an initializer directly.
+    pub(crate) fn non_finite(&self, index: usize, descriptor: &str) -> Option<f64> {
+        if !matches!(descriptor, "D" | "F") {
+            return None;
+        }
+        let bits = self.pool.get(index)?.bits();
+        let value = if descriptor == "D" {
+            f64::from_bits((u64::from(bits) << 32) | u64::from(self.pool.get(index + 1)?.bits()))
+        } else {
+            f32::from_bits(bits) as f64
+        };
+        (!value.is_finite()).then_some(value)
+    }
+
+    /// Quick docs still show the constant variable's value.
     pub(crate) fn doc_literal(&self, index: usize, descriptor: &str) -> Option<String> {
-        if matches!(descriptor, "D" | "F") {
-            let bits = self.pool.get(index)?.bits();
-            let value = if descriptor == "D" {
-                f64::from_bits(
-                    (u64::from(bits) << 32) | u64::from(self.pool.get(index + 1)?.bits()),
-                )
-            } else {
-                f32::from_bits(bits) as f64
-            };
-            if !value.is_finite() {
-                return Some(
-                    if value.is_nan() {
-                        "NaN"
-                    } else if value.is_sign_negative() {
-                        "-Infinity"
-                    } else {
-                        "Infinity"
-                    }
-                    .to_owned(),
-                );
-            }
+        if let Some(value) = self.non_finite(index, descriptor) {
+            return Some(
+                if value.is_nan() {
+                    "NaN"
+                } else if value.is_sign_negative() {
+                    "-Infinity"
+                } else {
+                    "Infinity"
+                }
+                .to_owned(),
+            );
         }
         self.field_value(index, descriptor)
     }

@@ -3369,6 +3369,7 @@ dependencies = [
  "anyhow",
  "arcstr",
  "blake3",
+ "icu_properties",
  "rivo-core",
  "serde",
  "tree-sitter",

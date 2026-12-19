@@ -148,6 +148,7 @@ mod annotations;
 mod assertions;
 mod binary_docs;
 mod calls;
+mod doc_access;
 mod documentation;
 mod hierarchy;
 mod idea;

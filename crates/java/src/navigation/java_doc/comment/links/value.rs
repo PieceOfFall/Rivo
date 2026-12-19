@@ -2,25 +2,40 @@
 //! being evaluated is the field's initializer. Only references *inside*
 //! it need to name constant variables.
 use super::{Doc, Field, Kind, Link, SymbolId};
-use crate::Resolver;
+mod numeric;
+use crate::{Resolver, documentation::DocLibrary};
 use anyhow::Result;
+use rivo_core::{Budget, Project};
 use rivo_syntax::{Lang, expression};
 use tree_sitter::{Node, Tree};
 
 #[derive(Debug)]
 enum Value {
     Text(String),
+    Type(String),
     Char(char),
     Int(i32),
     Long(i64),
-    Real(String),
+    Float(f32),
+    Double(f64),
     Bool(bool),
 }
 
 impl Value {
     fn plain(&self) -> String {
         match self {
-            Self::Text(s) | Self::Real(s) => s.clone(),
+            Self::Text(s) => s.clone(),
+            Self::Type(ty) => format!("PsiType:{ty}"),
+            Self::Float(v) if v.is_infinite() => Self::Double(*v as f64).plain(),
+            Self::Double(v) if v.is_infinite() => {
+                if v.is_sign_negative() {
+                    "-Infinity".into()
+                } else {
+                    "Infinity".into()
+                }
+            }
+            Self::Float(v) => format!("{v:?}"),
+            Self::Double(v) => format!("{v:?}"),
             Self::Char(c) => c.to_string(),
             Self::Int(n) => n.to_string(),
             Self::Long(n) => n.to_string(),
@@ -65,19 +80,11 @@ impl Value {
             return Some(Self::Int(n));
         }
         if let Some(float) = text.strip_suffix(['f', 'F']) {
-            return Some(Self::Real(format!("{:?}", float.parse::<f32>().ok()?)));
+            return Some(Self::Float(float.parse().ok()?));
         }
-        let value = text.trim_end_matches(['d', 'D']).parse::<f64>().ok()?;
-        Some(Self::Real(if value.is_infinite() {
-            if value.is_sign_negative() {
-                "-Infinity"
-            } else {
-                "Infinity"
-            }
-            .into()
-        } else {
-            format!("{value:?}")
-        }))
+        Some(Self::Double(
+            text.trim_end_matches(['d', 'D']).parse().ok()?,
+        ))
     }
 
     fn display(&self, spec: Option<&str>) -> Option<String> {
@@ -137,15 +144,7 @@ impl Value {
             return (left.len() <= 65536).then_some(Self::Text(left));
         }
         let boolean = match (self, right) {
-            (Self::Int(a), Self::Int(b)) => match op {
-                "<" => a < b,
-                "<=" => a <= b,
-                ">" => a > b,
-                ">=" => a >= b,
-                "==" => a == b,
-                "!=" => a != b,
-                _ => return None,
-            },
+            (Self::Text(a), Self::Text(b)) if matches!(op, "==" | "!=") => (a == b) == (op == "=="),
             (Self::Bool(a), Self::Bool(b)) => match op {
                 "&&" | "&" => a && b,
                 "||" | "|" => a || b,
@@ -153,7 +152,7 @@ impl Value {
                 "==" => a == b,
                 _ => return None,
             },
-            _ => return None,
+            (left, right) => return left.numeric(op, right),
         };
         Some(Self::Bool(boolean))
     }
@@ -206,24 +205,57 @@ fn unquote(text: &str, delimiter: char) -> Option<String> {
 }
 
 struct Evaluation<'a, 'db> {
-    doc: &'a Doc<'db>,
+    doc: Option<&'a Doc<'db>>,
+    project: &'a Project,
+    library: &'a dyn DocLibrary,
+    budget: &'a Budget,
     resolver: Resolver<'db>,
     remaining: usize,
     visited: Vec<SymbolId>,
 }
 
+impl Resolver<'_> {
+    /// ValueDocTagInfo checks the initializer expression itself. References
+    /// inside the initializer must still resolve to constant variables.
+    pub fn doc_constant_initializer(
+        &self,
+        id: SymbolId,
+        project: &Project,
+        library: &dyn DocLibrary,
+        budget: &Budget,
+    ) -> Result<bool> {
+        let mut evaluation = Evaluation {
+            doc: None,
+            project,
+            library,
+            budget,
+            resolver: Resolver::new(self.db),
+            remaining: 256,
+            visited: Vec::new(),
+        };
+        Ok(evaluation.field(id, 0)?.is_some())
+    }
+}
+
 impl Evaluation<'_, '_> {
     fn field(&mut self, id: SymbolId, depth: usize) -> Result<Option<Value>> {
-        self.doc.budget.check()?;
+        self.budget.check()?;
         if depth >= 32 || self.visited.contains(&id) || self.remaining == 0 {
             return Ok(None);
         }
-        let symbol = self.doc.db.symbol(id);
+        let symbol = self.resolver.db.symbol(id);
         if !matches!(symbol.kind, Kind::Field | Kind::Constant) {
             return Ok(None);
         }
-        if depth > 0 && !(symbol.kind == Kind::Constant || symbol.has_flag("final")) {
-            return Ok(None);
+        if depth > 0 {
+            let ty = self.resolver.type_name(id, &symbol.ty);
+            // Only primitive or String constant variables participate in
+            // another expression. The inspected field can itself be boxed.
+            if !(symbol.kind == Kind::Constant || symbol.has_flag("final"))
+                || !(rivo_syntax::java_primitive(&ty) || ty == "String")
+            {
+                return Ok(None);
+            }
         }
         if let Some(n) = self.resolver.constant_int(id.file, &symbol.value) {
             let value = if symbol.ty == "char" {
@@ -234,15 +266,30 @@ impl Evaluation<'_, '_> {
             return Ok(value);
         }
         self.visited.push(id);
-        let result = if id.file == self.doc.id.file {
-            self.initializer(id, self.doc.text, self.doc.declaration_tree()?, depth)?
+        let result = if let Some(doc) = self.doc
+            && id.file == doc.id.file
+        {
+            self.initializer(id, doc.text, doc.declaration_tree()?, depth)?
+        } else if self.resolver.db.unit(id.file).binary_version.is_some() {
+            if let Some(owner) = self.resolver.db.owner_type(id) {
+                self.binary_field(&self.resolver.db.fqn(owner), &symbol.name)?
+            } else {
+                None
+            }
         } else {
-            let text = self.doc.db.files[id.file as usize].checked_text(self.doc.project)?;
-            let tree = rivo_syntax::syntax_tree(Lang::Java, &text, self.doc.budget)?;
+            let text = self.resolver.db.files[id.file as usize].checked_text(self.project)?;
+            let tree = rivo_syntax::syntax_tree(Lang::Java, &text, self.budget)?;
             self.initializer(id, &text, &tree, depth)?
         };
         self.visited.pop();
         Ok(result)
+    }
+
+    fn binary_field(&self, owner: &str, field: &str) -> Result<Option<Value>> {
+        Ok(self
+            .library
+            .declaration(owner)?
+            .and_then(|class| class.fields.get(field)?.as_deref().and_then(Value::literal)))
     }
 
     fn initializer(
@@ -252,7 +299,7 @@ impl Evaluation<'_, '_> {
         tree: &Tree,
         depth: usize,
     ) -> Result<Option<Value>> {
-        let span = self.doc.db.symbol(id).at;
+        let span = self.resolver.db.symbol(id).at;
         let Some(node) = tree
             .root_node()
             .named_descendant_for_byte_range(span.start as usize, span.end as usize)
@@ -279,6 +326,13 @@ impl Evaluation<'_, '_> {
         self.remaining -= 1;
         let raw = &text[node.byte_range()];
         let value = match node.kind() {
+            // ConstantExpressionVisitor returns the operand type. The
+            // Javadoc provider renders PsiType using its presentable name.
+            "class_literal" => node.named_child(0).map(|ty| {
+                let name = &text[ty.byte_range()];
+                let simple = name.rsplit('.').next().unwrap_or(name);
+                Value::Type(simple.split_whitespace().collect())
+            }),
             "true"
             | "false"
             | "string_literal"
@@ -289,10 +343,22 @@ impl Evaluation<'_, '_> {
                     .child_by_field_name("field")
                     .unwrap_or(node)
                     .start_byte() as u32;
-                let Some(reference) = self.doc.db.reference_at(file, at) else {
+                let Some(reference) = self.resolver.db.reference_at(file, at) else {
                     return Ok(None);
                 };
                 let Some(definition) = self.resolver.definition(reference) else {
+                    // The local snapshot may have no ABI for this owner.
+                    // The documentation catalog still provides compiled
+                    // ConstantValue attributes without evaluating bytecode.
+                    if let Some(owner) = node.child_by_field_name("object")
+                        && let Some(class) = self
+                            .library
+                            .qualify(self.resolver.db.unit(file), &text[owner.byte_range()])
+                        && self.resolver.db.types_named(&class).is_empty()
+                    {
+                        return self
+                            .binary_field(&class, &self.resolver.db.reference(reference).name);
+                    }
                     return Ok(None);
                 };
                 if definition.parameter.is_some() {
@@ -311,6 +377,45 @@ impl Evaluation<'_, '_> {
                 .constant_int(file, &expression(Lang::Java, text, Some(node))) =>
             {
                 Some(Value::Int(n))
+            }
+            "unary_expression" => {
+                let (Some(op), Some(arg)) = (
+                    node.child_by_field_name("operator"),
+                    node.child_by_field_name("operand"),
+                ) else {
+                    return Ok(None);
+                };
+                self.expr(file, text, arg, depth + 1)?
+                    .and_then(|v| v.prefix(op.kind()))
+            }
+            "cast_expression" => {
+                let (Some(ty), Some(arg)) = (
+                    node.child_by_field_name("type"),
+                    node.child_by_field_name("value"),
+                ) else {
+                    return Ok(None);
+                };
+                self.expr(file, text, arg, depth + 1)?
+                    .and_then(|v| v.cast(&text[ty.byte_range()]))
+            }
+            "ternary_expression" => {
+                let (Some(cond), Some(yes), Some(no)) = (
+                    node.child_by_field_name("condition"),
+                    node.child_by_field_name("consequence"),
+                    node.child_by_field_name("alternative"),
+                ) else {
+                    return Ok(None);
+                };
+                let Some(Value::Bool(test)) = self.expr(file, text, cond, depth + 1)? else {
+                    return Ok(None);
+                };
+                let Some(yes) = self.expr(file, text, yes, depth + 1)? else {
+                    return Ok(None);
+                };
+                let Some(no) = self.expr(file, text, no, depth + 1)? else {
+                    return Ok(None);
+                };
+                Some(if test { yes } else { no })
             }
             "binary_expression" => {
                 let (Some(left), Some(right), Some(op)) = (
@@ -346,7 +451,10 @@ pub(in super::super) fn render(d: &Doc<'_>, text: &str) -> Result<Option<String>
         (None, text)
     };
     let mut evaluation = Evaluation {
-        doc: d,
+        doc: Some(d),
+        project: d.project,
+        library: d.library,
+        budget: d.budget,
         resolver: Resolver::new(d.db),
         remaining: 256,
         visited: Vec::new(),

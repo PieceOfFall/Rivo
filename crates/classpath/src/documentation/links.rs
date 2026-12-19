@@ -24,7 +24,7 @@ impl Cache {
     }
 }
 
-pub(super) struct Library<'a> {
+pub(crate) struct Library<'a> {
     catalog: Option<&'a Catalog>,
     sdk: &'a crate::sdk_sources::Sources,
     budget: &'a Budget,

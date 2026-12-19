@@ -4,24 +4,9 @@
 use super::Snapshot;
 use anyhow::{Context, Result, ensure};
 use icu_casemap::CaseMapper;
-use icu_properties::{
-    CodePointMapData,
-    props::{GeneralCategory as Category, GeneralCategoryGroup},
-};
+use icu_properties::{CodePointMapData, props::GeneralCategory as Category};
 use rivo_core::Budget;
-use rivo_syntax::{JavaText, Lang};
-
-fn start(c: char) -> bool {
-    if c.is_ascii() {
-        return c.is_ascii_alphabetic() || matches!(c, '_' | '$');
-    }
-    let category = CodePointMapData::<Category>::new().get(c);
-    GeneralCategoryGroup::Letter.contains(category)
-        || matches!(
-            category,
-            Category::CurrencySymbol | Category::ConnectorPunctuation | Category::LetterNumber
-        )
-}
+use rivo_syntax::{JavaText, Lang, java_identifier_start as start};
 
 fn part(c: char) -> bool {
     if c.is_ascii_alphanumeric() || matches!(c, '_' | '$') {

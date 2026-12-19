@@ -420,3 +420,57 @@ Guava 两棵树请求 18 页共四遍，热进程采样 1,230 次中，普通成
 | Jackson | 2,274.89 → 2,235.42 | 1,506.04 → 1,414.64 | 91.43 → 92.62 |
 | Guava | 8,953.97 → 7,654.36 | 2,041.59 → 2,044.75 | 143.94 → 152.70 |
 | Commons Lang | 8,926.03 → 8,096.00 | 3,225.45 → 3,268.70 | 187.69 → 191.35 |
+
+## Javadoc 的候选与可访问性
+
+用两个二进制库、两个项目源码根交叉验证普通与测试范围，另含缺失的类、缺失和重载的方法、本类私有成员、子类访问、嵌套类。共 12 个文件，分别取 get_file_problems 和 lint_files。主源码中链接测试库的 public 方法，IDEA 在类名和方法名处都返回 ERROR，说明已找到而不可访问。传错参数时只有类报不可访问，成员改报找不到。测试源码中同样的正确调用没有提示。项目内测试类和外部测试 JAR 行为相同。
+
+1. PsiJavaCodeReferenceElementImpl.getKindEnum 给普通类中的 Javadoc 选择 CLASS_OR_PACKAGE_NAME_KIND。PsiPackageImpl.processDeclarations（894950f4c796，第 452–471 行）先在 place.getResolveScope() 中按短名找类，只有为空且引用在 Javadoc 内才用 allScope() 重试。JavaResolveUtil.isAccessible 在引用位置位于文档时跳过一般修饰符检查。
+2. PsiDocMethodOrFieldRef.getScope 解析类限定符，findMethods 根据方法签名和替换筛选。没有参数表的引用可能返回多个重载。其 resolve 只在结果唯一时返回单项，multiResolve 返回所有候选。
+3. JavaDocReferenceInspection.visitRefElement 和 visitRefInDocTag 分别处理类和成员。getResolveErrorMessage 对空候选报无法解析。对多候选要求全部可访问。isAccessible 使用文档所属声明作为上下文，先用 PsiResolveHelper 检查成员修饰符，再检查上下文的搜索范围是否包含声明文件。一个私有重载可导致省略签名的链接报错，即使某个公开重载可用。
+4. 原实现仅通过 javadoc_type_exists 检查限定类的存在性。它遇到编译范围内的类时放过所有签名，对测试范围内的二进制类同时误报类和成员缺失，对项目测试源码则误认为类型可访问。检查 Javadoc 时扩大候选集不能改变编译、代码调用或改名所见的范围。
+5. JavaRecursiveElementWalkingVisitor 在已有遍历中调用父类 visitDocTag 时，WalkingState 只标记下钻。当前元素的 visitRefInDocTag 先登记成员，后续访问子元素再处理限定类。InspectionProblemHolder.reportAddedDescriptors 取单次访问追加的子列表，LocalInspectionsPass 按批 addAll。跨检查器由 InspectionRunner 并行执行，DaemonCodeAnalyzerImpl.runMainPasses 合并各 pass，LintFilesAnalysisSupportKt.createLintFileResult 保持迭代顺序。不能把某次并发收集的全局次序当作固定源码排序。
+
+首轮独立检查在第一组 12 个文件里匹配 lint_files 的 JavadocReference 223/223，额外项 0，12 个文件该检查器的返回次序一致。所有检查器一起算的两种工具整包一致 10/24。扩展到其他语法后仍有差异。
+
+### 参数、标签值和嵌套类型
+
+另加 9 个文件共 18 次实录。复核以下路径后再扩展正反例。
+
+* JavaDocParser.parseSeeTagValue、parseMethodRef 创建外层引用和独立的 DOC_TYPE_HOLDER，参数里只取类型，跳过可选参数名。JavaDocReferenceInspection.visitTypeElement 对最内层数组元素的引用做检查，原始类型下的泛型实参没有逐个追加诊断。签名匹配仍保留实参。visitRefInDocTag 用引用的原文产生含参数的错误文本，包括跨行的换行和星号。缺失的 @throws 和 @exception 类型也接受检查。
+* @value 在 Java 5 起使用允许裸字段的 parseSeeTagValue。ValueDocTagInfo.checkTagValue 只处理能唯一解析的目标。依次要求字段、static、存在可由 JavaConstantExpressionEvaluator 求值的初始化式。被引用的字段本身不必 final。值检查指向整个标签值，无法解析或不可访问的成员仍指向成员名。
+* PsiDocMethodOrFieldRef.getAllMethods 使用 processDeclarations 遍历方法。接口排除声明在 Object 上的方法，显式重声明仍参与选择。类型查找不可把由 SDK 的外层源码路径推测出的 '$' 文件名当作已存在的类。若嵌套类不存在，例如把字段写成类名，仍要报告未解析并继续同文件其他检查。
+
+### 省略井号、逐层覆盖和隐式方法
+
+新增 13 个文件。PsiDocReferenceHolderImpl.getReference 优先使用子节点的类或包引用，失败后委派给 PsiDocMethodOrFieldRef。此处检查 resolve()，只有一个同名方法或字段才能解析。带井号时检查 multiResolve()，可有多个候选。误报出现在 Guava 一个没有井号的私有方法链接。对照组还验证了字段、多个同名方法、括号、同类私有成员、嵌套名和包名。
+
+PsiDocMethodOrFieldRef.findMethods 对每个未过滤的方法，即使自身签名未命中，仍用 getHierarchicalMethodSignature(method).getSuperSignatures() 隐藏**直接**父方法。被隐藏的方法本身不再参与过滤。PsiSuperMethodImplUtil.mergeSupers 按方法嵌套保存父签名。独立构造一至五层泛型声明，每层覆盖同一个方法。子类继承到的最近一层替换为 String。仅当前两层存在时 #accept(Object) 不能解析，第三层开始又可通过擦除匹配。多接口菱形需要逐继承路径取直接父声明。原实现对所有祖先做传递覆盖过滤，丢失第三层候选。
+
+PsiClassImplUtil.getSuperClass、getEnumSuperType 解析隐式父类和 Enum&lt;自身&gt;。ClassInnerStuffCache.calcMethods 为枚举添加合成的 values 及 valueOf 方法。测试包含 Object 自有方法、接口、记录组件、枚举隐式方法及错误参数。
+
+### 引用持有者与参数类型的词法边界
+
+五个文件的补充对照及三个未见文件显示，外层引用与方法参数不共享全部词法状态。_JavaDocLexer 在 DOC_TAG_VALUE 遇到小于号时进入 DOC_TAG_VALUE_IN_LTGT，最外层右尖括号后回到 COMMENT_DATA（第 500–525 行）。泛型限定类的井号后缀不再产生方法引用，类型参数自身仍可产生 Java 类型元素。签名括号内使用 DOC_TAG_VALUE_IN_PAREN，JavaDocParser.parseMethodRef 遇到类型后略过参数名。井号后不是名称令牌时，方法引用就地结束，随后可识别的引用仍会被访问。模块、数组括号不属于 PsiJavaCodeReferenceElement 的报错文本。关键字不是 Java 引用元素。
+
+PsiDocMethodOrFieldRef.getReference 在初始接收类失败后依次尝试包含类，对有显式限定的成员也如此。JavaResolveUtil.canAccessProtectedMember 用 InheritanceUtil.isInheritorOrSelf，JavaClassSupersImpl.getSuperClassSubstitutor 对 Object 直接给空替换，接口也可作为检查上下文。RecordAugmentProvider.getAccessorsAugments 通过记录头生成访问器，getCanonicalConstructor 在没有显式规范或紧凑构造器时按组件列表构造参数。
+
+ValueDocTagInfo 检查 JavaConstantExpressionEvaluator.computeConstantExpression 的结果。ConstantExpressionVisitor.visitConditionalExpression 先要求两臂可以求值；visitReferenceExpression 限制限定符为包或类型，排除枚举项并防止循环；visitPrefixExpression 处理正负号、按位取反和逻辑非。字节码字段应读取 ConstantValue，不执行初始化代码。
+
+_JavaDocLexer 的 inValueTag 产生 DOC_TAG_FORMAT_STRING 后回到 TAG_DOC_SPACE。未加引号的 %04d、%x 等格式串不占字段引用。取 3 个文件覆盖带格式与不带格式的字段、缺失字段、编译字段和源码表达式。
+
+StubBuildingVisitor 对非有限浮点数写出二元除法初始化式。ClsParsingUtil.psiToClsExpression 构造 ClsBinaryExpressionImpl。JavaConstantExpressionEvaluator.computeConstantExpression 第 90–112 行在 PsiCompiledElement 分支直接 handle 根，只有前缀表达式先存操作数。二元表达式没有已存的两侧值，直接检查这样的编译字段初始值会失败。源码的 0.0/0.0 递归求值，另有 ClsFieldImpl.computeConstantValue 对特殊浮点字段给出变量值。三个路径的结果分别验证。
+
+### 声明次序与签名中断
+
+另取含字段、方法和嵌套类的三个文件。两个顺序对照中，成员声明的 JavadocReference 都先于所属类。InspectionRunner 通过 Divider.divideInsideAndOutsideAllRoots 分组。Divider 第 113–150 行先遍历所有子元素，再将当前元素加入列表。InspectionProblemHolder.reportAddedDescriptors 按元素上报。保留每条诊断自己的高亮区间，同一检查器按所属声明的结束点组织，各声明内维持原有引用次序。其他检查器并行运行，跨工具的相对顺序不能由这个结论推断。
+
+JavaDocParser.parseMethodRef 第 758–811 行要求井号后的首个令牌为 DOC_TAG_VALUE_TOKEN。括号内在 TAG_VALUES_SET 以外的令牌前关闭成员及参数列表。_JavaDocLexer 的 DOC_TAG_VALUE_IN_PAREN 在问号处离开该集合。方法高亮保留截断前的精确文本，残缺泛型的类型按实际可解析的类型元素绑定。后续单独的引用持有者还会接受检查。
+
+ConstantExpressionVisitor.visitClassObjectAccessExpression 第 592–602 行返回操作数的 PsiType，有解析结果时重建类型。JavaDocInfoGenerator 第 2640–2657 行将求值结果转成字符串。对照类和基本类型的类字面量，检查器均接受，快速文档分别显示 PsiType:String 和 PsiType:int。
+
+补充样本含四个请求。按 REA 解出的 _JavaDocLexer 的 ZZ_LEXSTATE、ZZ_CMAP、ZZ_TRANS 与 ZZ_ACTION 还原括号态的令牌类别。问号、竖线、与号等产生 BAD_CHARACTER。字母、标识符首字符、ASCII 数字、点、连字符与方括号构成值令牌。逗号、尖括号和空白继续参数列表。截断到 List< 时未读取类型实参，Map<String, 已有一个实参，因而两种签名分别走擦除与精确匹配。截断后仍可有多个单独的引用。类字面量用嵌套类简单名并保留数组维度。
+
+### 引用检查回放
+
+新增 19 个公共接口测试，和已有 4 个标签测试一起通过。11 组临时工程共 50 份文件，逐条比较 lint_files 中 inspectionId 为 JavadocReference 的完整对象，包括出现次数、位置、文本、严重性和同检查器内的顺序。535 条均相同，50 份顺序一致。拆分声明收集、可访问性判断和测试后，110 份完整响应保持相同。这里仅评价该检查器。全部检查器合并后匹配 792 条、额外 0 条、缺 124 条，其中无 inspectionId 的 ERROR 缺 44 条。快速文档 8/10 完全相同，另两份涉及截断后标签。

@@ -62,6 +62,10 @@ pub struct Problem {
     pub column: usize,
     #[serde(skip)]
     through: Position,
+    /// A declaration visitor reports its descriptors together, after its
+    /// children. Its highlight ranges can start well before those children.
+    #[serde(skip)]
+    owner_end: Option<Position>,
     /// Distinct PSI declarations may share a modifier and public range.
     #[serde(skip)]
     subject: Option<usize>,
@@ -256,10 +260,13 @@ impl<'a> Analyzer<'a> {
             }
         }
         report.problems.sort_by_key(|p| {
+            let visit = p.owner_end.unwrap_or(p.through);
             (
                 p.severity != Severity::Error,
+                visit.line,
+                std::cmp::Reverse(p.owner_end.map_or(p.line, |_| 0)),
+                visit.column,
                 p.through.line,
-                std::cmp::Reverse(p.line),
                 p.through.column,
                 p.column,
                 p.severity,
@@ -363,6 +370,7 @@ impl Collector<'_> {
             line: at.line,
             column: at.column,
             through,
+            owner_end: None,
             subject,
         });
     }

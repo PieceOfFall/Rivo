@@ -3,6 +3,7 @@
 mod links;
 use crate::{Content, Libraries, catalog::Catalog};
 use anyhow::{Result, ensure};
+pub(super) use links::Library;
 use rivo_core::{Budget, Project};
 use rivo_java::{RefId, Resolver, Snapshot, Source, documentation::AnnotationStyle};
 use rivo_syntax::{Expr, Lang, Span, Unit, UseKind};

@@ -1,6 +1,6 @@
 //! Java doc references are polyvariant. Usage search examines all matches,
 //! while the documentation provider displays a single navigation target.
-use super::{Bindings, Resolver, Ty, types::split_generics};
+use super::{Bindings, Resolver, Ty, doc_parents::Declaration, types::split_generics};
 use crate::SymbolId;
 use anyhow::Result;
 use rivo_core::Budget;
@@ -8,6 +8,7 @@ use rivo_syntax::{
     Kind,
     javadoc::{DocReference, Link},
 };
+use std::collections::HashSet;
 
 /// Drop a parameter's optional name without splitting inside a generic type.
 pub(crate) fn doc_parameter(raw: &str) -> (&str, &str) {
@@ -26,12 +27,7 @@ pub(crate) fn doc_parameter(raw: &str) -> (&str, &str) {
 }
 
 impl Resolver<'_> {
-    pub(crate) fn doc_class(
-        &self,
-        file: u32,
-        context: Option<u32>,
-        qualifier: &str,
-    ) -> Option<SymbolId> {
+    pub fn doc_class(&self, file: u32, context: Option<u32>, qualifier: &str) -> Option<SymbolId> {
         match qualifier {
             "" | "this" | "super" => {
                 let class = SymbolId {
@@ -43,12 +39,167 @@ impl Resolver<'_> {
                         .into_iter()
                         .filter_map(|(_, id)| id)
                         .find(|&id| self.db.symbol(id).kind == Kind::Class)
+                        .or_else(|| {
+                            let [parent] = self.db.types_named(self.doc_implicit_super(class))
+                            else {
+                                return None;
+                            };
+                            (*parent != class).then_some(*parent)
+                        })
                 } else {
                     Some(class)
                 }
             }
             _ => self.class(&self.ty(file, context, qualifier, &Bindings::new())),
         }
+    }
+
+    pub fn doc_implicit_super(&self, class: SymbolId) -> &'static str {
+        match self.db.symbol(class).kind {
+            Kind::Enum => "java.lang.Enum",
+            Kind::Record => "java.lang.Record",
+            _ => "java.lang.Object",
+        }
+    }
+
+    /// A documentation reference resolves even when its target is private.
+    /// JavaDocReferenceInspection checks modifiers afterwards, at the owner
+    /// of the comment and with a null access object. The caller separately
+    /// checks membership in the owner's resolve scope.
+    pub fn doc_accessible(&self, file: u32, context: Option<u32>, id: SymbolId) -> bool {
+        let db = self.db;
+        let target = db.symbol(id);
+        if target.has_flag("public") {
+            return true;
+        }
+        let enclosing = |class| db.owner_type(class);
+        // The binary index flattens member classes as p.Outer.Inner. Use
+        // the class file's package for package-private access.
+        let origin = db.unit(id.file);
+        let package = origin
+            .binary_source
+            .as_deref()
+            .map_or(origin.package.as_str(), |name| {
+                name.rsplit_once('.').map_or("", |(package, _)| package)
+            });
+        let owner = enclosing(id).or_else(|| {
+            if origin.binary_version.is_some()
+                && package != origin.package
+                && let [parent] = db.types_named(&origin.package)
+            {
+                return Some(*parent);
+            }
+            None
+        });
+        let place = self.doc_class(file, context, "");
+        if target.has_flag("private") {
+            let outermost =
+                |class| std::iter::successors(Some(class), |&current| enclosing(current)).last();
+            return place.is_some_and(|class| outermost(class) == outermost(id));
+        }
+        if db.unit(file).package == package
+            || owner.is_some_and(|class| {
+                matches!(db.symbol(class).kind, Kind::Interface | Kind::Annotation)
+                    || (db.symbol(class).kind == Kind::Enum && target.kind == Kind::Constant)
+            })
+        {
+            return true;
+        }
+        target.has_flag("protected")
+            && owner.is_some_and(|declaring| {
+                std::iter::successors(place, |&current| enclosing(current)).any(|class| {
+                    // JavaClassSupersImpl accepts Object as an ancestor
+                    // even for interfaces. Candidate collection is stricter.
+                    db.types_named("java.lang.Object") == [declaring]
+                        || self
+                            .doc_lineage(class)
+                            .iter()
+                            .any(|(parent, _, _)| *parent == declaring)
+                })
+            })
+    }
+
+    pub fn doc_type_parameter(&self, file: u32, context: Option<u32>, name: &str) -> bool {
+        let unit = self.db.unit(file);
+        std::iter::successors(context, |&local| unit.symbols[local as usize].owner).any(|local| {
+            unit.symbols[local as usize]
+                .type_params
+                .iter()
+                .any(|n| n == name)
+        })
+    }
+
+    /// All candidates checked by the documentation inspection, including
+    /// overloads when the parameter list was omitted.
+    pub fn doc_candidates(
+        &self,
+        file: u32,
+        context: Option<u32>,
+        class: SymbolId,
+        link: Link<'_>,
+        budget: &Budget,
+    ) -> Result<Vec<SymbolId>> {
+        self.doc_members(file, context, class, link, false, budget)
+    }
+
+    /// The implicit enum methods and record accessors have no separate
+    /// source declaration. Keep them out of usages and navigation targets.
+    pub fn implicit_doc_member(
+        &self,
+        file: u32,
+        context: Option<u32>,
+        class: SymbolId,
+        link: Link<'_>,
+    ) -> bool {
+        let Some(name) = link.member else {
+            return false;
+        };
+        let symbol = self.db.symbol(class);
+        let empty = link.signature().is_none_or(str::is_empty);
+        match symbol.kind {
+            Kind::Enum if !symbol.is_anonymous() => match name {
+                "values" => empty,
+                "valueOf" => link.signature().is_none_or(|params| {
+                    matches!(self.doc_signature(file, context, params).as_slice(), [p] if p.name=="String" && p.dims==0)
+                }),
+                _ => false
+            },
+            Kind::Record if name == symbol.name => link.signature().is_none_or(|params| {
+                let args = self.doc_signature(file, context, params);
+                self.doc_signature_matches(class, &args, &Bindings::new())
+            }),
+            Kind::Record if empty => symbol.params.iter().any(|p| p.name == name),
+            _ => false,
+        }
+    }
+
+    fn doc_lineage(&self, class: SymbolId) -> Vec<(SymbolId, Ty, u32)> {
+        let declared = self.declaration_type(class);
+        let mut lineage = self.lineage(&declared);
+        let parent = match self.db.symbol(class).kind {
+            Kind::Enum => Ty {
+                args: vec![declared],
+                ..Ty::named("Enum")
+            },
+            Kind::Record => Ty::named("Record"),
+            _ => return lineage,
+        };
+        // A source enum or record has an implicit parent before Object.
+        // Prefer Object's rank from that parent over the implicit fallback
+        // appended to the ordinary source lineage.
+        let supers = self.lineage(&parent);
+        if !supers.is_empty()
+            && let [object] = self.db.types_named("java.lang.Object")
+        {
+            lineage.retain(|(owner, _, _)| owner != object);
+        }
+        for (id, ty, depth) in supers {
+            if !lineage.iter().any(|(owner, _, _)| *owner == id) {
+                lineage.push((id, ty, depth + 1));
+            }
+        }
+        lineage.sort_by_key(|(_, _, depth)| *depth);
+        lineage
     }
 
     fn doc_signature(&self, file: u32, context: Option<u32>, parameters: &str) -> Vec<Ty> {
@@ -105,7 +256,7 @@ impl Resolver<'_> {
             return Ok(Vec::new());
         };
         let signature = link
-            .parameters
+            .signature()
             .map(|params| self.doc_signature(file, context, params));
         let db = self.db;
         let named = db.named(name);
@@ -114,8 +265,8 @@ impl Resolver<'_> {
             budget.check()?;
             let mut methods = Vec::new();
             let mut inner = None;
-            let mut visible = Vec::new();
-            for (owner, ty, depth) in self.lineage(&self.declaration_type(class)) {
+            let mut hidden = HashSet::new();
+            for (owner, ty, depth) in self.doc_lineage(class) {
                 let first = named.partition_point(|id| id.file < owner.file);
                 let candidates = named[first..].iter().take_while(|id| id.file == owner.file);
                 let bindings = std::cell::OnceCell::new();
@@ -140,10 +291,26 @@ impl Resolver<'_> {
                     // declaration even when the override fails the signature
                     // test. The substitutor is for scope.getSuperClass()
                     // only, not every ancestor in the transitive hierarchy.
-                    if owner != class && visible.iter().any(|&child| self.overrides(child, id)) {
+                    if hidden.contains(&id) {
                         continue;
                     }
-                    visible.push(id);
+                    // Only direct super signatures of an unfiltered method
+                    // are added. A filtered parent does not hide its own
+                    // parents, which may still match by erased signature.
+                    if s.kind == Kind::Method
+                        && !s.has_flag("private")
+                        && !s.has_flag("static")
+                        && named.len() > 1
+                    {
+                        let graph = self.documentation_hierarchy(id, owner, None, budget)?;
+                        for i in graph.displayed(self, db.release(id.file)) {
+                            if let Some(method) = &graph.owners[i].method
+                                && let Declaration::Source(parent) = method.declaration
+                            {
+                                hidden.insert(parent);
+                            }
+                        }
+                    }
                     if let Some(args) = &signature {
                         let actual = bindings.get_or_init(|| {
                             if depth == 1 && db.symbol(owner).kind == Kind::Class {
@@ -167,9 +334,6 @@ impl Resolver<'_> {
             }
             if name == db.symbol(class).name && signature.as_ref().is_none_or(Vec::is_empty) {
                 return Ok(vec![class]);
-            }
-            if !link.qualifier.is_empty() {
-                break;
             }
             current = db.owner_type(class);
         }
@@ -215,7 +379,7 @@ impl Resolver<'_> {
                     rest = prefix;
                 }
             }
-            if let Some(params) = link.parameters {
+            if let Some(params) = link.signature() {
                 let mut types = self.doc_signature(file, site.context, params);
                 while let Some(mut ty) = types.pop() {
                     ty.dims = 0;

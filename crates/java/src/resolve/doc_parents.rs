@@ -207,7 +207,7 @@ impl Resolver<'_> {
         &self,
         id: SymbolId,
         owner: SymbolId,
-        library: &dyn DocLibrary,
+        library: Option<&dyn DocLibrary>,
         budget: &Budget,
     ) -> Result<Hierarchy> {
         let db = self.db;
@@ -261,13 +261,16 @@ impl Resolver<'_> {
                 let mut parents = self.signature_parents(base, ty);
                 for parent in &mut parents {
                     if self.class(parent).is_none()
+                        && let Some(library) = library
                         && let Some(name) = library.qualify(db.unit(base.file), &parent.name)
                     {
                         parent.name = name;
                     }
                 }
                 parents
-            } else if let Some(class) = library.declaration(&ty.name)? {
+            } else if let Some(library) = library
+                && let Some(class) = library.declaration(&ty.name)?
+            {
                 node.interface = class.interface;
                 let (bindings, raw, parents) = binary_context(&class, ty);
                 for (index, m) in class.methods.iter().enumerate() {

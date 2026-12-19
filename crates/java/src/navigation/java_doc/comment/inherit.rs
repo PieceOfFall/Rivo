@@ -282,9 +282,12 @@ impl Doc<'_> {
     }
 
     pub(super) fn inherited(&self, owner: SymbolId, doc: &mut Comment) -> Result<()> {
-        let graph =
-            self.resolver
-                .documentation_hierarchy(self.id, owner, self.library, self.budget)?;
+        let graph = self.resolver.documentation_hierarchy(
+            self.id,
+            owner,
+            Some(self.library),
+            self.budget,
+        )?;
         let comments = (0..graph.owners.len()).map(|_| OnceCell::new()).collect();
         Search {
             d: self,

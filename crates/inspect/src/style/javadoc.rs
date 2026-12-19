@@ -5,7 +5,7 @@ mod tags;
 use super::{Checks, warn};
 use crate::{Collector, Severity, suppression};
 use anyhow::Result;
-use rivo_classpath::CheckClasspath;
+use rivo_classpath::{CheckClasspath, DocAccess, DocLinks, ValueError};
 use rivo_java::Resolver;
 use rivo_syntax::javadoc::{block_tags, inline_tags, trim_doc_lines};
 use tree_sitter::Node;
@@ -23,7 +23,7 @@ pub(super) fn check_comment(
     file: u32,
     node: Node<'_>,
     text: &str,
-    checks: &Checks,
+    checks: &mut Checks,
 ) -> Result<()> {
     let raw = &text[node.byte_range()];
     if raw.len() < 5 || !raw.starts_with("/**") || raw.starts_with("/***") || !raw.ends_with("*/") {
@@ -54,6 +54,7 @@ pub(super) fn check_comment(
     if checks.javadoc_blank_lines && !suppressed(BLANK_LINES) {
         check_javadoc_blank_lines(report, node, text, raw, base)?;
     }
+    let first = report.problems.len();
     if (check_decl || check_reference) && raw.contains('@') {
         tags::check(
             report,
@@ -68,23 +69,36 @@ pub(super) fn check_comment(
             },
         )?;
     }
-    if check_reference {
+    if check_reference && raw.contains('@') {
         let check_dep = report
             .profile
             .level("Deprecation", Severity::Warning)
             .is_some_and(|s| s >= report.minimum);
-        check_javadoc_references(
-            report,
-            r,
-            classpath,
-            file,
-            node,
-            Some(decl),
-            text,
-            raw,
-            base,
-            check_dep,
-        )?;
+        if checks.doc_links.is_none() && !r.db.unit(file).doc_references.is_empty() {
+            checks.doc_links =
+                Some(classpath.doc_links(report.project, file, text, report.budget)?);
+        }
+        if let Some(links) = &checks.doc_links {
+            check_javadoc_references(
+                report,
+                r,
+                links,
+                file,
+                node,
+                text,
+                check_dep && !decl_or_enclosing_is_deprecated(decl, text),
+            )?;
+        }
+        // Divider visits nested declarations before the owner, including
+        // when the owner's documentation appears first in the source.
+        if report.problems.len() != first {
+            let end = report.lines.position(decl.end_byte())?;
+            for problem in &mut report.problems[first..] {
+                if problem.inspection_id.as_deref() == Some(REFERENCE) {
+                    problem.owner_end = Some(end);
+                }
+            }
+        }
     }
     if check_decl
         && raw.contains('@')
@@ -665,265 +679,132 @@ fn strip_doc_prefix(line: &str) -> &str {
     }
 }
 
-/// Mirrors IDEA's `JavaDocReferenceInspection` (`HighlightDisplayLevel.ERROR`):
-/// checks `{@link ...}` / `{@linkplain ...}` type references in attached Javadoc
-/// comments and reports unresolved class (and its `#member`) symbols as `ERROR`.
-#[allow(clippy::too_many_arguments)]
+/// Visit the parent tag before its qualifier. The method and class are
+/// separate references and use different highlight ranges.
 fn check_javadoc_references(
     report: &mut Collector<'_>,
     r: &Resolver<'_>,
-    classpath: &CheckClasspath,
+    links: &DocLinks,
     file: u32,
     node: Node<'_>,
-    owner_decl: Option<Node<'_>>,
     text: &str,
-    raw: &str,
-    base: usize,
     check_deprecation: bool,
 ) -> Result<()> {
     let unit = r.db.unit(file);
-    let inside_deprecated = owner_decl.is_some_and(|d| decl_or_enclosing_is_deprecated(d, text));
-    let inner = &raw[3..raw.len() - 2];
-    let inner_base = base + 3;
-    for tag in inline_tags(inner) {
-        if !tag.closed
-            || !matches!(tag.name, "link" | "linkplain")
-            || !tag.body.starts_with(char::is_whitespace)
-        {
+    let base = node.start_byte();
+    let end = node.end_byte();
+    // References are grouped by comment. Inline and block tags within a
+    // group are not necessarily in source order.
+    let first = unit
+        .doc_references
+        .partition_point(|site| (site.start as usize) < base);
+    for site in unit.doc_references[first..]
+        .iter()
+        .take_while(|site| (site.start as usize) < end)
+    {
+        let start = site.start as usize;
+        let Some(status) = links.get(site.start) else {
             continue;
-        }
-        let body_rel = tag.value_start();
-        let tag_body = tag.body;
-        // Skip leading whitespace and `*` line continuations.
-        let mut trim_off = 0usize;
-        let bytes = tag_body.as_bytes();
-        while trim_off < bytes.len()
-            && (bytes[trim_off].is_ascii_whitespace() || bytes[trim_off] == b'*')
-        {
-            trim_off += 1;
-        }
-        let rest = &tag_body[trim_off..];
-        // Split target token up to whitespace outside parentheses.
-        let mut paren_depth = 0usize;
-        let mut target_end = rest.len();
-        for (i, ch) in rest.char_indices() {
-            match ch {
-                '(' => paren_depth += 1,
-                ')' => paren_depth = paren_depth.saturating_sub(1),
-                c if c.is_whitespace() && paren_depth == 0 => {
-                    target_end = i;
-                    break;
-                }
-                _ => {}
-            }
-        }
-        let target = &rest[..target_end];
-        if target.is_empty() || target.starts_with('#') || target.contains('\n') {
-            continue;
-        }
-        let target_abs = inner_base + body_rel + trim_off;
-        let (cls_part, member_opt) = match target.find('#') {
-            Some(hash) => (&target[..hash], Some((hash + 1, &target[hash + 1..]))),
-            None => (target, None),
         };
-        if cls_part.is_empty()
-            || !cls_part
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-            || !cls_part
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.'))
-        {
+        let Some(target) = site.in_source(text) else {
             continue;
-        }
-        // Only check type-like names (starting with uppercase or qualified `pkg.Type`),
-        // skipping bare package references like `{@link java.util}`.
-        let last_seg = cls_part.rsplit('.').next().unwrap_or(cls_part);
-        if !last_seg.starts_with(|c: char| c.is_ascii_uppercase()) {
-            continue;
-        }
-        let highlight_abs = target_abs + (cls_part.len() - last_seg.len());
-        if !javadoc_type_exists(r, classpath, unit, cls_part) {
-            if !crate::suppression::java(node, text, highlight_abs, REFERENCE) {
-                report.add(
-                    report.lines.position(highlight_abs)?,
-                    Severity::Error,
-                    Some(REFERENCE),
-                    format!("Cannot resolve symbol '{cls_part}'"),
-                );
-            }
-            if let Some((m_rel, member_raw)) = member_opt
-                && !member_raw.is_empty()
-            {
-                let member_abs = target_abs + m_rel;
-                if !crate::suppression::java(node, text, member_abs, REFERENCE) {
-                    report.add(
-                        report.lines.position(member_abs)?,
-                        Severity::Error,
-                        Some(REFERENCE),
-                        format!("Cannot resolve symbol '{member_raw}'"),
-                    );
-                }
-            }
-        } else if check_deprecation
-            && !inside_deprecated
-            && member_opt.is_none()
-            && let Some(fqn) = resolve_deprecated_javadoc_type(r, file, unit, cls_part)
+        };
+        let link = target.link;
+        if let Some(issue) = status.value_error
+            && !suppression::java(node, text, start, REFERENCE)
         {
-            warn(
+            let expected = match issue {
+                ValueError::Field => "field",
+                ValueError::Static => "static field",
+                ValueError::Initializer => "field with a constant initializer",
+            };
+            report.add(
+                report.lines.position(start)?,
+                Severity::Error,
+                Some(REFERENCE),
+                format!("@value tag must reference a {expected}"),
+            );
+        }
+        if let Some((offset, name)) = target.member() {
+            reference_problem(
                 report,
                 node,
                 text,
-                highlight_abs,
-                "Deprecation",
-                format!("'{fqn}' is deprecated"),
+                start + offset,
+                start,
+                name,
+                status.member,
             )?;
         }
-    }
-    // Service tags and @see have class references even if the block tag
-    // is not allowed on the current declaration.
-    for tag in block_tags(inner) {
-        if !matches!(tag.name, "see" | "uses" | "provides") {
-            continue;
+        for &(offset, len, access) in &status.parameters {
+            let name = &target.raw[offset..offset + len];
+            let at = start + offset + simple_name_offset(name);
+            reference_problem(report, node, text, at, at, name, access)?;
         }
-        let (at, rest) = tag.value();
-        if rest.is_empty() || rest.starts_with(['"', '<', '#']) {
-            continue;
-        }
-        let mut paren_depth = 0usize;
-        let mut target_end = rest.len();
-        for (i, ch) in rest.char_indices() {
-            match ch {
-                '(' => paren_depth += 1,
-                ')' => paren_depth = paren_depth.saturating_sub(1),
-                c if c.is_whitespace() && paren_depth == 0 => {
-                    target_end = i;
-                    break;
-                }
-                _ => {}
-            }
-        }
-        let target = &rest[..target_end];
-        let (cls_part, member_opt) = match target.find('#') {
-            Some(hash) => (&target[..hash], Some((hash + 1, &target[hash + 1..]))),
-            None => (target, None),
-        };
-        if cls_part.is_empty()
-            || !cls_part
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-            || !cls_part
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.'))
-        {
-            continue;
-        }
-        let last_seg = cls_part.rsplit('.').next().unwrap_or(cls_part);
-        if !last_seg.starts_with(|c: char| c.is_ascii_uppercase()) {
-            continue;
-        }
-        if !javadoc_type_exists(r, classpath, unit, cls_part) {
-            let target_abs = inner_base + at;
-            let highlight_abs = target_abs + (cls_part.len() - last_seg.len());
-            if !crate::suppression::java(node, text, highlight_abs, REFERENCE) {
-                report.add(
-                    report.lines.position(highlight_abs)?,
-                    Severity::Error,
-                    Some(REFERENCE),
-                    format!("Cannot resolve symbol '{cls_part}'"),
-                );
-            }
-            if let Some((m_rel, member_raw)) = member_opt
-                && !member_raw.is_empty()
+        if !link.qualifier.is_empty() {
+            let name = link.qualifier;
+            let at = start + target.qualifier_start + simple_name_offset(name);
+            reference_problem(
+                report,
+                node,
+                text,
+                at,
+                start + target.qualifier_start + name.find('<').unwrap_or(name.len()),
+                name,
+                status.class,
+            )?;
+            if check_deprecation
+                && matches!(target.tag, "link" | "linkplain")
+                && status.class == DocAccess::Accessible
+                && link.member.is_none()
+                && let Some(fqn) = resolve_deprecated_javadoc_type(r, file, unit, name)
             {
-                let member_abs = target_abs + m_rel;
-                if !crate::suppression::java(node, text, member_abs, REFERENCE) {
-                    report.add(
-                        report.lines.position(member_abs)?,
-                        Severity::Error,
-                        Some(REFERENCE),
-                        format!("Cannot resolve symbol '{member_raw}'"),
-                    );
-                }
+                warn(
+                    report,
+                    node,
+                    text,
+                    at,
+                    "Deprecation",
+                    format!("'{fqn}' is deprecated"),
+                )?;
             }
         }
     }
     Ok(())
 }
 
-fn javadoc_type_exists(
-    r: &Resolver<'_>,
-    classpath: &CheckClasspath,
-    unit: &rivo_syntax::Unit,
-    cls: &str,
-) -> bool {
-    let exists_fqn = |fqn: &str| -> bool {
-        !r.db.types_named(fqn).is_empty()
-            || rivo_java_se::is_platform_type(fqn)
-            || classpath.contains_class(fqn)
+fn simple_name_offset(name: &str) -> usize {
+    name.split('<')
+        .next()
+        .unwrap_or(name)
+        .rfind(['.', '/'])
+        .map_or(0, |i| i + 1)
+}
+
+fn reference_problem(
+    report: &mut Collector<'_>,
+    node: Node<'_>,
+    text: &str,
+    at: usize,
+    through: usize,
+    target: &str,
+    access: DocAccess,
+) -> Result<()> {
+    let message = match access {
+        DocAccess::Missing => format!("Cannot resolve symbol '{target}'"),
+        DocAccess::Inaccessible => format!("Symbol '{target}' is inaccessible from here"),
+        _ => return Ok(()),
     };
-    if cls.contains('.') {
-        if exists_fqn(cls) {
-            return true;
-        }
-        // Nested class `Outer.Inner` imported via `Outer` or same package.
-        if let Some((outer, inner)) = cls.split_once('.') {
-            for imp in &unit.imports {
-                if !imp.is_static
-                    && imp.path.rsplit('.').next() == Some(outer)
-                    && (exists_fqn(&format!("{}.{inner}", imp.path))
-                        || exists_fqn(&format!("{}${inner}", imp.path)))
-                {
-                    return true;
-                }
-            }
-            if !unit.package.is_empty()
-                && (exists_fqn(&format!("{}.{cls}", unit.package))
-                    || exists_fqn(&format!("{}.{outer}${inner}", unit.package)))
-            {
-                return true;
-            }
-        }
-        return false;
+    if !suppression::java(node, text, at, REFERENCE) {
+        report.add_through(
+            report.lines.position(at)?,
+            report.lines.position(through)?,
+            Severity::Error,
+            Some(REFERENCE),
+            message,
+        );
     }
-    // Same file declaration or type parameter.
-    if unit
-        .symbols
-        .iter()
-        .any(|s| (s.kind.is_type() && s.name == cls) || s.type_params.iter().any(|tp| tp == cls))
-    {
-        return true;
-    }
-    // Explicit & wildcard imports.
-    for imp in &unit.imports {
-        if imp.is_static {
-            continue;
-        }
-        if let Some(pkg) = imp.path.strip_suffix(".*") {
-            if exists_fqn(&format!("{pkg}.{cls}")) {
-                return true;
-            }
-        } else if imp.path.rsplit('.').next() == Some(cls) {
-            if exists_fqn(&imp.path) {
-                return true;
-            }
-            // Explicit import to an external class when no classpath is configured: assume valid.
-            return !classpath.contains_class("java.lang.Object")
-                && r.db.types_named(&imp.path).is_empty();
-        }
-    }
-    // Same package.
-    if !unit.package.is_empty() && exists_fqn(&format!("{}.{cls}", unit.package)) {
-        return true;
-    }
-    // Implicit `java.lang.*`.
-    if rivo_java_se::is_platform_type(&format!("java.lang.{cls}")) {
-        return true;
-    }
-    // Default package.
-    exists_fqn(cls)
+    Ok(())
 }
 
 fn decl_or_enclosing_is_deprecated(decl: Node<'_>, text: &str) -> bool {

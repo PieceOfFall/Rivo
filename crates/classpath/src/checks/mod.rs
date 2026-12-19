@@ -1,6 +1,8 @@
 //! Read-only Java compilation context. The project snapshot stays available
 //! to search and refactoring unchanged, including during a multi-file check.
 mod directory;
+mod docs;
+pub use docs::{DocAccess, DocLinks, DocResolution, ValueError};
 mod hierarchy;
 pub use hierarchy::MemberHierarchy;
 pub(super) mod index;
@@ -25,6 +27,7 @@ pub struct CheckClasspath {
     imported: Option<gradle::Model>,
     last: Option<Selection>,
     ancestors: hierarchy::Ancestors,
+    doc_source: Option<Arc<Snapshot>>,
     nonnull_cache:
         std::cell::RefCell<std::collections::HashMap<(String, String, String, usize), bool>>,
 }
@@ -44,6 +47,7 @@ impl Libraries {
             imported,
             last: None,
             ancestors: Default::default(),
+            doc_source: None,
             nonnull_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
         })
     }
@@ -291,6 +295,7 @@ impl CheckClasspath {
         budget: &Budget,
     ) -> Result<Arc<Snapshot>> {
         self.ancestors = hierarchy::Ancestors::new(&self.model, db);
+        self.doc_source = (!db.unit(file).doc_references.is_empty()).then(|| db.clone());
         self.overlay(project, db, file, scope::Purpose::Diagnostics, budget)
     }
 

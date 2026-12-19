@@ -48,14 +48,14 @@ impl MemberHierarchy {
     }
 }
 
-struct SourceScope<'a> {
+pub(super) struct SourceScope<'a> {
     module: &'a Module,
     tests: bool,
     modules: BTreeSet<String>,
 }
 
 impl SourceScope<'_> {
-    fn includes(&self, other: &Module, tests: bool) -> bool {
+    pub(super) fn includes(&self, other: &Module, tests: bool) -> bool {
         if tests {
             self.tests && self.module.name == other.name
         } else {
@@ -89,19 +89,23 @@ impl CheckClasspath {
         Ok(result)
     }
 
-    fn source_set(&self, db: &Snapshot, file: u32) -> Option<(&Module, bool)> {
+    pub(super) fn source_set(&self, db: &Snapshot, file: u32) -> Option<(&Module, bool)> {
         let path = Path::new(db.path(file));
         let module = self.model.module_for(path)?;
         Some((module, module.is_test_path(path)))
     }
 
-    fn compile_scope<'a>(
+    pub(super) fn compile_scope<'a>(
         &self,
         module: &'a Module,
         tests: bool,
         budget: &Budget,
     ) -> Result<SourceScope<'a>> {
-        let modules = idea::compile_modules(&self.model, &module.name, tests, budget)?;
+        let modules = if self.model.system == BuildSystem::Idea {
+            idea::compile_modules(&self.model, &module.name, tests, budget)?
+        } else {
+            self.model.transitive(&module.name, false)?
+        };
         Ok(SourceScope {
             module,
             tests,

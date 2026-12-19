@@ -3,8 +3,25 @@
 //! raw span lengths. The index stores the decoded name, never the substitute.
 use crate::{Expr, Unit};
 use anyhow::Result;
+use icu_properties::{
+    CodePointMapData,
+    props::{GeneralCategory as Category, GeneralCategoryGroup},
+};
 use rivo_core::Budget;
 use std::borrow::Cow;
+
+/// Character.isJavaIdentifierStart on an entire code point.
+pub fn java_identifier_start(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphabetic() || matches!(c, '_' | '$');
+    }
+    let category = CodePointMapData::<Category>::new().get(c);
+    GeneralCategoryGroup::Letter.contains(category)
+        || matches!(
+            category,
+            Category::CurrencySymbol | Category::ConnectorPunctuation | Category::LetterNumber
+        )
+}
 
 pub fn java_keyword(name: &str) -> bool {
     const KEYWORDS: &str = "abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile while true false null";

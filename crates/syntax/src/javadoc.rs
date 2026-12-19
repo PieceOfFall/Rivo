@@ -5,7 +5,7 @@ pub use attached::{attached, attached_range};
 mod links;
 mod snippet;
 pub(crate) use links::collect;
-pub use links::{DocReference, Link};
+pub use links::{DocReference, Link, SourceLink};
 pub use snippet::{Snippet, snippet_file};
 
 #[derive(Clone, Copy, Debug)]

@@ -9,7 +9,9 @@ pub use integral::Integral;
 mod java;
 mod java_identifiers;
 pub mod javadoc;
-pub use java_identifiers::{identifier_escapes, java_identifier, java_keyword};
+pub use java_identifiers::{
+    identifier_escapes, java_identifier, java_identifier_start, java_keyword,
+};
 mod model;
 mod operation;
 pub use operation::{Operation, Operator, Promotion};

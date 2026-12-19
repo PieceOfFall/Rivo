@@ -25,6 +25,9 @@ pub(super) enum View {
     /// information to find the matching navigation element afterwards.
     CallBinding,
     CallTarget,
+    /// Javadoc first resolves private members, including fields, and
+    /// subsequently checks accessibility at the documented declaration.
+    Documentation,
 }
 
 #[derive(Default)]
@@ -120,7 +123,9 @@ impl Set {
         }
         let mut unit = if loc.binary() {
             match view {
-                View::Binding | View::CallBinding => binary::unit(name, &data, view, budget)?,
+                View::Binding | View::CallBinding | View::Documentation => {
+                    binary::unit(name, &data, view, budget)?
+                }
                 View::CallTarget => binary::call_unit(name, &data, budget)?,
             }
         } else {

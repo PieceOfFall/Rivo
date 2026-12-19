@@ -191,7 +191,12 @@ fn parse_unit(
     } else {
         Kind::Class
     };
-    let mut ty = symbol(name, kind, header.flags);
+    let flags = if view == View::Documentation {
+        details.inner_flags.unwrap_or(header.flags)
+    } else {
+        header.flags
+    };
+    let mut ty = symbol(name, kind, flags);
     let superclass = header.parents.first().copied();
     ty.parents = header
         .parents
@@ -232,7 +237,9 @@ fn parse_unit(
         }
         if item.flags & 2 != 0 {
             unit.hidden_instance_members |= item.flags & 8 == 0 && item.name != "<init>";
-            if view != View::CallTarget || (pattern.is_none() && !item.descriptor.starts_with('('))
+            if view != View::Documentation
+                && (view != View::CallTarget
+                    || (pattern.is_none() && !item.descriptor.starts_with('(')))
             {
                 continue;
             }
@@ -253,6 +260,15 @@ fn parse_unit(
             throws,
         }) = member_with_descriptor(&item, name, &visible)
         {
+            // Retain the type of an evaluable compiled initializer. A
+            // source reference to the constant reads its value separately.
+            if view == View::Documentation
+                && s.kind == Kind::Field
+                && let Some(index) = info.constant
+                && details.non_finite(index, item.descriptor).is_none()
+            {
+                s.value = rivo_syntax::Expr::Typed(s.ty.as_str().into());
+            }
             let mut inferred = Vec::new();
             classfile::names::assign_visible(&mut s, info, hidden, |index| {
                 if call_scope {

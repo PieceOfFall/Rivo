@@ -11,6 +11,7 @@ workspace = true
 arcstr = { version = "1.2", default-features = false, features = ["serde"] }
 anyhow.workspace = true
 blake3.workspace = true
+icu_properties = "2.4"
 rivo-core.workspace = true
 serde.workspace = true
 unicode-ident = "1"
