@@ -1,4 +1,5 @@
 mod generics;
+mod inference;
 mod inherited;
 pub(super) mod qualification;
 use super::Resolver;
@@ -12,6 +13,25 @@ use std::collections::HashMap;
 type Lookup<T> = Result<T, Vec<SymbolId>>;
 pub(super) type Bindings = HashMap<String, Ty>;
 
+// Substituting Pair<T, T> along nested calls can double the size at
+// every step even when each type expression in the source is shallow.
+const MAX_TYPE_NODES: usize = 1024;
+struct Expansion<'a> {
+    depth: usize,
+    left: &'a mut usize,
+}
+impl<'a> Expansion<'a> {
+    fn new(left: &'a mut usize) -> Self {
+        Self { depth: 0, left }
+    }
+    fn descend(&mut self) -> Expansion<'_> {
+        Expansion {
+            depth: self.depth + 1,
+            left: self.left,
+        }
+    }
+}
+
 /// Signature variables are alpha-renamed by position. A raw substitution
 /// inside a type argument is distinct from an explicit Object argument.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -21,6 +41,10 @@ pub(super) enum Identity {
     Local(SymbolId),
     MethodParameter(u32),
     Raw,
+    /// Non-denotable meet of the types in args.
+    Intersection,
+    /// args[0] is the read bound, args[1] an optional write bound.
+    Capture,
 }
 
 /// Canonical raw class name with explicit type arguments. The empty type
@@ -51,8 +75,7 @@ impl Ty {
         rivo_syntax::java_primitive(&self.name)
     }
     pub fn unknown(&self) -> bool {
-        (self.name.is_empty() && !matches!(self.identity, Identity::MethodParameter(_)))
-            || self.name == "var"
+        (self.name.is_empty() && self.identity == Identity::Named) || self.name == "var"
     }
     pub fn boxed(&self) -> Self {
         if self.dims > 0 {
@@ -81,7 +104,16 @@ impl Ty {
         } else {
             self.name.clone()
         };
-        if !self.args.is_empty() {
+        if self.identity == Identity::Intersection {
+            out = self
+                .args
+                .iter()
+                .map(Ty::display)
+                .collect::<Vec<_>>()
+                .join(" & ");
+        } else if self.identity == Identity::Capture {
+            out = self.args[0].display();
+        } else if !self.args.is_empty() {
             out.push('<');
             out.push_str(
                 &self
@@ -94,7 +126,12 @@ impl Ty {
             out.push('>');
         }
         out.push_str(&"[]".repeat(self.dims));
-        out
+        match self.variance {
+            Variance::Any => "?".into(),
+            Variance::Extends => format!("? extends {out}"),
+            Variance::Super => format!("? super {out}"),
+            Variance::Exact => out,
+        }
     }
 }
 
@@ -134,8 +171,15 @@ impl Resolver<'_> {
 
     pub(super) fn ty(&self, file: u32, owner: Option<u32>, text: &str, bindings: &Bindings) -> Ty {
         let at = owner.map_or(0, |i| self.db.unit(file).symbols[i as usize].at.start);
-        self.parse_ty::<false>(file, owner, text, bindings, at, 0)
-            .unwrap_or_default()
+        self.parse_ty::<false>(
+            file,
+            owner,
+            text,
+            bindings,
+            at,
+            Expansion::new(&mut { MAX_TYPE_NODES }),
+        )
+        .unwrap_or_default()
     }
 
     pub(super) fn signature_type(&self, id: SymbolId, text: &str, bindings: &Bindings) -> Ty {
@@ -145,7 +189,7 @@ impl Resolver<'_> {
             text,
             bindings,
             self.db.symbol(id).at.start,
-            0,
+            Expansion::new(&mut { MAX_TYPE_NODES }),
         )
         .unwrap_or_default()
     }
@@ -162,7 +206,14 @@ impl Resolver<'_> {
         text: &str,
         at: u32,
     ) -> Lookup<Ty> {
-        self.parse_ty::<false>(file, owner, text, &Bindings::new(), at, 0)
+        self.parse_ty::<false>(
+            file,
+            owner,
+            text,
+            &Bindings::new(),
+            at,
+            Expansion::new(&mut { MAX_TYPE_NODES }),
+        )
     }
 
     fn parse_ty<const SIGNATURE: bool>(
@@ -172,25 +223,34 @@ impl Resolver<'_> {
         text: &str,
         bindings: &Bindings,
         at: u32,
-        depth: usize,
+        mut expansion: Expansion<'_>,
     ) -> Lookup<Ty> {
-        if depth >= 24 {
+        if expansion.depth >= 24 || *expansion.left == 0 {
             return Ok(Ty::default());
         }
+        *expansion.left -= 1;
         let unit = self.db.unit(file);
-        if SIGNATURE && let Some(bound) = text.trim().strip_prefix('?') {
+        if (SIGNATURE || unit.lang == Lang::Java)
+            && let Some(bound) = text.trim().strip_prefix('?')
+        {
             let bound = bound.trim();
             let (variance, name) = if let Some(rest) = bound.strip_prefix("super") {
                 (Variance::Super, rest)
             } else if let Some(rest) = bound.strip_prefix("extends") {
                 (Variance::Extends, rest)
             } else if bound.is_empty() {
+                if !SIGNATURE {
+                    return Ok(Ty {
+                        variance: Variance::Any,
+                        ..Ty::default()
+                    });
+                }
                 (Variance::Extends, "Object")
             } else {
                 return Ok(Ty::default());
             };
             let mut parameter =
-                self.parse_ty::<SIGNATURE>(file, owner, name, bindings, at, depth + 1)?;
+                self.parse_ty::<SIGNATURE>(file, owner, name, bindings, at, expansion.descend())?;
             parameter.variance = variance;
             return Ok(parameter);
         }
@@ -211,8 +271,14 @@ impl Resolver<'_> {
             let mut saw_any = false;
             for part in text.split('|').map(str::trim).filter(|s| !s.is_empty()) {
                 saw_any = true;
-                let branch =
-                    self.parse_ty::<SIGNATURE>(file, owner, part, bindings, at, depth + 1)?;
+                let branch = self.parse_ty::<SIGNATURE>(
+                    file,
+                    owner,
+                    part,
+                    bindings,
+                    at,
+                    expansion.descend(),
+                )?;
                 let name = if branch.name.contains('.') {
                     branch.name.clone()
                 } else {
@@ -230,7 +296,14 @@ impl Resolver<'_> {
                 } else {
                     "java.lang.Throwable"
                 };
-                return self.parse_ty::<SIGNATURE>(file, owner, lub, bindings, at, depth + 1);
+                return self.parse_ty::<SIGNATURE>(
+                    file,
+                    owner,
+                    lub,
+                    bindings,
+                    at,
+                    expansion.descend(),
+                );
             }
         }
         let mut dims = 0;
@@ -249,7 +322,8 @@ impl Resolver<'_> {
         if unit.lang == Lang::Java
             && let Some((outer, suffix)) = member_suffix(text)
         {
-            let ty = self.parse_ty::<SIGNATURE>(file, owner, outer, bindings, at, depth + 1)?;
+            let ty =
+                self.parse_ty::<SIGNATURE>(file, owner, outer, bindings, at, expansion.descend())?;
             if ty.unknown() {
                 return Ok(Ty::default());
             }
@@ -263,6 +337,10 @@ impl Resolver<'_> {
             (text, "")
         };
         if let Some(t) = bindings.get(base) {
+            let Some(left) = expansion.left.checked_sub(t.size() - 1) else {
+                return Ok(Ty::default());
+            };
+            *expansion.left = left;
             let mut t = t.clone();
             t.dims += dims;
             return Ok(t);
@@ -270,7 +348,7 @@ impl Resolver<'_> {
         let args = split_generics(raw_args)
             .into_iter()
             .map(|s| {
-                self.parse_ty::<SIGNATURE>(file, owner, s, bindings, at, depth + 1)
+                self.parse_ty::<SIGNATURE>(file, owner, s, bindings, at, expansion.descend())
                     .unwrap_or_default()
             })
             .collect();
@@ -318,8 +396,11 @@ impl Resolver<'_> {
     }
 
     pub(super) fn class(&self, t: &Ty) -> Option<SymbolId> {
-        if t.dims > 0 {
+        if t.dims > 0 || t.identity == Identity::Intersection {
             return None;
+        }
+        if t.identity == Identity::Capture {
+            return self.class(&t.args[0]);
         }
         if let Identity::Local(id) = t.identity {
             return Some(id);
@@ -365,8 +446,15 @@ impl Resolver<'_> {
                 } else {
                     p.as_str()
                 };
-                self.parse_ty::<SIGNATURE>(id.file, sym.owner, p, &bindings, sym.at.start, 0)
-                    .unwrap_or_default()
+                self.parse_ty::<SIGNATURE>(
+                    id.file,
+                    sym.owner,
+                    p,
+                    &bindings,
+                    sym.at.start,
+                    Expansion::new(&mut { MAX_TYPE_NODES }),
+                )
+                .unwrap_or_default()
             })
             .collect()
     }
@@ -379,7 +467,8 @@ impl Resolver<'_> {
     }
 
     fn lineage_with<const SIGNATURE: bool>(&self, ty: &Ty) -> Vec<(SymbolId, Ty, u32)> {
-        let mut level = vec![(ty.clone(), 0)];
+        let mut level = Vec::new();
+        ty.lineage_roots(&mut level);
         let mut out = vec![];
         while !level.is_empty() && out.len() < 64 {
             let mut next = vec![];

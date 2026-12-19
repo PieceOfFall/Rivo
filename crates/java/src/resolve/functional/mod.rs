@@ -169,7 +169,7 @@ impl Resolver<'_> {
         use rivo_syntax::ResultContext;
         let reference = self.db.reference(site);
         match self.db.unit(site.file).result_context(reference) {
-            ResultContext::Value => false,
+            ResultContext::Value | ResultContext::Standalone => false,
             ResultContext::Discarded => true,
             ResultContext::Functional(offset) => {
                 self.functional_returns_void(site.file, reference.owner(), offset)
@@ -280,7 +280,14 @@ impl Resolver<'_> {
         for v in &s.type_params {
             bindings.remove(v);
         }
-        if !s.type_params.is_empty() {
+        if !s.type_params.is_empty()
+            && !self.bind_explicit(
+                file,
+                r,
+                s.type_params.iter().map(String::as_str),
+                &mut bindings,
+            )?
+        {
             for (p, a) in s.params.iter().zip(&r.args) {
                 if !matches!(a, Expr::Functional(_)) {
                     let actual = self.expr_ty(file, r.owner(), a);

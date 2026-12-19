@@ -12,6 +12,18 @@ pub(crate) fn reference_member(node: Node<'_>) -> Option<Node<'_>> {
         .last()
 }
 
+fn method_arguments(x: &mut Extractor<'_>, name: Node<'_>, args: Option<Node<'_>>) {
+    let Some(args) = args else { return };
+    let spellings = args
+        .named_children(&mut args.walk())
+        .filter(|arg| !arg.is_extra())
+        .map(|arg| crate::java::type_annotations::spelling(x, arg))
+        .collect();
+    x.unit
+        .method_arguments
+        .push((name.start_byte() as u32, spellings));
+}
+
 pub fn record<'t>(
     x: &mut Extractor<'_>,
     n: Node<'t>,
@@ -52,7 +64,8 @@ pub fn record<'t>(
         "identifier" => match p.kind() {
             "lambda_expression" if field(p, "parameters") == Some(n) => return,
             "method_invocation" if field(p, "name") == Some(n) => {
-                let context = crate::ResultContext::call(p, ancestors);
+                method_arguments(x, n, field(p, "type_arguments"));
+                let context = crate::ResultContext::call(x, p, ancestors);
                 if context != crate::ResultContext::Value {
                     x.unit
                         .result_contexts
@@ -65,6 +78,7 @@ pub fn record<'t>(
                 UseKind::Call
             }
             "method_reference" if p.named_child(0) != Some(n) => {
+                method_arguments(x, n, child(p, "type_arguments"));
                 let qualifier = p.named_children(&mut p.walk()).find(|n| !n.is_extra());
                 receiver = match qualifier {
                     Some(q)

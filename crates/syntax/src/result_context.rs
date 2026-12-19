@@ -4,7 +4,10 @@ use tree_sitter::Node;
 
 #[derive(Copy, Clone, Eq, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum ResultContext {
+    /// Value used in a context that may supply a target type.
     Value,
+    /// A qualifier or other standalone use has no target type (JLS 15.12).
+    Standalone,
     Discarded,
     Functional(u32),
 }
@@ -12,7 +15,11 @@ pub enum ResultContext {
 impl ResultContext {
     /// The PsiExpressionStatement surrounding a switch rule is also
     /// present when the rule supplies a value to a switch expression.
-    pub(crate) fn call<'t>(mut call: Node<'t>, ancestors: impl Iterator<Item = Node<'t>>) -> Self {
+    pub(crate) fn call<'t>(
+        x: &crate::parse::Extractor<'_>,
+        mut call: Node<'t>,
+        ancestors: impl Iterator<Item = Node<'t>>,
+    ) -> Self {
         for parent in ancestors {
             return match parent.kind() {
                 "parenthesized_expression" => {
@@ -35,6 +42,25 @@ impl ResultContext {
                     Self::Discarded
                 }
                 "lambda_expression" => Self::Functional(parent.start_byte() as u32),
+                "method_invocation"
+                | "method_reference"
+                | "field_access"
+                | "array_access"
+                | "cast_expression"
+                | "binary_expression"
+                | "unary_expression"
+                | "instanceof_expression"
+                | "synchronized_statement"
+                | "enhanced_for_statement"
+                | "throw_statement" => Self::Standalone,
+                "variable_declarator"
+                    if parent
+                        .parent()
+                        .and_then(|n| n.child_by_field_name("type"))
+                        .is_some_and(|ty| x.text(ty) == "var") =>
+                {
+                    Self::Standalone
+                }
                 _ => Self::Value,
             };
         }

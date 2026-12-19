@@ -9,10 +9,6 @@ use std::{
     sync::Arc,
 };
 
-fn size(ty: &Ty) -> usize {
-    1 + ty.args.iter().map(size).sum::<usize>() + ty.enclosing.as_deref().map_or(0, size)
-}
-
 pub(in crate::resolve) fn expand(template: &Type, map: &Bindings) -> Option<Ty> {
     expand_with::<false>(template, map)
 }
@@ -32,7 +28,7 @@ fn expand_with<const SIGNATURE: bool>(template: &Type, map: &Bindings) -> Option
             let Some(value) = bindings.get(&ty.name) else {
                 return Some(Ty::default());
             };
-            *remaining = remaining.checked_sub(size(value))?;
+            *remaining = remaining.checked_sub(value.size())?;
             let mut projected = value.clone();
             projected.dims += ty.dimensions;
             if SIGNATURE && ty.variance != Variance::Exact {

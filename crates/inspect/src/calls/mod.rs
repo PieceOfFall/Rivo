@@ -41,7 +41,10 @@ impl Collector<'_> {
             return Ok(());
         };
         let r = resolver.db.reference(site);
-        if resolver.db.unit(file).result_context(r) == rivo_syntax::ResultContext::Value {
+        if matches!(
+            resolver.db.unit(file).result_context(r),
+            rivo_syntax::ResultContext::Value | rivo_syntax::ResultContext::Standalone
+        ) {
             return Ok(());
         }
         let candidates = Candidates {

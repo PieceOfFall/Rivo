@@ -3,7 +3,7 @@ mod effects;
 mod functional;
 pub(crate) mod ranges;
 pub(crate) mod reflection;
-mod type_annotations;
+pub(crate) mod type_annotations;
 pub(crate) mod visits;
 use crate::{
     Annotation, Import, JavaText, Kind, Parameter, Symbol,

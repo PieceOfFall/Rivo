@@ -9,6 +9,7 @@ mod call_target;
 mod casts;
 mod constructors;
 mod conversion;
+mod diamond;
 mod dispatch;
 mod doc_links;
 pub(crate) mod doc_parents;
@@ -228,7 +229,12 @@ impl<'a> Resolver<'a> {
     }
 
     fn receiver(&mut self, file: u32, r: &Reference) -> Ty {
-        self.expr_ty_at(file, r.owner(), &r.receiver, r.at.start)
+        let receiver = self.expr_ty_at(file, r.owner(), &r.receiver, r.at.start);
+        if receiver.identity == types::Identity::Capture {
+            receiver.read_bound().clone()
+        } else {
+            receiver
+        }
     }
 
     fn expr_ty(&mut self, file: u32, owner: Option<u32>, expr: &Expr) -> Ty {

@@ -6,7 +6,7 @@ use crate::{
 };
 use tree_sitter::Node;
 
-pub(crate) fn type_token(creation: Node<'_>) -> Option<Node<'_>> {
+pub fn type_token(creation: Node<'_>) -> Option<Node<'_>> {
     terminal_type(field(creation, "type")?)
 }
 

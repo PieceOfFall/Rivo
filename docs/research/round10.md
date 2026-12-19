@@ -187,3 +187,22 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 | Commons Lang，含补充请求 | 239 | 8657 → 7975 | 3808 → 3328 | 80.16 → 61.44 | 182.45 → 186.52 |
 
 收益集中在文件检查。Guava 热调用层次 P95 从 133.70 到 144.64 毫秒，Commons Lang 的热符号请求合计从 449.39 到 515.24 毫秒，三轮不足以推断这两条路径有改善。
+
+## 泛型工厂方法与接收者
+
+抽取调用链中与业务无关的类型关系，分别构造同名内部类、无继承的工厂、通配符和多个上界的[三个工程](../../tests/fixtures/navigation/call-inference)。先用 javac --release 17 验证，再录制 IDEA。对照实参、显式类型、类型推断、局部变量、返回数组、静态导入和同名方法。原实现能绑定工厂本身，不能继续解析链上的成员。第一组 14 个调用方法只有 3 个能沿反向边找到。第二组 13 个应调用子类方法的调用方找到了 4 个。第三组 8 个应调用父类方法的调用方只找到了 1 个。
+
+* 对应构建的 `MethodCandidateInfo.getSubstitutor` 优先保留限定符的替换，按位置绑定调用点的显式类型参数。缺省才走推断。检查候选的实参与全部上界，不能把显式类型改写成传入参数的具体子类。方法变量可以遮蔽所属类的同名变量。
+* `PsiPolyExpressionUtil.isMethodCallPolyExpression` 与 `isInAssignmentOrInvocationContext` 区分有目标类型的调用与直接成为限定符的独立表达式。var 的初始化也是独立表达式。`InferenceSession.checkBoundsConsistency` 先处理相等、下界约束，在没有决定实例的约束时才取上界。检查 `DefaultParameterTypeInferencePolicy` 和交叉类型分支，包含对其他类型变量的依赖。空字面量不能单独确定具体泛型。
+* `PsiMethodCallExpressionImpl.captureReturnType` 先替换返回类型，再捕获顶层通配符。`PsiCapturedWildcardType.captureUpperBound` 中限定在 extends 上的约束和声明上界共同作用。super 给出可写入的下界。自引用只在下一次选择成员时继续展开。对照包括通过下界写入子类后仍只能读出父类的例子。
+
+第一轮 5 组接口测试和 363 个相关测试通过。三个微型工程的 79 个调用层次请求全部与 IDEA 相同。Commons Lang 的 asThis 二级树从 47 行恢复到 55 行，5 个重点调用树与实录相同。Guava 有 4 条新增的菱形语法误报，与 1 条新增的正确诊断都涉及形如 Comparator<? super E> 的参数。比较逐条告警时发现了这个问题，完整文件命中数没有变化。
+
+### 重新推断菱形语法
+
+对照 `ExplicitTypeCanBeDiamondInspection.visitNewExpression`、`PsiDiamondTypeUtil.canCollapseToDiamond`、`isInferenceEquivalent` 和 `checkParentApplicability`。先检查语言级别、匿名类、显式注解与推断错误。根据外层表达式能否提供目标类型复制上下文，省略构造的类型实参后重新计算各个类型，比较原参数、推断的通配符方向与适用性。单纯比较实参中的泛型名字既丢弃捕获信息，又无法判断构造器是否实际使用该变量。用[独立工程](../../tests/fixtures/navigation/diamond/Diamond.java)区分依赖参数顺序、无关参数、条件表达式、目标类型、通配符和 SDK 继承。实录为 21 处，第一轮为 23 处，其中误报 7 处，漏报 5 处。
+
+`PsiDiamondTypeImpl.resolveInferredTypes` 还检查单独指定的构造器类型参数、Java 9 以前的匿名类。静态工厂的推断需要保留构造参数在类签名中的位置。首轮在项目类型直接实现 SDK 接口时丢失类型投影，导致数组、集合视图的原有正确提示消失。在[跨 SDK 的反例](../../tests/fixtures/navigation/diamond/Related.java)复现后，让源类型的各层参数化父类型接续 SDK 签名，补充外层参数、super 调用、嵌套构造、匿名类覆盖关系的约束。独立表达式的捕获上界和可写入的下界分开处理。调用链的类型替换有独立的展开上限。
+
+* 公共检查通过。对照两个工具各自的 `Convert2Diamond` 提示，第一组 21 处、第二组在 Java 8 的 14 处和 Java 17 的 15 处的行、列、描述集合完全一致。第二组同一行的内外两层构造提示顺序有差别，完整文件仍有其他待对齐的检查。匿名类有额外非私有方法时，两种级别都不会建议折叠。
+* 对照 `d55f6a0` 的两组盲测，Jackson 增加 8 条正确诊断，Guava 增加 20 条。没有新增误报或损失原有匹配。Commons Lang 的重点调用树复测保持一致。Guava 的 Count.equals 调用树分页总数多 1，仍需检查调用方。尚未覆盖任意循环推断变量、多约束最小上界、所有嵌套多态上下文、全部匿名类型的可表示性与空性注解规则。

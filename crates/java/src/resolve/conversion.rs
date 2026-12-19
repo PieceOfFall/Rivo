@@ -1,5 +1,5 @@
 //! Java method-invocation conversion costs and platform ancestry.
-use super::{Resolver, Ty};
+use super::{Resolver, Ty, types::Identity};
 
 pub(super) fn unbox(s: &str) -> &str {
     match s {
@@ -79,6 +79,25 @@ impl Resolver<'_> {
         }
         if from.dims > 0 || to.dims > 0 {
             return self.array_conversion(from, to, release);
+        }
+        if to.identity == Identity::Capture {
+            return self.conversion_at(from, to.args.get(1)?, release);
+        }
+        if from.identity == Identity::Capture {
+            return self.conversion_at(&from.args[0], to, release);
+        }
+        if to.identity == Identity::Intersection {
+            return to.args.iter().try_fold(0, |cost, bound| {
+                self.conversion_at(from, bound, release)
+                    .map(|c| cost.max(c))
+            });
+        }
+        if from.identity == Identity::Intersection {
+            return from
+                .args
+                .iter()
+                .filter_map(|bound| self.conversion_at(bound, to, release))
+                .min();
         }
         if from.name == to.name {
             return Some(1);

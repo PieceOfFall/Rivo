@@ -77,6 +77,14 @@ impl Resolver<'_> {
         let method = bound.signature();
         let mut bindings = bound.args.clone();
         if !method.parameters.is_empty() {
+            if self.bind_explicit(
+                file,
+                r,
+                method.parameters.iter().map(|p| p.name.as_ref()),
+                &mut bindings,
+            )? {
+                return Some(bindings);
+            }
             let mut slots = Bindings::new();
             for p in &method.parameters {
                 slots.insert(p.name.clone(), Ty::named(&p.name));

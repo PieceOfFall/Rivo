@@ -1,6 +1,6 @@
 use super::{Definition, Resolved, Resolver, types::Ty};
 use super::{
-    applicability::{Applicable, Phase},
+    applicability::{Applicable, Phase, SourceArguments},
     specificity::Candidate,
 };
 use crate::SymbolId;
@@ -16,7 +16,7 @@ impl Resolver<'_> {
                 break;
             }
             let unit = self.db.unit(class.file);
-            let inherited = self.class_params(class, &ty);
+            let inherited = self.member_params(class, &ty);
             for (local, s) in unit.symbols.iter().enumerate() {
                 if s.owner != Some(class.local)
                     || s.kind == Kind::Local
@@ -61,7 +61,13 @@ impl Resolver<'_> {
                         uncertain: false,
                     })
                 } else {
-                    self.applicable(id, args, &inherited, release, Some((file, &r.args)))
+                    self.applicable(
+                        id,
+                        args,
+                        &inherited,
+                        release,
+                        SourceArguments::invocation(file, r),
+                    )
                 };
                 if let Some(call) = choice {
                     candidates.push(Candidate { id, level, call });

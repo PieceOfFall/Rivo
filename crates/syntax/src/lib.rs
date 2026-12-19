@@ -19,6 +19,7 @@ mod result_context;
 pub use result_context::{ResultContext, switch_statement};
 
 pub use entry::is_main;
+pub use java::anonymous::type_token as creation_type_token;
 pub use java::visits::OWNER_VISIT_LIMIT;
 pub use model::*;
 pub use parse::{parse, parse_library, syntax_tree};

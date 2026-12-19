@@ -178,6 +178,7 @@ fn extract_unit(lang: Lang, source: &str, budget: &Budget, references: bool) -> 
         binary_methods: Vec::new(),
         doc_references: Vec::new(),
         result_contexts: Vec::new(),
+        method_arguments: Vec::new(),
         java_text: Vec::new(),
         owner_positions: if lang == Lang::Java {
             crate::java::visits::index(tree.root_node(), source, budget)?
@@ -305,6 +306,7 @@ fn extract_unit(lang: Lang, source: &str, budget: &Budget, references: bool) -> 
         .sort_unstable_by_key(|&(offset, _)| offset);
     extract.unit.functions.shrink_to_fit();
     extract.unit.result_contexts.shrink_to_fit();
+    extract.unit.method_arguments.shrink_to_fit();
     if lang == Lang::Java && source.contains("\\u") {
         crate::java_identifiers::normalize(&mut extract.unit, budget)?;
     }

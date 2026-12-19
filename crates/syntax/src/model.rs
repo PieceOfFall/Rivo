@@ -321,9 +321,9 @@ pub struct Unit {
     #[serde(skip)]
     pub binary_methods: Vec<BinaryMethod>,
     pub doc_references: Vec<crate::javadoc::DocReference>,
-    // Only expression statements and direct lambda bodies need an entry.
-    // The keys are identifier offsets in source traversal order.
+    // Sparse call metadata keyed by identifier offsets in traversal order.
     pub(crate) result_contexts: Vec<(u32, crate::ResultContext)>,
+    pub(crate) method_arguments: Vec<(u32, Box<[String]>)>,
     pub(crate) java_text: Vec<(Range<u32>, JavaText)>,
     pub(crate) owner_positions: Box<[(u32, u32)]>,
     pub(crate) type_attrs: std::collections::BTreeMap<u32, TypeAnnotations>,
@@ -394,6 +394,7 @@ impl Unit {
             binary_methods: Vec::new(),
             doc_references: Vec::new(),
             result_contexts: Vec::new(),
+            method_arguments: Vec::new(),
             java_text: Vec::new(),
             owner_positions: Box::default(),
             type_attrs: Default::default(),
@@ -523,11 +524,21 @@ impl Unit {
         }
     }
 
+    /// Explicit method type arguments belong to the invocation site, with
+    /// its own imports and lexical scope, independently of the receiver.
+    pub fn method_type_arguments(&self, at: u32) -> &[String] {
+        self.method_arguments
+            .binary_search_by_key(&at, |entry| entry.0)
+            .map(|i| self.method_arguments[i].1.as_ref())
+            .unwrap_or_default()
+    }
+
     /// Keep declarations from a source attachment without its internal call graph.
     pub fn discard_references(&mut self) {
         self.refs = Vec::new();
         self.doc_references = Vec::new();
         self.result_contexts = Vec::new();
+        self.method_arguments = Vec::new();
         self.lookups = Vec::new();
         self.simple_bodies = Vec::new();
         self.functions = Vec::new();

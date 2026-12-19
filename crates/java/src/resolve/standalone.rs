@@ -6,6 +6,10 @@ use tree_sitter::Node;
 
 pub(super) fn complete(ty: &Ty) -> bool {
     !ty.unknown()
+        && !matches!(
+            ty.identity,
+            super::types::Identity::Capture | super::types::Identity::Intersection
+        )
         && !ty.name.starts_with('<')
         && !matches!(ty.name.as_str(), "void" | "?" | "var")
         && ty.args.iter().all(complete)
