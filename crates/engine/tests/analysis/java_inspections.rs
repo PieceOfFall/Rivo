@@ -312,3 +312,63 @@ public class PrintScope {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn line_directives_apply_only_to_the_nearest_statement() -> Result<()> {
+    let source = r#"package tester;
+public class Entry {
+    public void run(boolean enabled) {
+        // noinspection unchecked, JavaPrintToLogpoint  reason
+        System.out.println(1); System.out.println(2);
+        //noinspection JavaPrintToLogpoint
+        if (enabled) {
+            System.out.println(3);
+            System.out.print(4);
+        }
+        //noinspection unchecked reason JavaPrintToLogpoint
+        System.out.println(5);
+        //noinspection JavaPrintToLogpoint
+        // An intervening comment changes the previous sibling.
+        System.out.println(6);
+        System.out.print(7);
+    }
+}"#;
+    let (_root, engine) = workspace(&[("Entry.java", source)])?;
+    let rows = findings(&engine, "Entry", "warning").await?;
+    assert_eq!(
+        at(&rows, "JavaPrintToLogpoint"),
+        [(5, 43), (8, 24), (12, 20), (15, 20)]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_the_platform_annotation_accepts_suppression_ids() -> Result<()> {
+    let source = r#"package tester;
+@interface SuppressWarnings { String value(); }
+public class Entry {
+    @SuppressWarnings("JavaPrintToLogpoint")
+    public void custom() {
+        System.out.println(1);
+        System.out.print(2);
+    }
+    @java.lang.SuppressWarnings(value = {"unchecked", Ids.LOG})
+    public void platform() {
+        System.out.println(3);
+        System.out.print(4);
+    }
+    @java.lang.SuppressWarnings("JavaPrint" + "ToLogpoint")
+    public void expression() {
+        System.out.println(5);
+        System.out.print(6);
+    }
+}"#;
+    let (_root, engine) = workspace(&[
+        ("Entry.java", source),
+        ("Ids.java", r#"package tester;
+interface Ids { String LOG = "JavaPrint" + "ToLogpoint"; }"#),
+    ])?;
+    let rows = findings(&engine, "Entry", "warning").await?;
+    assert_eq!(at(&rows, "JavaPrintToLogpoint"), [(6, 20), (16, 20)]);
+    Ok(())
+}

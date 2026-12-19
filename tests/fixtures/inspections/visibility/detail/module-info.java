@@ -1,0 +1,1 @@
+module another.app { exports api; }

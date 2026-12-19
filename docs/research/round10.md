@@ -507,3 +507,22 @@ JavaResolveScopeProvider 第 63–68 行以当前模块及 includeTests 创建�
 - 第 259–293 行。普通可见性只比较成员、直接包含类及目标类型各自的修饰符，要求前两者都严格大于目标。包含类需要限定名。包可见类的公开成员也可暴露私有类型，包可见外层的公开嵌套类不因此改变自身修饰符。接口成员和嵌套类要考虑隐含的 public。
 - 第 329–387 行。Java 9 起仅对显式导出本包的模块启用模块检查，包括限定导出。检查成员及其每层外类，要求 public 或非 final 容器的 protected。只对同一模块源码中的非 API 类型报告未导出，命中后跳过普通规则。JavaPsiModuleUtil.findDescriptorByModule 按测试源与正式源分别查找模块描述符，沿用模块入口检查的源根判定。
 - ProblemDescriptorUtil.extractHighlightedText（7cbd299b605c）取引用全文前 100 个 UTF-16 单元，过长加省略号，再折叠空白。内部类型参数的引用先于包含它的外部引用上报。InspectionProfileEntry 由短名称取得配置，JavaInspectionSuppressor 使用抑制 ID，JavaSuppressionUtil 第 238 行起只在 PsiStatement 上查找前置行注释，再查变量和文档宿主的注解。声明前的行注释和声明上的注解在实录中行为不同。
+
+### 可见性的首轮结果和新增反例
+
+Linux 原工作区的 vs1 在 visapi、visplain、visdetail、visopts 四组的 34 个文件上，目标检查的 149 条诊断和顺序均与录制一致。随后加入 vistypes 的 6 个文件，命中 31 条，漏报 0 条，多报 2 条，5 个文件的顺序相同。两条多报都在 [Suppress.java](../../tests/fixtures/inspections/visibility/types/api/Suppress.java) 中，分别是第 5 行的文档标签和第 7 行的常量引用。第 9 行直接拼接的表达式和第 15 行相邻的未注解形参在 IDEA 中仍有诊断。
+
+回归输入见 [visibility](../../tests/fixtures/inspections/visibility)，入口见 [recorded.rs](../../crates/engine/tests/analysis/java_inspections/visibility/recorded.rs)。40 组文件断言同时检查 lint_files 和 get_file_problems。前者按检查标识筛选，后者未返回标识，按两种描述筛选。两者核对行、列、严重程度、完整描述及相对顺序，只统计这项检查。恢复工作区时依据保存的输出和源文件重建这些期望值。visopts 保留了六条命中及七个文件顺序一致的汇总，明细按声明位置重建。超长类型显示按截断规则复原。以下补充用例由实现推导，尚待独立实录。
+
+同一 IDEA 构建的社区源码（idea/263.8311.190）与读取的字节码相互核对。
+
+- [JavaSuppressionUtil](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/intellij/codeInspection/JavaSuppressionUtil.java#L77-L115) 先找 java.lang.SuppressWarnings，再取首个属性的标量或一层数组。仅接受值为字符串的字面量和可求出字符串常量的变量引用。直接拼接的表达式不属于这两个分支。
+- [PsiFieldImpl](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-psi-impl/src/com/intellij/psi/impl/source/PsiFieldImpl.java#L315-L335) 在声明上下文中检查 final、基本类型或 String 及初始化器。对常量的引用须经过这些门槛，文档中直接查询字段初始化器是另一个入口。
+- [JavaSuppressionUtil](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/intellij/codeInspection/JavaSuppressionUtil.java#L117-L184) 检查文档宿主及其外层声明。每份 Javadoc 只考察 findTagByName 找到的第一个 noinspection 块标签。行内代码示例不构成块标签。
+- [SuppressionUtil](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/platform/analysis-impl/src/com/intellij/codeInspection/SuppressionUtil.java#L37-L80) 对最近一条 PsiStatement 取跳过空白后的前一个兄弟，只识别匹配语法的行注释。逗号列表后的说明不属于 ID。[JavaSuppressionUtil](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/intellij/codeInspection/JavaSuppressionUtil.java#L221-L250) 还会检查变量及其文档宿主。故需分别验证嵌套语句、同一行的第二条语句、相邻声明、同名自定义注解和全限定名。
+
+### 注解类型中的成员记录
+
+Linux 上最后一次相关测试为 21 项通过、1 项失败。将三种声明组合后，[@interface 中直接声明 record 的输入](../../tests/fixtures/inspections/visibility/annotation-member/Surface.java) 出现语法树错误，文件检查停在语法诊断。REA 读取的 DeclarationParser（9cc2d0078c8e）第 209–210、262–281、409–419 行在 ANNOTATION_INTERFACE 上下文也识别 record。对照 [tree-sitter-java 0.23.5 的 annotation_type_body](https://github.com/tree-sitter/tree-sitter-java/blob/v0.23.5/grammar.js#L1039-L1051)，成员候选缺 record_declaration，而 interface_body 含此项。
+
+[组合输入和原始九个断言](https://github.com/PieceOfFall/Rivo/commit/67f6e548550868a5efce74e8e0b88057781d7e09) 保留在中间提交。对应测试名为 annotation_methods_and_final_types_match_their_psi_modifiers。第 3、4、5、6、10、14、16 行期望模块未导出，第 11、15 行期望普通可见性告警。前三类声明单独出现时可由 Headers.java、Kind.java 和 Records.java 复核。当前检查用例把记录放入独立文件并逐项保留这九处签名断言，不能据此认定组合输入已通过。语法层差异需要独立处理，检查器不跳过语法错误。
