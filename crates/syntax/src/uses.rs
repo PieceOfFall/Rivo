@@ -12,8 +12,7 @@ pub(crate) fn reference_member(node: Node<'_>) -> Option<Node<'_>> {
         .last()
 }
 
-pub fn record(x: &mut Extractor<'_>, n: Node<'_>, owner: Option<u32>) {
-    let Some(p) = n.parent() else { return };
+pub fn record<'t>(x: &mut Extractor<'_>, n: Node<'t>, p: Node<'t>, owner: Option<u32>) {
     let mut receiver = Expr::Unqualified;
     let mut args = vec![];
     let kind = match n.kind() {
