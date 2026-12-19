@@ -206,3 +206,13 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 
 * 公共检查通过。对照两个工具各自的 `Convert2Diamond` 提示，第一组 21 处、第二组在 Java 8 的 14 处和 Java 17 的 15 处的行、列、描述集合完全一致。第二组同一行的内外两层构造提示顺序有差别，完整文件仍有其他待对齐的检查。匿名类有额外非私有方法时，两种级别都不会建议折叠。
 * 对照 `d55f6a0` 的两组盲测，Jackson 增加 8 条正确诊断，Guava 增加 20 条。没有新增误报或损失原有匹配。Commons Lang 的重点调用树复测保持一致。Guava 的 Count.equals 调用树分页总数多 1，仍需检查调用方。尚未覆盖任意循环推断变量、多约束最小上界、所有嵌套多态上下文、全部匿名类型的可表示性与空性注解规则。
+
+### 普通实参的泛型父类型
+
+将 Guava 的两个大调用树每页 60 项展开。Count.equals 新增的 `ImmutableRangeSet.Builder.build` 在 IDEA 的 392 个调用方中不存在。定位到 `getOnlyElement(mergedRanges).equals(...)` 的接收者。形式参数为 Iterable<T>，实参为带具体元素的项目列表，沿 AbstractCollection 进入 SDK。未把实参转换到声明所用的父类型就开始绑定，会把 T 当作缺少约束的变量。
+
+同一构建的 `StrictSubtypingConstraint` 先读取实参类并提升通配符边界，再由 `TypeConversionUtil.getClassSubstitutor` 转成目标父类型，逐个产生类型实参的约束。`SubtypingConstraint` 对普通参数产生等式，extends 与 super 产生方向不同的子类型约束。保留 `PsiSubstitutorImpl.substituteWithBoundsPromotion` 中 super 和 extends 的区别。用按不同顺序声明参数的父类、JDK 接口、两层继承、显式父类型、不同重写方法和通配符分别复核。
+
+投影之前还要核对实参的声明类型。一个单独的[导入对照组](../../tests/fixtures/navigation/call-inference/stars)分别用单个、重复、反序与不同持有者的按需导入，另设显式导入优先的对照。旧实现从第二个匹配的按需导入开始就认为简单名有歧义，包括普通和静态导入同一嵌套类的情形。对应构建的 ClassResolverProcessor.dominates 首先比较新旧候选的全限定名，相同时保留已有候选。不同声明仍需比较可访问性和导入优先级，同级冲突保持歧义。
+
+复测中，保留两种导入的 21 条调用请求由 1 条相同升至 21 条。去掉其中一种导入的独立对照从 7 条升至 21 条。另一个导入对照从 5/11 到 11/11。调用与菱形语法相关的 9 个接口测试通过。三组真实工程逐条对比只影响 Guava 的 equals 调用树，移除 1 个多出的工程调用方。将这棵树分页展开后，仍多 212 个 SDK 调用方，少 6 个 SDK 和 26 个工程调用方。

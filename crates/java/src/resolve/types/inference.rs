@@ -198,3 +198,67 @@ impl Resolver<'_> {
         None
     }
 }
+
+impl Resolver<'_> {
+    /// Reduce S <: C<T> using S's actual parameterization of C. In
+    /// particular an implementation's type variables need not be in the
+    /// order declared by its API, or even have the same arity.
+    pub(in crate::resolve) fn inference_input<'a>(
+        &self,
+        formal: &Ty,
+        actual: &'a Ty,
+        release: Option<u16>,
+    ) -> Option<std::borrow::Cow<'a, Ty>> {
+        use std::borrow::Cow;
+        if formal.args.is_empty()
+            || actual.dims != formal.dims
+            || actual.unknown()
+            || actual.primitive()
+            || actual.name.starts_with('<')
+        {
+            return None;
+        }
+        let mut value = Cow::Borrowed(actual.read_bound());
+        if value.args.iter().any(|arg| arg.variance != Variance::Exact) {
+            let captured = self.class(&value).map(|owner| {
+                let map = self.member_params(owner, &value);
+                (owner, map)
+            });
+            for (i, arg) in value.to_mut().args.iter_mut().enumerate() {
+                if arg.variance == Variance::Exact {
+                    continue;
+                }
+                if let Some((owner, params)) = &captured
+                    && let Some(name) = self.db.symbol(*owner).type_params.get(i)
+                    && let Some(bound) = params.get(name)
+                {
+                    *arg = bound.clone();
+                } else {
+                    let variance = arg.variance;
+                    arg.variance = Variance::Exact;
+                    let mut bounds = vec![if variance == Variance::Extends {
+                        arg.clone()
+                    } else {
+                        Ty::named("Object")
+                    }];
+                    if variance == Variance::Super {
+                        bounds.push(arg.clone());
+                    }
+                    *arg = Ty {
+                        identity: Identity::Capture,
+                        args: bounds,
+                        ..Ty::default()
+                    };
+                }
+            }
+        }
+        if value.name == formal.name {
+            return Some(value);
+        }
+        if value.dims > 0 {
+            value.to_mut().dims = 0;
+        }
+        self.projected_super(&value, &formal.name, release)
+            .map(Cow::Owned)
+    }
+}

@@ -196,3 +196,74 @@ async fn captures_preserve_declared_bounds_and_do_not_narrow_to_written_values()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn argument_inference_projects_onto_the_declared_supertype_before_binding_variables()
+-> Result<()> {
+    let (_root, e) = project("typechains", "TypeChains.java")?;
+    for (name, owner) in [
+        ("list", "First"),
+        ("abstractList", "First"),
+        ("collection", "Second"),
+        ("wildcard", "First"),
+        ("general", "All"),
+        ("explicit", "All"),
+    ] {
+        let tree = calls(&e, &format!("check.User.{name}"), OUT, json!({"depth":1})).await?;
+        assert!(
+            tree.contains(&format!("TypeChains.{owner}.touch(")),
+            "{tree}"
+        );
+        assert_eq!(tree.matches(".touch(").count(), 1, "{tree}");
+    }
+    for (target, names) in [
+        (
+            "First.first",
+            &["derived", "hash", "loose", "map", "nested", "upper"][..],
+        ),
+        ("Second.second", &["map", "opposite"][..]),
+    ] {
+        let incoming = calls(
+            &e,
+            &format!("check.TypeChains.{target}"),
+            IN,
+            json!({"depth":1}),
+        )
+        .await?;
+        assert_eq!(incoming.lines().count(), names.len() + 1, "{incoming}");
+        for name in names {
+            assert!(incoming.contains(&format!("User.{name}(")), "{incoming}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn on_demand_imports_merge_the_same_type_but_keep_distinct_owners_ambiguous() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/navigation/call-inference/stars");
+    for entry in fs::read_dir(dir)? {
+        let file = entry?;
+        fs::copy(file.path(), root.path().join(file.file_name()))?;
+    }
+    let e = Engine::new(&[root.path().into()], Config::default())?;
+    for (name, owner) in [
+        ("Double", Some("Left")),
+        ("Reverse", Some("Left")),
+        ("Both", None),
+        ("Explicit", Some("Right")),
+    ] {
+        let tree = calls(&e, &format!("check.{name}.invoke"), OUT, json!({"depth":1})).await?;
+        assert!(tree.contains("Left.Item.action()"), "{tree}");
+        if let Some(owner) = owner {
+            assert!(tree.contains(&format!("{owner}.Inner.act()")), "{tree}");
+        }
+        assert_eq!(
+            tree.matches(".act(").count(),
+            usize::from(owner.is_some()),
+            "{tree}"
+        );
+    }
+    Ok(())
+}

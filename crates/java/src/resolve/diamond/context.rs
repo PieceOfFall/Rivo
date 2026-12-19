@@ -1,7 +1,6 @@
 //! Parentheses and poly conditionals pass a target type down to the
 //! creation. Using the new instance as a receiver does not.
 use super::{Resolver, SymbolId, Ty, platform};
-use crate::resolve::applicability::infer;
 use rivo_syntax::{Expr, Lang, expression};
 use tree_sitter::Node;
 
@@ -187,7 +186,7 @@ impl Resolver<'_> {
                 if position != i && !matches!(arg, Expr::Functional(_)) {
                     let formal = self.ty(method.file, symbol.owner, &param.ty, &map);
                     let actual = self.expr_ty_at(file, site.owner(), arg, site.at.start);
-                    infer(symbol, &formal, &actual, &mut map);
+                    self.infer_input(symbol, &formal, &actual, &mut map, self.db.release(file));
                 }
             }
             if !symbol.type_params.iter().all(|v| map.contains_key(v)) {

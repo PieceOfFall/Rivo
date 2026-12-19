@@ -3,7 +3,7 @@
 pub(super) mod platform;
 mod projection;
 mod references;
-use super::{Bindings, Resolver, Ty, applicability::infer};
+use super::{Bindings, Resolver, Ty};
 use crate::RefId;
 use rivo_syntax::{Expr, FunctionalTarget, Kind};
 
@@ -292,7 +292,7 @@ impl Resolver<'_> {
                 if !matches!(a, Expr::Functional(_)) {
                     let actual = self.expr_ty(file, r.owner(), a);
                     let formal = self.ty(method.file, s.owner, &p.ty, &bindings);
-                    infer(s, &formal, &actual, &mut bindings);
+                    self.infer_input(s, &formal, &actual, &mut bindings, self.db.release(file));
                 }
             }
         }

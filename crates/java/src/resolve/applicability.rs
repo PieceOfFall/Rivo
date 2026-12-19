@@ -125,7 +125,7 @@ impl Resolver<'_> {
             };
             let mut target = self.ty(id.file, s.owner, text, &map);
             if !explicit && !s.type_params.is_empty() {
-                infer(s, &target, actual, &mut map);
+                self.infer_input(s, &target, actual, &mut map, release);
                 target = self.ty(id.file, s.owner, text, &map);
             }
             if actual.name == "<lambda>"
@@ -186,22 +186,30 @@ impl Resolver<'_> {
             uncertain,
         })
     }
-}
-pub(super) fn infer(method: &Symbol, formal: &Ty, actual: &Ty, map: &mut Bindings) {
-    if method.type_params.contains(&formal.name) && !actual.unknown() && actual.name != "<null>" {
-        // Match the parameter's explicit dimensions first. For T[] and
-        // int[][], T is int[], itself a reference type. The substituted
-        // parameter still goes through normal applicability checks.
-        if let Some(dims) = actual.dims.checked_sub(formal.dims) {
-            map.entry(formal.name.clone()).or_insert_with(|| {
-                let mut item = actual.clone();
-                item.dims = dims;
-                item.boxed()
-            });
-        }
-    } else if formal.name == actual.name {
-        for (f, a) in formal.args.iter().zip(&actual.args) {
-            infer(method, f, a, map);
+    pub(super) fn infer_input(
+        &self,
+        method: &Symbol,
+        formal: &Ty,
+        actual: &Ty,
+        map: &mut Bindings,
+        release: Option<u16>,
+    ) {
+        if method.type_params.contains(&formal.name) && !actual.unknown() && actual.name != "<null>"
+        {
+            // Match the parameter's explicit dimensions first. For T[] and
+            // int[][], T is int[], itself a reference type. The substituted
+            // parameter still goes through normal applicability checks.
+            if let Some(dims) = actual.dims.checked_sub(formal.dims) {
+                map.entry(formal.name.clone()).or_insert_with(|| {
+                    let mut item = actual.clone();
+                    item.dims = dims;
+                    item.boxed()
+                });
+            }
+        } else if let Some(actual) = self.inference_input(formal, actual, release) {
+            for (f, a) in formal.args.iter().zip(&actual.args) {
+                self.infer_input(method, f, a, map, release);
+            }
         }
     }
 }
