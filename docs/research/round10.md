@@ -326,3 +326,19 @@ CalleeMethodsTreeStructure.collectCallees 对主体所有子节点递归，再�
 合并后检查所有旧的调用录制，带源码和纯二进制依赖各有一条退步。对接口方法请求正向树，工程继承链需要提前加载的抽象中间类被算了两次。CalleeMethodsTreeStructure.buildChildren 先收集方法体调用，再遍历 OverridingMethodsSearch.search(...).findAll() 的集合，每个重写声明只贡献一次。此处的两种来源是同一个 classfile 上的同一个方法。补充计数断言后复现。按 classfile 路径、成员名和 JVM 描述符恢复已经加载的符号身份；保留不同声明仅显示名相同的累加。
 
 复测带附加源码 40/40 和纯二进制 40/40 再次与实录一致，含两组各自的预期错误。原有的不同声明同名测试仍通过。
+
+## 模式变量的作用范围
+
+用 JDK 21 编译 Java 17 的[条件表达式](../../tests/fixtures/navigation/call-patterns/conditions)和[语句控制流](../../tests/fixtures/navigation/call-patterns/flow)，工程字段和模式变量同名、类型不同，两种类型含同名方法。逐一请求正向调用，再分别反查两类方法。最初分别对上 6/30 和 7/25。树中已有类型引用，缺少的第一步是模式变量的声明及其可见范围。不能把整个 if 或直到方法结尾都标记成新变量的作用域。
+
+* PsiPatternVariableImpl.getDeclarationScope 交给 JavaSharedImplUtil.getInstanceOfPartDeclarationScope 确定可能包含引用的最大区域。具体哪个引用可见，仍由 processDeclarations 的状态确定。PatternResolveState.stateAtParent 从 WHEN_TRUE 起步，跨括号不变，遇逻辑非反转。PsiPolyadicExpressionImpl 只沿短路与的真值和短路或的假值在后继操作数传递。PsiConditionalExpressionImpl 按真假选择分支，三目表达式的外面不接收该变量。
+* PsiIfStatementImpl 对分支内的引用分别请求 WHEN_TRUE 或 WHEN_FALSE。对之后的引用，用 LocalsControlFlowPolicy 和 NO_CONST_EVALUATE 构建控制流，两个分支中有且仅有一个能正常结束，且到达该分支的状态与声明相符时才可见。ControlFlowUtil.canCompleteNormally 检查的是到达分支末尾的路径，区分分支内的跳出目标和离开分支的跳转。
+* PsiForStatementImpl 的更新和循环主体接收条件为真的状态，PsiWhileStatementImpl 的主体同理。PsiDoWhileStatementImpl 的主体在条件之前。三者在循环之后共用 processDeclarationsInLoopCondition，要求状态不为真且没有 findExitedStatement() 指向该循环的 break。内层循环、switch、带标签的跳转需按实际目标处理。
+
+异常分支另录[16 条](../../tests/fixtures/navigation/call-patterns/attempts)，原先 10 条一致。即使 try 和 catch 都 return，后续仍绑定字段。单独 try-return-finally 正常清理，后续绑定模式变量。对应的字节码有如下组合。
+
+1. PsiIfStatementImpl 构建的控制流片段为当前 if。LocalsControlFlowPolicy.checkCodeFragment 对 catch 形参通过 ControlFlowUtil.findCodeFragment 找到的是方法体等外层代码片段。两者不同，isParameterAccepted 返回 false。
+2. ControlFlowAnalyzer.visitTryStatement 在 catch 块之前仅在接受形参时写入该变量。generateUncheckedExceptionJumps、generateThrow 和 addThrowInstructions 对处理块首指令使用相对偏移 −1，修补地址时执行加法。因此这里跳到前一条通往正常出口或 finally 的跳转。在有效的可达 catch 输入中，该路径即使在 catch 块内全为返回或抛出时也存在。
+3. finally 有独立的正常、返回和抛出路径。自身不能正常完成的 finally 不会让上述路径正常结束。局部模式变量作用域复现这项差异，不改变异常检查、编译或其他数据流的语义。
+
+三项公开测试从找不到调用方变为通过，完整回放分别为 30/30、25/25、16/16。当前覆盖带显式类型的 instanceof 名字模式。循环条件的恒真判断限于 true 字面量和省略条件的 for，switch 正常完成判断尚未解析穷举枚举，深于 64 层的控制流不推断后继可见性。

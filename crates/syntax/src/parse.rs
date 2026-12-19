@@ -189,6 +189,7 @@ fn extract_unit(lang: Lang, source: &str, budget: &Budget, references: bool) -> 
         parameter_attrs: Default::default(),
         type_bounds: Default::default(),
         local_types: Vec::new(),
+        pattern_scopes: Default::default(),
         anonymous_sites: Default::default(),
         symbols: vec![],
         functions: Default::default(),
@@ -214,6 +215,7 @@ fn extract_unit(lang: Lang, source: &str, budget: &Budget, references: bool) -> 
         fields: std::ops::Range<usize>,
     }
     let mut stack = Vec::<Scope<'_>>::new();
+    let mut patterns = crate::java::patterns::Flow::default();
     let mut cursor = tree.walk();
     let mut steps = 0;
     'walk: loop {
@@ -261,7 +263,13 @@ fn extract_unit(lang: Lang, source: &str, budget: &Budget, references: bool) -> 
         }
         let before = extract.unit.symbols.len();
         let next = match lang {
-            Lang::Java => crate::java::visit(&mut extract, node, owner),
+            Lang::Java => crate::java::visit(
+                &mut extract,
+                node,
+                owner,
+                &mut patterns,
+                stack.iter().rev().map(|p| p.node),
+            ),
             Lang::Kotlin => crate::kotlin::visit(&mut extract, node, owner),
         };
         // A Java field declaration can contain multiple declarators.
@@ -299,6 +307,7 @@ fn extract_unit(lang: Lang, source: &str, budget: &Budget, references: bool) -> 
         true
     }
 
+    patterns.finish(&mut extract.unit, budget)?;
     // A method reference is visited before any lambdas in its qualifier.
     extract
         .unit

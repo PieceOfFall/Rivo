@@ -8,6 +8,7 @@ mod depth;
 mod dispatch;
 mod identity;
 mod inference;
+mod patterns;
 mod raw;
 mod receivers;
 mod reflection;

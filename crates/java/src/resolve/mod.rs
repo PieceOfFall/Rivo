@@ -448,12 +448,12 @@ impl<'a> Resolver<'a> {
     fn local(&mut self, file: u32, owner: u32, r: &Reference) -> Option<Resolved> {
         let u = self.db.unit(file);
         let enclosing = &u.symbols[owner as usize];
-        let local = u.symbols.iter().enumerate().rfind(|(_, s)| {
+        let local = u.symbols.iter().enumerate().rfind(|&(local, s)| {
             s.kind == Kind::Local
                 && s.owner == Some(owner)
                 && s.name == r.name
                 && s.at.start < r.at.start
-                && s.extent.contains(&r.at.start)
+                && u.local_visible(local as u32, r.at.start)
         });
         if let Some((local, s)) = local {
             let ty = if s.ty == "var" || s.ty.is_empty() {

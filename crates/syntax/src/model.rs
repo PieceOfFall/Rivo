@@ -331,6 +331,9 @@ pub struct Unit {
     pub(crate) type_bounds: std::collections::BTreeMap<u32, Vec<(String, String)>>,
     /// Declaration and exclusive end of the enclosing block (JLS 6.3).
     pub(crate) local_types: Vec<(u32, u32)>,
+    /// Disjoint regions where the result of a Java pattern is known.
+    /// Even a declaration with no reachable uses needs an empty entry.
+    pub(crate) pattern_scopes: std::collections::BTreeMap<u32, Box<[Range<u32>]>>,
     /// Terminal type identifier of a Java anonymous creation -> local type.
     pub(crate) anonymous_sites: std::collections::BTreeMap<u32, u32>,
     /// Target contexts are stored only for files containing functional expressions.
@@ -390,6 +393,15 @@ impl Unit {
             })
     }
 
+    /// Test lexical or flow scope at the reference, after name and owner match.
+    pub fn local_visible(&self, id: u32, at: u32) -> bool {
+        if let Some(regions) = self.pattern_scopes.get(&id) {
+            regions.iter().any(|region| region.contains(&at))
+        } else {
+            self.symbols[id as usize].extent.contains(&at)
+        }
+    }
+
     pub fn is_local_type(&self, id: u32) -> bool {
         self.local_types
             .binary_search_by_key(&id, |&(local, _)| local)
@@ -419,6 +431,7 @@ impl Unit {
             parameter_attrs: Default::default(),
             type_bounds: Default::default(),
             local_types: Vec::new(),
+            pattern_scopes: Default::default(),
             anonymous_sites: Default::default(),
             imports: vec![],
             functions: Default::default(),

@@ -1,6 +1,7 @@
 pub(crate) mod anonymous;
 mod effects;
 mod functional;
+pub(crate) mod patterns;
 pub(crate) mod ranges;
 pub(crate) mod reflection;
 pub(crate) mod type_annotations;
@@ -11,7 +12,13 @@ use crate::{
 };
 use tree_sitter::Node;
 
-pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Option<u32> {
+pub(crate) fn visit<'t>(
+    x: &mut Extractor<'_>,
+    node: Node<'t>,
+    owner: Option<u32>,
+    patterns: &mut patterns::Flow<'t>,
+    ancestors: impl Iterator<Item = Node<'t>>,
+) -> Option<u32> {
     match node.kind() {
         "line_comment" | "block_comment" | "string_literal" | "character_literal" => {
             if x.references && node.kind() == "block_comment" {
@@ -28,6 +35,9 @@ pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Optio
                 .push((node.start_byte() as u32..node.end_byte() as u32, kind));
         }
         "class_body" => return anonymous::declare(x, node, owner).or(owner),
+        "instanceof_expression" | "break_statement" | "continue_statement" => {
+            patterns.visit(x, node, owner, ancestors);
+        }
         "lambda_expression" => functional::visit(x, node, owner),
         "module_declaration" => x.unit.module = Some(Box::default()),
         "exports_module_directive" => {
