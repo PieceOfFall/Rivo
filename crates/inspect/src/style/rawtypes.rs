@@ -38,7 +38,7 @@ pub(super) fn check(
         return Ok(());
     }
     let unit = r.db.unit(file);
-    let fqn = resolve_type_fqn(r, unit, raw_name);
+    let fqn = resolve_type_fqn(r, unit, node, text, raw_name);
     let is_parameterized = if let Some(&sym_id) = r.db.types_named(&fqn).first() {
         !r.db.symbol(sym_id).type_params.is_empty()
     } else {
@@ -125,9 +125,52 @@ fn in_exempt_context(node: Node<'_>) -> bool {
     false
 }
 
-fn resolve_type_fqn(r: &Resolver<'_>, unit: &rivo_syntax::Unit, raw_name: &str) -> String {
+fn resolve_type_fqn(
+    r: &Resolver<'_>,
+    unit: &rivo_syntax::Unit,
+    node: Node<'_>,
+    text: &str,
+    raw_name: &str,
+) -> String {
     if raw_name.contains('.') {
         return raw_name.to_owned();
+    }
+    // JLS §6.5.5.1: enclosing type declarations' member types (and inherited member types)
+    // shadow top-level declarations in the same package and imports.
+    let mut enclosing_names = Vec::new();
+    let mut cur = node.parent();
+    while let Some(anc) = cur {
+        if matches!(
+            anc.kind(),
+            "class_declaration"
+                | "interface_declaration"
+                | "enum_declaration"
+                | "record_declaration"
+                | "annotation_type_declaration"
+        ) && let Some(name_node) = anc.child_by_field_name("name")
+        {
+            enclosing_names.push(&text[name_node.byte_range()]);
+        }
+        cur = anc.parent();
+    }
+    enclosing_names.reverse();
+    for depth in (1..=enclosing_names.len()).rev() {
+        let prefix = if unit.package.is_empty() {
+            enclosing_names[..depth].join(".")
+        } else {
+            format!("{}.{}", unit.package, enclosing_names[..depth].join("."))
+        };
+        let member = format!("{prefix}.{raw_name}");
+        if !r.db.types_named(&member).is_empty() {
+            return member;
+        }
+        // Check supertypes of the enclosing class for inherited nested types.
+        for sup in r.assignable_types(&prefix) {
+            let inherited = format!("{sup}.{raw_name}");
+            if !r.db.types_named(&inherited).is_empty() {
+                return inherited;
+            }
+        }
     }
     for imp in &unit.imports {
         if !imp.is_static

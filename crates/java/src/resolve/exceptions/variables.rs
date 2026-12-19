@@ -25,11 +25,32 @@ impl Resolver<'_> {
             } else {
                 self.receiver(call.file, r)
             };
-            if let Some((class, ty, _)) = self
+            let mut found = self
                 .lineage(&receiver)
                 .into_iter()
-                .find(|(c, _, _)| *c == owner)
-            {
+                .find(|(c, _, _)| *c == owner);
+            if found.is_none() && r.receiver == rivo_syntax::Expr::Unqualified {
+                let mut cur = r.owner();
+                while let Some(local) = cur {
+                    let sym = self.db.symbol(SymbolId {
+                        file: call.file,
+                        local,
+                    });
+                    if sym.kind.is_type() {
+                        let enc_ty = self.ty(call.file, Some(local), &sym.name, &Bindings::new());
+                        if let Some(hit) = self
+                            .lineage(&enc_ty)
+                            .into_iter()
+                            .find(|(c, _, _)| *c == owner)
+                        {
+                            found = Some(hit);
+                            break;
+                        }
+                    }
+                    cur = sym.owner;
+                }
+            }
+            if let Some((class, ty, _)) = found {
                 declared = self.bind_throws(method, &self.class_params(class, &ty));
             }
         }

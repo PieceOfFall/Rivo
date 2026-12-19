@@ -18,7 +18,9 @@ mod optional;
 mod rawtypes;
 pub(super) mod regexp;
 mod sizes;
+mod static_init;
 mod strings;
+pub(super) mod unicode;
 mod visibility;
 mod wrapper;
 
@@ -77,6 +79,7 @@ pub(super) struct Checks {
     logging_placeholders: bool,
     buffer_may_be_builder: bool,
     buffer_replaceable_by_string: bool,
+    static_init_subclass: bool,
     level: Option<u16>,
     anno_defaults: annotations::DefaultsCache,
 }
@@ -111,8 +114,7 @@ impl Checks {
             empty: enabled(EMPTY),
             monitors: enabled(MONITOR),
             arrays: enabled(ARRAY),
-            characters: (enabled(CHARACTERS) && !text.is_ascii())
-                || (enabled("UnnecessaryUnicodeEscape") && text.contains("\\u")),
+            characters: enabled(CHARACTERS) && !text.is_ascii(),
             unnecessary_modifier: enabled(modifiers::UNNECESSARY_MODIFIER),
             final_static_method: enabled(modifiers::FINAL_STATIC_METHOD),
             field_may_be_final: enabled(modifiers::FIELD_MAY_BE_FINAL),
@@ -144,6 +146,7 @@ impl Checks {
             logging_placeholders: enabled(logging::RULE),
             buffer_may_be_builder: enabled(strings::BUFFER_MAY_BE_BUILDER),
             buffer_replaceable_by_string: enabled(strings::BUFFER_REPLACEABLE_BY_STRING),
+            static_init_subclass: enabled(static_init::RULE),
             level,
             anno_defaults: Default::default(),
         })
@@ -286,7 +289,8 @@ impl Checks {
                 if self.unnecessary_modifier
                     || self.field_may_be_final
                     || self.missing_serial
-                    || self.class_escapes =>
+                    || self.class_escapes
+                    || self.static_init_subclass =>
             {
                 if self.unnecessary_modifier || self.field_may_be_final || self.missing_serial {
                     modifiers::check_field(
@@ -305,7 +309,13 @@ impl Checks {
                 if self.class_escapes && kind == "field_declaration" {
                     visibility::check_member(report, resolver, file, node, kind, text)?;
                 }
+                if self.static_init_subclass && kind == "field_declaration" {
+                    static_init::check_static_scope(report, resolver, file, node, text)?;
+                }
                 Ok(())
+            }
+            "static_initializer" if self.static_init_subclass => {
+                static_init::check_static_scope(report, resolver, file, node, text)
             }
             "block_comment"
                 if self.javadoc_decl
@@ -345,6 +355,7 @@ impl Checks {
                         file,
                         node,
                         text,
+                        self.level,
                         self.unnecessary_boxing,
                         self.unnecessary_unboxing,
                     )?;

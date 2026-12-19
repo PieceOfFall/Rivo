@@ -1123,3 +1123,305 @@ public class Consumer {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn round7_cross_repo_idea_alignment_checks() -> Result<()> {
+    use rivo_engine::{Config, Engine};
+    use serde_json::json;
+
+    let root = tempfile::tempdir()?;
+    let pkg = root.path().join("src/main/java/r7");
+    std::fs::create_dir_all(&pkg)?;
+    std::fs::write(
+        root.path().join("pom.xml"),
+        r#"<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>r7</groupId>
+  <artifactId>r7</artifactId>
+  <version>1.0</version>
+  <properties>
+    <maven.compiler.source>8</maven.compiler.source>
+    <maven.compiler.target>8</maven.compiler.target>
+  </properties>
+</project>
+"#,
+    )?;
+    // A `.java` file containing a literal NUL byte inside a string literal must not break indexing.
+    std::fs::write(
+        pkg.join("NulFuzz.java"),
+        b"package r7;\npublic class NulFuzz { public static final String S = \"a\0b\"; }\n",
+    )?;
+    // Package-level generic interface `Builder<T>` + custom RuntimeException + deprecated caller.
+    std::fs::write(
+        pkg.join("Builder.java"),
+        r#"package r7;
+public interface Builder<T> {
+    @SuppressWarnings("rawtypes")
+    Builder RAW_NOP = () -> null;
+
+    T build();
+}
+"#,
+    )?;
+    std::fs::write(
+        pkg.join("CustomRtException.java"),
+        "package r7;\npublic class CustomRtException extends RuntimeException {}\n",
+    )?;
+    std::fs::write(
+        pkg.join("DeprecatedCaller.java"),
+        r#"package r7;
+@Deprecated
+public class DeprecatedCaller {
+    public void call() {
+        Samples.onlyUsedByDeprecated();
+    }
+}
+"#,
+    )?;
+    std::fs::write(
+        pkg.join("BaseInit.java"),
+        r#"package r7;
+public abstract class BaseInit<T, E extends Exception> {
+    protected abstract T initialize() throws E;
+}
+"#,
+    )?;
+    std::fs::write(
+        pkg.join("Samples.java"),
+        r#"package r7;
+import java.io.IOException;
+import java.util.concurrent.Callable;
+
+public class Samples extends BaseInit<String, Exception> implements Appendable {
+    public static final Samples SUB_INST = new PublicSub();
+    private static final Samples SAFE_PRIV = new PrivateSingleSub();
+
+    public static class PublicSub extends Samples {}
+    private static final class PrivateSingleSub extends Samples {}
+
+    public static class Builder implements r7.Builder<Samples> {
+        @Override
+        public Samples build() { return new Samples(); }
+    }
+
+    public static Builder builder() {
+        return new Builder();
+    }
+
+    /**
+     * Summary.
+     * <pre>
+     * code();
+     * </pre>
+     *
+     * After pre block is allowed.
+     *
+     * Plain blank line is ignored.
+     *
+     * @param flag input flag
+     * @return boxed boolean
+     * @throws CustomRtException when bad
+     */
+    public static Boolean checkBoxing(boolean flag, Integer value, Integer a, Integer b, double d) {
+        String s = String.format("%f", Double.valueOf(d));
+        boolean eq = value.intValue() == 0 && a.intValue() == b.intValue();
+        String uni = "\u00C4\u0000\u00A0";
+        char[] buf = new char[4];
+        new StringBuilder("abcd").getChars(0, 4, buf, 0);
+        if (eq && !s.isEmpty() && !uni.isEmpty()) {
+            return Boolean.valueOf(flag);
+        }
+        return Boolean.FALSE;
+    }
+
+    public static String[] cloneArray(String[] arr) {
+        if (arr == null) {
+            return null;
+        }
+        return arr.clone();
+    }
+
+    public int useClone() {
+        String[] copy = cloneArray(new String[] {"x"});
+        return copy.length;
+    }
+
+    @Deprecated
+    public static void onlyUsedByDeprecated() {}
+
+    @Override
+    protected String initialize() throws Exception {
+        if (System.nanoTime() == 0) {
+            throw new Exception();
+        }
+        return "ok";
+    }
+
+    public class InnerTask implements Callable<String> {
+        @Override
+        public String call() throws Exception {
+            return initialize();
+        }
+    }
+
+    @Override
+    public Samples append(CharSequence csq) { return this; }
+    @Override
+    public Samples append(CharSequence csq, int start, int end) { return this; }
+    @Override
+    public Samples append(char c) { return this; }
+    public Samples append(Object obj) { return this; }
+
+    public void useAppend(Object o) {
+        append(o);
+    }
+}
+"#,
+    )?;
+
+    let engine = Engine::new(&[root.path().into()], Config::default())?;
+    let builder_res = engine
+        .call(
+            "get_file_problems",
+            json!({"filePath": "src/main/java/r7/Builder.java", "errorsOnly": false}),
+            Default::default(),
+        )
+        .await?;
+    let builder_rows = builder_res["errors"].as_array().unwrap();
+    assert!(
+        !builder_rows
+            .iter()
+            .any(|d| d["description"].as_str().unwrap_or("").contains("Raw use")),
+        "interface constant @SuppressWarnings(\"rawtypes\") must suppress rawtypes: {builder_rows:?}"
+    );
+
+    let res = engine
+        .call(
+            "get_file_problems",
+            json!({"filePath": "src/main/java/r7/Samples.java", "errorsOnly": false}),
+            Default::default(),
+        )
+        .await?;
+    let rows = res["errors"].as_array().unwrap();
+    let has = |desc: &str| rows.iter().any(|d| d["description"] == desc);
+
+    // UnnecessaryUnicodeEscape: `\u00C4` flagged, `\u0000` and `\u00A0` NOT flagged.
+    assert!(
+        has("Unicode escape sequence '\\u00C4' can be replaced with 'Ä'"),
+        "{rows:?}"
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|d| d["description"].as_str().unwrap_or("").contains("\\u0000")),
+        "{rows:?}"
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|d| d["description"].as_str().unwrap_or("").contains("\\u00A0")),
+        "{rows:?}"
+    );
+
+    // StaticInitializerReferencesSubClass: PublicSub flagged, PrivateSingleSub NOT flagged.
+    assert!(
+        has(
+            "Referencing subclass PublicSub from superclass Samples initializer might lead to class loading deadlock"
+        ),
+        "{rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|d| {
+            d["description"]
+                .as_str()
+                .unwrap_or("")
+                .contains("PrivateSingleSub")
+        }),
+        "{rows:?}"
+    );
+
+    // Enclosing class nested `Builder` shadows package-level generic `r7.Builder<T>`.
+    assert!(
+        !rows
+            .iter()
+            .any(|d| d["description"].as_str().unwrap_or("").contains("Raw use")),
+        "{rows:?}"
+    );
+
+    // JavadocBlankLines: only the plain blank line is flagged, NOT the blank line after `</pre>`.
+    let blank_hits: Vec<_> = rows
+        .iter()
+        .filter(|d| d["description"] == "Blank line will be ignored")
+        .collect();
+    assert_eq!(blank_hits.len(), 1, "{rows:?}");
+
+    // Custom RuntimeException in @throws is unchecked and must NOT be flagged.
+    assert!(
+        !rows.iter().any(|d| d["description"]
+            .as_str()
+            .unwrap_or("")
+            .contains("CustomRtException")),
+        "{rows:?}"
+    );
+
+    // UnnecessaryBoxing (String.format + return Boolean.valueOf) & UnnecessaryUnboxing (`value.intValue() == 0`, NOT `a.intValue() == b.intValue()`).
+    let boxing_hits: Vec<_> = rows
+        .iter()
+        .filter(|d| d["description"] == "Unnecessary boxing")
+        .collect();
+    assert_eq!(boxing_hits.len(), 2, "{rows:?}");
+    let unboxing_hits: Vec<_> = rows
+        .iter()
+        .filter(|d| d["description"] == "Unnecessary unboxing")
+        .collect();
+    assert_eq!(unboxing_hits.len(), 1, "{rows:?}");
+
+    // DeprecatedIsStillUsed: usage solely inside @Deprecated DeprecatedCaller is excluded.
+    assert!(
+        !has("Deprecated member 'onlyUsedByDeprecated' is still used"),
+        "{rows:?}"
+    );
+
+    // StringBuilder.getChars on Java 8 must NOT report Java 25 requirement.
+    assert!(
+        !rows
+            .iter()
+            .any(|d| d["description"].as_str().unwrap_or("").contains("getChars")),
+        "{rows:?}"
+    );
+
+    // Appendable override without throws IOException must NOT report Unhandled exception.
+    assert!(
+        !rows.iter().any(|d| {
+            d["description"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Unhandled exception")
+        }),
+        "{rows:?}"
+    );
+
+    // Inner class call() invoking enclosing class generic initialize() must NOT report RedundantThrows.
+    assert!(
+        !rows.iter().any(|d| {
+            d["description"]
+                .as_str()
+                .unwrap_or("")
+                .contains("is never thrown in the method")
+        }),
+        "{rows:?}"
+    );
+
+    // Parameter null-forwarding `cloneArray` is a `null -> null` contract, NOT unconditionally @Nullable.
+    assert!(
+        !rows.iter().any(|d| {
+            d["description"]
+                .as_str()
+                .unwrap_or("")
+                .contains("NullPointerException")
+        }),
+        "{rows:?}"
+    );
+
+    Ok(())
+}

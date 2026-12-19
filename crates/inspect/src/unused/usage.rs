@@ -196,18 +196,25 @@ fn contains_word(haystack: &[u8], needle: &[u8]) -> bool {
     false
 }
 
+pub(super) type WordCostCache = HashMap<(Option<Vec<String>>, Option<String>, String), bool>;
+
 /// Mirrors `UnusedSymbolUtil.processUsages` + `PsiSearchHelperImpl.isCheapEnoughToSearch`:
-/// counts OTHER project files inside `useScope` (`allowed_dirs` = `moduleWithDependentsScope`
-/// or package dir) containing `word` as a whole word; stops at >10 files or >=512 KiB.
+/// counts project files inside `useScope` (`allowed_dirs` = `moduleWithDependentsScope`
+/// or package dir, excluding `ignore_path` when set) containing `word` as a whole word;
+/// stops at >10 files or >=512 KiB.
 pub(super) fn word_too_many_occurrences(
     project: &Project,
-    containing_path: &str,
+    ignore_path: Option<&str>,
     allowed_dirs: Option<&[String]>,
     word: &str,
-    cache: &mut HashMap<(Option<Vec<String>>, String), bool>,
+    cache: &mut WordCostCache,
     budget: &Budget,
 ) -> Result<bool> {
-    let key = (allowed_dirs.map(|d| d.to_vec()), word.to_owned());
+    let key = (
+        allowed_dirs.map(|d| d.to_vec()),
+        ignore_path.map(str::to_owned),
+        word.to_owned(),
+    );
     if let Some(&cached) = cache.get(&key) {
         return Ok(cached);
     }
@@ -229,7 +236,7 @@ pub(super) fn word_too_many_occurrences(
             continue;
         };
         let rel_slash = slash(rel);
-        if rel_slash == containing_path
+        if ignore_path.is_some_and(|p| rel_slash == p)
             || rel_slash.starts_with(".idea/")
             || rel_slash.starts_with(".git/")
             || rel_slash.contains("/target/")
@@ -276,7 +283,7 @@ pub(super) fn unreferenced(
     level: Option<u16>,
     project: &Project,
     module_dirs: Option<&[String]>,
-    word_expensive: &mut HashMap<(Option<Vec<String>>, String), bool>,
+    word_expensive: &mut WordCostCache,
     budget: &Budget,
 ) -> Result<bool> {
     let db = r.db;
@@ -312,7 +319,7 @@ pub(super) fn unreferenced(
         && matches!(s.kind, Kind::Method | Kind::Field | Kind::Constant)
         && word_too_many_occurrences(
             project,
-            containing_path,
+            Some(containing_path),
             member_scope,
             &s.name,
             word_expensive,
@@ -328,7 +335,7 @@ pub(super) fn unreferenced(
             if let Some(prop) = accessor_property_name(s)
                 && word_too_many_occurrences(
                     project,
-                    containing_path,
+                    Some(containing_path),
                     module_dirs,
                     &prop,
                     word_expensive,
@@ -345,9 +352,9 @@ pub(super) fn unreferenced(
 }
 
 /// Mirrors IDEA's `UnusedReturnValueLocalInspection.checkMethod`: returns `true` if
-/// `id` is a non-void, non-constructor method with >= 1 resolved project caller and
-/// EVERY call site ignores the return value (standalone `expression_statement`),
-/// with no ambiguous/unresolved call sites or overriding callers using the return.
+/// `id` is a non-void, non-constructor method with no super method (`!MethodUtils.hasSuper`),
+/// at least one resolved project caller (including calls to overriding implementations), and
+/// every call site ignores the return value (standalone `expression_statement`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn return_value_never_used(
     r: &mut Resolver<'_>,
@@ -355,26 +362,14 @@ pub(super) fn return_value_never_used(
     level: Option<u16>,
     project: &Project,
     module_dirs: Option<&[String]>,
-    word_expensive: &mut HashMap<(Option<Vec<String>>, String), bool>,
+    word_expensive: &mut WordCostCache,
     text_cache: &mut HashMap<u32, String>,
     budget: &Budget,
 ) -> Result<bool> {
     let db = r.db;
     let s = db.symbol(id);
-    if s.kind != Kind::Method
-        || s.ty.is_empty()
-        || s.ty == "void"
-        || s.has_flag("native")
-        || accessor_property_name(s).is_some()
-    {
+    if s.kind != Kind::Method || s.ty.is_empty() || s.ty == "void" || s.has_flag("native") {
         return Ok(false);
-    }
-    // Skip chainable/builder methods returning the owner type (`this`).
-    if let Some(owner) = db.owner_type(id) {
-        let owner_name = &db.symbol(owner).name;
-        if s.ty == *owner_name || s.ty.starts_with(&format!("{owner_name}<")) {
-            return Ok(false);
-        }
     }
     // Skip methods annotated with `@CanIgnoreReturnValue` or framework annotations.
     if s.annotations.iter().any(|a| {
@@ -392,17 +387,24 @@ pub(super) fn return_value_never_used(
         return Ok(false);
     }
     // Check in-memory overrides and call sites BEFORE any disk word scan (`word_too_many_occurrences`),
-    // because >99% of methods either have a non-void call site or an override and fail cheaply in memory.
+    // because >99% of methods either have a non-void call site or a super method and fail cheaply.
     let same_name = db.named(&s.name);
     if same_name.len() > REFERENCE_LIMIT {
         return Ok(false);
     }
+    let mut targets = vec![id];
     for &other in same_name {
-        if other != id && (r.overrides(id, other) || r.overrides(other, id)) {
-            return Ok(false);
+        if other != id {
+            if r.overrides(id, other) {
+                return Ok(false);
+            }
+            if r.overrides(other, id) {
+                targets.push(other);
+            }
         }
     }
     let mut call_sites = Vec::new();
+    let mut unresolved_sites = Vec::new();
     for (index, &site) in refs.iter().enumerate() {
         if index.is_multiple_of(64) {
             budget.check()?;
@@ -415,7 +417,7 @@ pub(super) fn return_value_never_used(
             continue;
         }
         if matches!(v.kind, UseKind::MethodRef | UseKind::MethodLookup) {
-            if possible_use(r, id, site, level) {
+            if targets.iter().any(|&t| possible_use(r, t, site, level)) {
                 return Ok(false);
             }
             continue;
@@ -430,20 +432,22 @@ pub(super) fn return_value_never_used(
             continue;
         }
         if let Some(d) = r.definition(site) {
-            if d.symbol == id {
+            if targets.contains(&d.symbol) {
                 call_sites.push(site);
             }
         } else if r.api_method(site, level).is_none() {
-            // Unresolved call with matching name and arity: conservatively assume used.
-            return Ok(false);
+            // Unresolved call with matching name and arity: still safe if it is
+            // also in a void context (`expression_statement`), otherwise bail out.
+            unresolved_sites.push(site);
         }
     }
     if call_sites.is_empty() {
         return Ok(false);
     }
-    // Verify EVERY call site is in a void context (`expression_statement` directly containing
-    // the `method_invocation`, matching `ExpressionUtils.isVoidContext`).
-    for site in call_sites {
+    // Verify EVERY resolved (and potentially matching unresolved) call site is in a void
+    // context (`expression_statement` directly containing the `method_invocation`,
+    // matching `ExpressionUtils.isVoidContext`).
+    for site in call_sites.into_iter().chain(unresolved_sites) {
         budget.check()?;
         let caller_text = if let Some(cached) = text_cache.get(&site.file) {
             cached.as_str()
@@ -472,14 +476,6 @@ pub(super) fn return_value_never_used(
     }
     // Only run the disk `isCheapEnoughToSearch` check for the rare methods whose every
     // resolved call site truly ignored the return value.
-    let containing_path = db.path(id.file);
     Ok(!((s.has_flag("public") || s.has_flag("protected"))
-        && word_too_many_occurrences(
-            project,
-            containing_path,
-            module_dirs,
-            &s.name,
-            word_expensive,
-            budget,
-        )?))
+        && word_too_many_occurrences(project, None, module_dirs, &s.name, word_expensive, budget)?))
 }

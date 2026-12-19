@@ -74,6 +74,7 @@ pub(super) fn java(scope: Node<'_>, text: &str, byte: usize, id: &str) -> bool {
                 | "record_declaration"
                 | "local_variable_declaration"
                 | "field_declaration"
+                | "constant_declaration"
                 | "formal_parameter"
         ) && let Some(modifiers) = node.named_child(0).filter(|n| n.kind() == "modifiers")
             && modifiers

@@ -29,6 +29,14 @@ fn core(mut node: Node<'_>) -> Option<Node<'_>> {
 }
 
 impl Resolver<'_> {
+    fn mentions_type_variable(&self, owner: SymbolId, ty: &Ty) -> bool {
+        self.erased_variable(owner, &ty.name).is_some()
+            || ty
+                .args
+                .iter()
+                .any(|arg| self.mentions_type_variable(owner, arg))
+    }
+
     /// Check a cast against its actual target context. Missing type information
     /// never provides evidence that the programmer can omit the conversion.
     pub fn redundant_cast(&mut self, owner: SymbolId, text: &str, cast: Node<'_>) -> bool {
@@ -97,6 +105,11 @@ impl Resolver<'_> {
             self.cast_operand_type(owner, text, operand)?
         };
         if from == to {
+            // Unbound callee type parameters with the same short name (e.g. `<E> Stream<E> of(...)`
+            // called inside `<E> Stream<E> instancesOf(...)`) must not be treated as identical.
+            if operand.kind() == "method_invocation" && self.mentions_type_variable(owner, &to) {
+                return None;
+            }
             let static_call = parent.kind() == "method_invocation"
                 && parent.child_by_field_name("object") == Some(expr)
                 && self.static_receiver(owner.file, parent);

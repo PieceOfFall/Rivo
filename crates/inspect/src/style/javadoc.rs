@@ -118,15 +118,20 @@ fn check_javadoc_blank_lines(
     let lines = line_slices(inner);
     let mut seen_desc = false;
     let mut in_pre = false;
+    let mut prev_non_empty: Option<&str> = None;
     for (idx, &(line_off, line_str)) in lines.iter().enumerate() {
         let trimmed = strip_doc_prefix(line_str);
-        if trimmed.contains("<pre") {
-            in_pre = true;
-        }
-        if trimmed.contains("</pre>") {
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(open_pos) = lower.rfind("<pre>") {
+            let close_pos = lower.rfind("</pre>");
+            in_pre = close_pos.is_none_or(|c| c < open_pos);
+        } else if lower.contains("</pre>") {
             in_pre = false;
         }
         if in_pre {
+            if !trimmed.is_empty() {
+                prev_non_empty = Some(trimmed);
+            }
             continue;
         }
         if trimmed.starts_with('@') {
@@ -134,9 +139,16 @@ fn check_javadoc_blank_lines(
         }
         if !trimmed.is_empty() {
             seen_desc = true;
+            prev_non_empty = Some(trimmed);
             continue;
         }
         if !seen_desc {
+            continue;
+        }
+        // Mirrors IDEA's `JavadocBlankLinesInspection`: skip blank lines immediately
+        // after an HTML block tag (or `<br>`), or immediately before an HTML block tag,
+        // a block `@tag`, or the end of the comment.
+        if prev_non_empty.is_some_and(ends_with_html_block_tag) {
             continue;
         }
         let next_non_empty = lines[idx + 1..]
@@ -145,7 +157,7 @@ fn check_javadoc_blank_lines(
             .find(|t| !t.is_empty());
         if let Some(next_txt) = next_non_empty
             && !next_txt.starts_with('@')
-            && !next_txt.starts_with('<')
+            && !starts_with_html_block_tag(next_txt)
         {
             let col_off = line_str.find('*').unwrap_or(0);
             warn(
@@ -159,6 +171,81 @@ fn check_javadoc_blank_lines(
         }
     }
     Ok(())
+}
+
+/// Mirrors IDEA's `BasicHtmlUtil.isHtmlBlockTag(tag, false) || "br".equalsIgnoreCase(tag)`.
+fn is_html_block_or_br_tag(tag: &str) -> bool {
+    matches!(
+        tag.to_ascii_lowercase().as_str(),
+        "p" | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "ul"
+            | "ol"
+            | "dir"
+            | "menu"
+            | "pre"
+            | "dl"
+            | "div"
+            | "center"
+            | "noscript"
+            | "noframes"
+            | "blockquote"
+            | "form"
+            | "isindex"
+            | "hr"
+            | "table"
+            | "fieldset"
+            | "address"
+            | "map"
+            | "body"
+            | "object"
+            | "applet"
+            | "ins"
+            | "del"
+            | "dd"
+            | "li"
+            | "button"
+            | "th"
+            | "td"
+            | "iframe"
+            | "comment"
+            | "br"
+    )
+}
+
+fn ends_with_html_block_tag(line: &str) -> bool {
+    let s = line.trim_end();
+    if !s.ends_with('>') {
+        return false;
+    }
+    let Some(lt) = s.rfind('<') else {
+        return false;
+    };
+    let inner = s[lt + 1..s.len() - 1].trim();
+    let tag = inner
+        .trim_start_matches('/')
+        .trim_end_matches('/')
+        .split_whitespace()
+        .next()
+        .unwrap_or("");
+    is_html_block_or_br_tag(tag)
+}
+
+fn starts_with_html_block_tag(line: &str) -> bool {
+    let s = line.trim_start();
+    let Some(rest) = s.strip_prefix('<') else {
+        return false;
+    };
+    let rest = rest.strip_prefix('/').unwrap_or(rest);
+    let end = rest
+        .find(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+        .unwrap_or(rest.len());
+    let tag = &rest[..end];
+    !tag.is_empty() && rest[end..].contains('>') && is_html_block_or_br_tag(tag)
 }
 
 fn check_param_tags(
@@ -532,7 +619,11 @@ fn is_unchecked_exception(r: &Resolver<'_>, simple: &str, fqn: &str) -> bool {
 }
 
 fn is_subtype_in_db(r: &Resolver<'_>, sub_fqn: &str, sup_fqn: &str) -> bool {
-    sub_fqn == sup_fqn || r.assignable_types(sub_fqn).iter().any(|t| t == sup_fqn)
+    let sup_simple = sup_fqn.strip_prefix("java.lang.");
+    sub_fqn == sup_fqn
+        || r.assignable_types(sub_fqn)
+            .iter()
+            .any(|t| t == sup_fqn || sup_simple.is_some_and(|s| t == s))
 }
 
 fn check_plain_links(
@@ -702,9 +793,85 @@ fn check_javadoc_references(
             continue;
         }
         if !javadoc_type_exists(r, classpath, unit, cls_part) {
-            if !crate::suppression::java(node, text, target_abs, REFERENCE) {
+            let highlight_abs = target_abs + (cls_part.len() - last_seg.len());
+            if !crate::suppression::java(node, text, highlight_abs, REFERENCE) {
                 report.add(
-                    report.lines.position(target_abs)?,
+                    report.lines.position(highlight_abs)?,
+                    Severity::Error,
+                    Some(REFERENCE),
+                    format!("Cannot resolve symbol '{cls_part}'"),
+                );
+            }
+            if let Some((m_rel, member_raw)) = member_opt
+                && !member_raw.is_empty()
+            {
+                let member_abs = target_abs + m_rel;
+                if !crate::suppression::java(node, text, member_abs, REFERENCE) {
+                    report.add(
+                        report.lines.position(member_abs)?,
+                        Severity::Error,
+                        Some(REFERENCE),
+                        format!("Cannot resolve symbol '{member_raw}'"),
+                    );
+                }
+            }
+        }
+    }
+    // Also check `@see <ClassName[#member]>` block tags (skipping `@see "quoted"` and `@see <a ...>`).
+    for (line_off, line_str) in line_slices(inner) {
+        let trimmed = strip_doc_prefix(line_str);
+        let Some(after_see) = trimmed.strip_prefix("@see") else {
+            continue;
+        };
+        if !after_see.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let rest = after_see.trim_start();
+        if rest.is_empty() || rest.starts_with(['"', '<', '#']) {
+            continue;
+        }
+        let mut paren_depth = 0usize;
+        let mut target_end = rest.len();
+        for (i, ch) in rest.char_indices() {
+            match ch {
+                '(' => paren_depth += 1,
+                ')' => paren_depth = paren_depth.saturating_sub(1),
+                c if c.is_whitespace() && paren_depth == 0 => {
+                    target_end = i;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let target = &rest[..target_end];
+        let (cls_part, member_opt) = match target.find('#') {
+            Some(hash) => (&target[..hash], Some((hash + 1, &target[hash + 1..]))),
+            None => (target, None),
+        };
+        if cls_part.is_empty()
+            || !cls_part
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            || !cls_part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.'))
+        {
+            continue;
+        }
+        let last_seg = cls_part.rsplit('.').next().unwrap_or(cls_part);
+        if !last_seg.starts_with(|c: char| c.is_ascii_uppercase()) {
+            continue;
+        }
+        if !javadoc_type_exists(r, classpath, unit, cls_part) {
+            let see_pos = line_str.find("@see").unwrap_or(0);
+            let after_pos = see_pos + 4;
+            let target_rel = line_str[after_pos..].find(target).unwrap_or(0);
+            let target_abs = inner_base + line_off + after_pos + target_rel;
+            let highlight_abs = target_abs + (cls_part.len() - last_seg.len());
+            if !crate::suppression::java(node, text, highlight_abs, REFERENCE) {
+                report.add(
+                    report.lines.position(highlight_abs)?,
                     Severity::Error,
                     Some(REFERENCE),
                     format!("Cannot resolve symbol '{cls_part}'"),

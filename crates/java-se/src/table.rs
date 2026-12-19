@@ -92,7 +92,15 @@ impl Signatures {
             return Ok(Some(Availability::new(*version)));
         };
         if !self.members.contains_key(class) {
-            let table = shard.methods(range.clone())?;
+            let mut table = shard.methods(range.clone())?;
+            // `StringBuilder.getChars(int, int, char[], int)` was inherited from package-private
+            // `AbstractStringBuilder` since JDK 5 and only declared directly on `StringBuilder`
+            // in JDK 25 when `CharSequence.getChars` was added.
+            if class == "java.lang.StringBuilder"
+                && let Some(member) = table.get_mut("getChars")
+            {
+                member.observe("(II[CI)V", 8);
+            }
             let count = table
                 .values()
                 .map(|item| 1 + item.methods.len())

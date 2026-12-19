@@ -25,7 +25,7 @@ fn possibly_invoked_by_framework(unit: &Unit, s: &Symbol) -> bool {
         .iter()
         .any(|a| match rivo_java::annotations::imported(unit, &a.name) {
             "SuppressWarnings" | "java.lang.SuppressWarnings" => false,
-            "Deprecated" | "java.lang.Deprecated" if s.kind == Kind::Method => false,
+            "Deprecated" | "java.lang.Deprecated" => false,
             // An injection constructor alone doesn't make its class reachable.
             "javax.inject.Inject" | "jakarta.inject.Inject" if s.kind == Kind::Constructor => false,
             _ => s.kind != Kind::Method || crate::nullability::declared(unit, a).is_none(),
@@ -107,17 +107,19 @@ fn candidate(
                 return false;
             }
             if parent.parents.iter().any(|p| {
-                let fqn = r.type_name(owner, p);
-                if !r.db.types_named(&fqn).is_empty() {
+                let raw_p = p.split('<').next().unwrap_or(p).trim();
+                let fqn = r.type_name(owner, raw_p);
+                let fqn = fqn.split('<').next().unwrap_or(&fqn).trim();
+                if !r.db.types_named(fqn).is_empty() {
                     return false;
                 }
                 // Check JDK platform parents and active Maven/Gradle binary classpath
                 // supertypes instead of conservatively bailing out.
-                if !platform_may_declare_method(&fqn, &s.name, level) {
+                if !platform_may_declare_method(fqn, &s.name, level) {
                     return false;
                 }
                 classpath
-                    .binary_declares_method(&fqn, &s.name, level, budget)
+                    .binary_declares_method(fqn, &s.name, level, budget)
                     .unwrap_or(true)
             }) {
                 return false;
@@ -351,7 +353,7 @@ impl Collector<'_> {
                     self.unused_parameters(unit, s, root)?;
                 }
                 if candidate(r, classpath, id, &active, level, self.budget)
-                    && !deprecated_method(unit, s)
+                    && !is_deprecated_symbol(unit, s)
                     && (s.kind != Kind::Constructor
                         || usage::check_constructor(db, id, &unused_types))
                     && usage::unreferenced(
@@ -386,19 +388,21 @@ impl Collector<'_> {
             if check_deprecated_used
                 && (s.kind.is_type()
                     || matches!(s.kind, Kind::Method | Kind::Field | Kind::Constant))
-                && s.annotated("Deprecated").is_some_and(|a| {
-                    matches!(
-                        rivo_java::annotations::imported(unit, &a.name),
-                        "Deprecated" | "java.lang.Deprecated"
-                    )
-                })
+                && is_deprecated_symbol(unit, s)
                 && !crate::suppression::java(
                     root,
                     text,
                     s.at.start as usize,
                     "DeprecatedIsStillUsed",
                 )
-                && has_external_reference(r, id, self.budget)?
+                && has_non_deprecated_usage(
+                    r,
+                    id,
+                    self.project,
+                    module_dirs.as_deref(),
+                    &mut property_expensive,
+                    self.budget,
+                )?
             {
                 let at = self.lines.position(s.at.start as usize)?;
                 self.add(
@@ -437,11 +441,40 @@ impl Collector<'_> {
     }
 }
 
-/// Returns `true` if a `@Deprecated` declaration has at least one resolved
-/// reference in the project outside its own declaration span.
-fn has_external_reference(
+fn is_deprecated_symbol(unit: &rivo_syntax::Unit, s: &Symbol) -> bool {
+    s.annotated("Deprecated").is_some_and(|a| {
+        matches!(
+            rivo_java::annotations::imported(unit, &a.name),
+            "Deprecated" | "java.lang.Deprecated"
+        )
+    })
+}
+
+/// Mirrors IDEA's `DeprecationInspectionBase.isElementInsideDeprecated`:
+/// returns `true` if `site` sits inside any enclosing declaration that is deprecated.
+fn is_inside_deprecated(db: &rivo_java::Snapshot, site: rivo_java::RefId) -> bool {
+    let unit = db.unit(site.file);
+    let mut cur = db.reference(site).owner();
+    while let Some(local) = cur {
+        let sym = &unit.symbols[local as usize];
+        if is_deprecated_symbol(unit, sym) {
+            return true;
+        }
+        cur = sym.owner;
+    }
+    false
+}
+
+/// Mirrors IDEA's `DeprecatedIsStillUsedInspection.hasUsages`: returns `true` if a
+/// deprecated declaration has at least one resolved non-deprecated code reference AND
+/// `PsiSearchHelperImpl.isCheapEnoughToSearch(name, useScope, null)` does not return
+/// `TOO_MANY_OCCURRENCES` (10 files / 524,288 bytes across project files).
+fn has_non_deprecated_usage(
     r: &mut Resolver<'_>,
     id: SymbolId,
+    project: &rivo_core::Project,
+    module_dirs: Option<&[String]>,
+    word_expensive: &mut usage::WordCostCache,
     budget: &rivo_core::Budget,
 ) -> Result<bool> {
     let db = r.db;
@@ -450,6 +483,7 @@ fn has_external_reference(
     if refs.is_empty() || refs.len() > REFERENCE_LIMIT {
         return Ok(false);
     }
+    let mut found_usage = false;
     for (i, &site) in refs.iter().enumerate() {
         if i.is_multiple_of(64) {
             budget.check()?;
@@ -458,16 +492,45 @@ fn has_external_reference(
         if site.file == id.file && s.extent.contains(&v.at.start) {
             continue;
         }
+        if is_inside_deprecated(db, site) {
+            continue;
+        }
         if let Some(d) = r.definition(site)
             && (d.symbol == id
                 || (s.kind.is_type()
                     && db.symbol(d.symbol).kind == Kind::Constructor
                     && db.owner_type(d.symbol) == Some(id)))
         {
-            return Ok(true);
+            found_usage = true;
+            break;
         }
     }
-    Ok(false)
+    if !found_usage {
+        return Ok(false);
+    }
+    if s.has_flag("private") {
+        return Ok(true);
+    }
+    let containing_path = db.path(id.file);
+    let owner_public = db
+        .owner_type(id)
+        .map_or(s.has_flag("public"), |o| db.symbol(o).has_flag("public"));
+    let package_dirs = if !owner_public && !s.has_flag("protected") {
+        containing_path
+            .rsplit_once('/')
+            .map(|(dir, _)| vec![format!("{dir}/")])
+    } else {
+        None
+    };
+    let scope_dirs = package_dirs.as_deref().or(module_dirs);
+    Ok(!usage::word_too_many_occurrences(
+        project,
+        None,
+        scope_dirs,
+        &s.name,
+        word_expensive,
+        budget,
+    )?)
 }
 
 /// Returns `false` if `fqn` is a known JDK platform type whose entire supertype

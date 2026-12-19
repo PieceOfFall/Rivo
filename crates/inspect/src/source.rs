@@ -283,6 +283,14 @@ impl Collector<'_> {
             {
                 crate::style::regexp::check_file(self, tree.root_node(), text)?;
             }
+            if text.contains("\\u")
+                && self
+                    .profile
+                    .level(crate::style::unicode::RULE, Severity::Warning)
+                    .is_some_and(|s| s >= self.minimum)
+            {
+                crate::style::unicode::check_file(self, tree.root_node(), text)?;
+            }
             self.unused_declarations(
                 &mut resolver,
                 classpath,

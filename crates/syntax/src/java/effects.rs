@@ -117,11 +117,15 @@ pub(super) fn classify(method: Node<'_>) -> Option<SimpleBody> {
 /// Mirrors IDEA's `MethodReturnInferenceVisitor` for `@Nullable` return inference:
 /// returns `true` if a non-overridable reference-returning method body can directly
 /// return `null` (via `return null;`, a ternary returning `null`, or a local variable
-/// initialized/assigned `null` without a dominating non-null guard).
+/// initialized/assigned `null` without a dominating non-null guard), excluding returns
+/// that are purely parameter null-forwarding (`if (p == null) return null;` /
+/// `p == null ? null : nonNull`), which IDEA models as a `null -> null` contract rather
+/// than unconditional `@Nullable`.
 pub(super) fn inferred_nullable_return(method: Node<'_>, src: &str) -> bool {
     let Some(body) = field(method, "body") else {
         return false;
     };
+    let params = method_param_names(method, src);
     let mut stack = vec![body];
     while let Some(node) = stack.pop() {
         match node.kind() {
@@ -133,7 +137,8 @@ pub(super) fn inferred_nullable_return(method: Node<'_>, src: &str) -> bool {
             | "class_body" => continue,
             "return_statement" => {
                 if let Some(expr) = first(node)
-                    && expr_can_be_null(expr, body, src)
+                    && expr_can_be_null(expr, body, src, &params)
+                    && !guarded_by_param_null_check(node, body, src, &params)
                 {
                     return true;
                 }
@@ -145,6 +150,91 @@ pub(super) fn inferred_nullable_return(method: Node<'_>, src: &str) -> bool {
         for ch in node.named_children(&mut c) {
             stack.push(ch);
         }
+    }
+    false
+}
+
+fn method_param_names<'a>(method: Node<'_>, src: &'a str) -> Vec<&'a str> {
+    let Some(list) = field(method, "parameters") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut c = list.walk();
+    for ch in list.named_children(&mut c) {
+        if matches!(ch.kind(), "formal_parameter" | "spread_parameter") {
+            if let Some(n) = field(ch, "name") {
+                out.push(&src[n.byte_range()]);
+            } else {
+                let mut pc = ch.walk();
+                for sub in ch.named_children(&mut pc) {
+                    if sub.kind() == "variable_declarator"
+                        && let Some(n) = field(sub, "name")
+                    {
+                        out.push(&src[n.byte_range()]);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn condition_tests_param_null(
+    cond: Node<'_>,
+    src: &str,
+    params: &[&str],
+    expect_null: bool,
+) -> bool {
+    let cond = unwrap_parens_casts(cond);
+    if cond.kind() == "binary_expression"
+        && let Some(op) = field(cond, "operator")
+        && let Some(left) = field(cond, "left").map(unwrap_parens_casts)
+        && let Some(right) = field(cond, "right").map(unwrap_parens_casts)
+    {
+        let op_str = &src[op.byte_range()];
+        let want_op = if expect_null { "==" } else { "!=" };
+        if op_str == want_op {
+            let (id, lit) = if left.kind() == "null_literal" {
+                (right, left)
+            } else {
+                (left, right)
+            };
+            if lit.kind() == "null_literal"
+                && id.kind() == "identifier"
+                && params.contains(&&src[id.byte_range()])
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn guarded_by_param_null_check(ret: Node<'_>, body: Node<'_>, src: &str, params: &[&str]) -> bool {
+    if params.is_empty() {
+        return false;
+    }
+    let mut cur = ret;
+    while let Some(parent) = cur.parent() {
+        if parent == body {
+            break;
+        }
+        if parent.kind() == "if_statement" {
+            let in_then = field(parent, "consequence").is_some_and(|c| c == cur);
+            let in_else = field(parent, "alternative").is_some_and(|a| a == cur);
+            if let Some(cond) = field(parent, "condition") {
+                if in_then && condition_tests_param_null(cond, src, params, true) {
+                    return true;
+                }
+                if in_else && condition_tests_param_null(cond, src, params, false) {
+                    return true;
+                }
+            }
+        }
+        if parent.kind() != "block" && parent.kind() != "if_statement" {
+            break;
+        }
+        cur = parent;
     }
     false
 }
@@ -165,13 +255,29 @@ fn unwrap_parens_casts<'a>(mut node: Node<'a>) -> Node<'a> {
     }
 }
 
-fn expr_can_be_null(expr: Node<'_>, body: Node<'_>, src: &str) -> bool {
+fn expr_can_be_null(expr: Node<'_>, body: Node<'_>, src: &str, params: &[&str]) -> bool {
     let expr = unwrap_parens_casts(expr);
     match expr.kind() {
         "null_literal" => true,
         "ternary_expression" => {
-            field(expr, "consequence").is_some_and(|e| expr_can_be_null(e, body, src))
-                || field(expr, "alternative").is_some_and(|e| expr_can_be_null(e, body, src))
+            let cond = field(expr, "condition");
+            let then_is_param_null = cond
+                .is_some_and(|c| condition_tests_param_null(c, src, params, true))
+                && field(expr, "consequence")
+                    .map(unwrap_parens_casts)
+                    .is_some_and(|e| e.kind() == "null_literal");
+            let else_is_param_null = cond
+                .is_some_and(|c| condition_tests_param_null(c, src, params, false))
+                && field(expr, "alternative")
+                    .map(unwrap_parens_casts)
+                    .is_some_and(|e| e.kind() == "null_literal");
+            let check_then = !then_is_param_null
+                && field(expr, "consequence")
+                    .is_some_and(|e| expr_can_be_null(e, body, src, params));
+            let check_else = !else_is_param_null
+                && field(expr, "alternative")
+                    .is_some_and(|e| expr_can_be_null(e, body, src, params));
+            check_then || check_else
         }
         "identifier" => {
             let name = &src[expr.byte_range()];

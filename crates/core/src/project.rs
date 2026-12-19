@@ -232,8 +232,20 @@ impl Project {
     }
 
     pub fn text(&self, path: impl AsRef<Path>) -> Result<String> {
+        let path = path.as_ref();
         let bytes = self.bytes(path, MAX_FILE_BYTES)?;
-        ensure!(!bytes.contains(&0), "Binary file");
+        // Known JVM source file types (matching IDEA's JavaFileType/KotlinFileType
+        // `isBinary() == false`) may legally contain U+0000 inside string literals
+        // or comments (e.g. fuzz-regression tests) and must not be rejected as binary.
+        let is_source = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("java")
+                    || ext.eq_ignore_ascii_case("kt")
+                    || ext.eq_ignore_ascii_case("kts")
+            });
+        ensure!(is_source || !bytes.contains(&0), "Binary file");
         String::from_utf8(bytes).context("File is not UTF-8")
     }
 }

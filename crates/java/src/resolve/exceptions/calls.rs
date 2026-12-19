@@ -120,6 +120,20 @@ impl Resolver<'_> {
         }
         let mut result = None;
         for (class, ty, _) in self.lineage(receiver) {
+            // If a project class in the hierarchy declares a method with this name and
+            // compatible arity, do not fall through to a platform interface's throws clause
+            // (e.g., `StrBuilder.append(...)` overriding `Appendable.append throws IOException`).
+            let has_project_decl = self.db.unit(class.file).symbols.iter().any(|s| {
+                s.owner == Some(class.local)
+                    && s.kind == Kind::Method
+                    && s.name == name
+                    && (s.params.len() == args.len()
+                        || (s.params.last().is_some_and(|p| p.ty.ends_with("..."))
+                            && args.len() + 1 >= s.params.len()))
+            });
+            if has_project_decl {
+                return None;
+            }
             for parent in self.immediate_parents(class, &ty) {
                 if !self.platform_type(&parent) || !rivo_java_se::is_platform_type(&parent.name) {
                     continue;

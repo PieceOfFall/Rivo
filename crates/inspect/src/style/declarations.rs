@@ -33,21 +33,6 @@ pub(super) fn array(report: &mut Collector<'_>, dims: Node<'_>, text: &str) -> R
 
 pub(super) fn identifier(report: &mut Collector<'_>, id: Node<'_>, text: &str) -> Result<()> {
     let name = &text[id.byte_range()];
-    if name.contains("\\u") {
-        for (offset, raw, decoded) in rivo_syntax::identifier_escapes(name) {
-            if report.problems.len() >= 1000 {
-                break;
-            }
-            warn(
-                report,
-                id,
-                text,
-                id.start_byte() + offset,
-                "UnnecessaryUnicodeEscape",
-                format!("Unicode escape sequence '{raw}' can be replaced with '{decoded}'"),
-            )?;
-        }
-    }
     if name.is_ascii() {
         return Ok(());
     }

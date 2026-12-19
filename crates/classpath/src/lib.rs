@@ -46,7 +46,8 @@ impl Content {
         if path.ends_with(".class") {
             return Ok(Self::Class(bytes));
         }
-        ensure!(!bytes.contains(&0), "Binary file");
+        let is_source = path.ends_with(".java") || path.ends_with(".kt") || path.ends_with(".kts");
+        ensure!(is_source || !bytes.contains(&0), "Binary file");
         Ok(Self::Source(
             String::from_utf8(bytes).context("File is not UTF-8")?,
         ))
