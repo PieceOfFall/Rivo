@@ -244,3 +244,47 @@ class Local {
     assert!(local.contains("treePath component not found"), "{local}");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_nested_sdk_ancestor_is_resolved_in_its_owning_file_for_explicit_and_implicit_receivers()
+-> Result<()> {
+    if !sdk() {
+        return Ok(());
+    }
+    let root = tempfile::tempdir()?;
+    let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/navigation/call-receivers/Store.java");
+    fs::copy(sample, root.path().join("Store.java"))?;
+    let engine = Engine::new(&[root.path().to_owned()], Config::default())?;
+    for (caller, declaration) in [
+        ("Store.remove", "AbstractMap.SimpleImmutableEntry"),
+        ("Store.read", "AbstractMap.SimpleImmutableEntry"),
+        ("Store.readNode", "AbstractMap.SimpleEntry"),
+        ("Store.fromMap", "Map.Entry"),
+        ("Store.direct", "AbstractMap.SimpleImmutableEntry"),
+        ("Store.fromCall", "AbstractMap.SimpleImmutableEntry"),
+        ("Store.fromLocal", "AbstractMap.SimpleImmutableEntry"),
+        ("Store.inline", "AbstractMap.SimpleImmutableEntry"),
+        ("Item.base", "AbstractMap.SimpleImmutableEntry"),
+        ("Item.local", "AbstractMap.SimpleImmutableEntry"),
+        ("Client.typed", "AbstractMap.SimpleImmutableEntry"),
+        ("Client.qualified", "AbstractMap.SimpleImmutableEntry"),
+        ("Client.nested", "AbstractMap.SimpleImmutableEntry"),
+        ("Client.simple", "AbstractMap.SimpleImmutableEntry"),
+        ("Client.entry", "Map.Entry"),
+    ] {
+        let output = calls(&engine, &format!("check.{caller}"), OUT, json!({"depth":1})).await?;
+        assert!(
+            output.contains(&format!("java.util.{declaration}.getValue()")),
+            "{output}"
+        );
+        assert_eq!(output.matches(".getValue()").count(), 1, "{output}");
+    }
+    let hash = calls(&engine, "check.Store.asHash", OUT, json!({"depth":1})).await?;
+    assert!(
+        hash.contains("java.util.AbstractMap.SimpleImmutableEntry.hashCode()"),
+        "{hash}"
+    );
+    assert!(!hash.contains("java.lang.Object.hashCode"), "{hash}");
+    Ok(())
+}

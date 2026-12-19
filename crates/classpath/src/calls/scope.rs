@@ -264,6 +264,7 @@ impl Seed {
         let mut result = self.classes.clone();
         let mut r = Resolver::new(db);
         let mut constructors = self.constructors.clone();
+        let mut owners = BTreeSet::new();
         for &id in self.refs.iter().chain(&self.platform_refs) {
             budget.check()?;
             let site = db.reference(id);
@@ -279,7 +280,7 @@ impl Seed {
             // as constructors. Binding still prefers an actual override.
             if matches!(site.kind, UseKind::Call | UseKind::MethodRef)
                 && !result.contains("java.lang.Object")
-                && ty.is_some()
+                && (ty.is_some() || site.receiver == Expr::Unqualified)
                 && let Some(object) =
                     rivo_java_se::generics::class("java.lang.Object", db.release(id.file))
                 && object.methods(&site.name).any(|method| {
@@ -339,28 +340,7 @@ impl Seed {
                                     .cloned(),
                             );
                         }
-                        // A library type loaded by CheckClasspath (e.g. Spring's
-                        // Page -> Slice -> Streamable) can inherit from a JDK
-                        // supertype (java.lang.Iterable) omitted from the
-                        // check-classpath overlay. Pull missing supertypes into
-                        // the call scope so inherited calls resolve.
-                        let mut walk = VecDeque::from([owner]);
-                        let mut visited = BTreeSet::new();
-                        while let Some(cur) = walk.pop_front() {
-                            if !visited.insert(cur) || visited.len() > super::MAX_CLASSES {
-                                continue;
-                            }
-                            for parent in &db.symbol(cur).parents {
-                                let name = r.type_name(cur, parent);
-                                for full in qualify(catalog, db.unit(cur.file), &name) {
-                                    if let [ty] = db.types_named(&full) {
-                                        walk.push_back(*ty);
-                                    } else {
-                                        result.insert(full);
-                                    }
-                                }
-                            }
-                        }
+                        owners.insert(owner);
                     }
                 } else {
                     // The declared type of a field or result is resolved in
@@ -376,6 +356,24 @@ impl Seed {
                     result.extend(qualify(catalog, origin.unwrap_or(unit), base));
                 }
             } else if site.receiver == Expr::Unqualified {
+                if site.kind == UseKind::Call
+                    && unit.lang == rivo_syntax::Lang::Java
+                    && r.definition(id).is_none()
+                {
+                    // An unqualified method can belong to a parent of
+                    // the enclosing class, before any static import.
+                    let mut scope = site.owner();
+                    while let Some(class) = unit.enclosing_type(scope) {
+                        if !owners.insert(SymbolId {
+                            file: id.file,
+                            local: class as u32,
+                        }) || owners.len() >= super::MAX_CLASSES
+                        {
+                            break;
+                        }
+                        scope = unit.symbols[class].owner.filter(|i| (*i as usize) < class);
+                    }
+                }
                 for import in &unit.imports {
                     if import.is_static
                         && let Some((owner, name)) = import.path.rsplit_once('.')
@@ -388,6 +386,36 @@ impl Seed {
             }
             if result.len() >= super::MAX_CLASSES {
                 break;
+            }
+        }
+        // Resolve parents in the declaring unit, including intermediate
+        // project classes. A nested class in an attached source archive
+        // is loaded through its enclosing file and then resolved by name.
+        // Walk the union once even if many sites use the same receiver.
+        let mut visited = BTreeSet::new();
+        while let Some(owner) = owners.pop_first() {
+            budget.check()?;
+            if result.len() >= super::MAX_CLASSES || visited.len() >= super::MAX_CLASSES {
+                break;
+            }
+            if !visited.insert(owner) {
+                continue;
+            }
+            for parent in &db.symbol(owner).parents {
+                let name = r.type_name(owner, parent);
+                if let [id] = db.types_named(&name) {
+                    owners.insert(*id);
+                } else if catalog.location(&name).is_some() {
+                    result.insert(name);
+                } else {
+                    for full in qualify(catalog, db.unit(owner.file), &name) {
+                        if let [id] = db.types_named(&full) {
+                            owners.insert(*id);
+                        } else {
+                            result.insert(full);
+                        }
+                    }
+                }
             }
         }
         let mut seen = BTreeSet::new();

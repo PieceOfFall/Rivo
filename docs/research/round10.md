@@ -256,3 +256,11 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 [自定义接口](../../tests/fixtures/navigation/call-receivers/Calls.java)包含两级重写、固定参数与保留类型变量的实现、原始类型、显式上界、方法引用和集合返回的捕获类型。最初 7 棵树中 3 棵多出调用方，修复后 7/7 相同。只改变变量身份的中间版本使原有 Classes 样本的两组合法重写多出 4 条未使用提示。复查 MethodSignatureUtil.isSubsignature 及 TypeConversionUtil.erasure、typeParameterErasure，严格签名不等且子方法无类型参数时，应对代入的父方法形参按左侧第一个上界求擦除，才与子方法原形参比较。声明身份的相等性检查应在该步骤之后。对应的既有接口测试 raw_parent_substitution_preserves_fixed_arguments_and_uses_the_childs_erasure 可独立重现。
 
 修正后重跑使用情况、文档继承和调用限定符的 38 项测试，全部通过。相对修改前，同一批合成工程未新增检查误报或丢失命中。限定 super 的 25 条从 14 条相同到 25 条，变量上界的 34 条从 6 条相同到 34 条，混合接收者的 56 条有效调用请求从 27 条相同到 54 条，另有 7 条不存在的查询两端都返回相同错误。剩下的两棵树展开后，工程调用方已一致，SDK 的 equals 调用方仍多 212、少 6，具体 Set 子类的 size 仍多 97、少 13。Guava 的 Count.equals 恢复了 25 个工程调用方，现有 40/41，SDK 行差异与合成 equals 相同。Commons Lang 两棵 hashCode 树的工程调用方从 11/12 和 8/9 到 12/12 和 9/9，两树的 SDK 部分均多 72、少 9。检查和符号信息在这三组真实工程上无变化。
+
+## 声明文件中的嵌套父类
+
+Guava 中一个受查方法通过工程类型调用了其 SDK 父类的 getValue。声明是 AbstractMap.SimpleImmutableEntry，SDK 源文件却是 AbstractMap.java。将这条继承链缩成[独立工程](../../tests/fixtures/navigation/call-receivers/Store.java)，含相邻的 SimpleEntry、同一个接口方法、显式 super、未限定调用、工厂返回的工程类型与本地变量等 16 种调用形式。之前对齐了 6 条。直接 SDK 接收者和显式 super 能查到声明，工程子类的父类查找在到达源码文件前就停止了。
+
+同一构建下，PsiScopesUtil.resolveAndWalk 对无显式限定符的引用执行 treeWalkUp，带限定符的表达式按其类型处理声明。PsiClassImplUtil.processSuperTypes 经 ScopedClassHierarchy.calcImmediateSupersWithCapturing 解析泛型父类型并检查搜索范围。JavaFileManagerImpl.doFindClasses 用 JavaFullClassNameIndex 查类，然后才取该类所在文件。JavaPsiFacadeImpl.findClassesInDumbMode 亦会按所在类的 getInnerClasses 处理嵌套声明。Rivo 的调用根已能定位嵌套声明的外层文件，但父类搜索仅检查了归档的顶层索引。需要沿实际声明类型向上遍历，按该类型所处文件的导入环境扩展，并复用同一嵌套类定位逻辑。文件存在只用于加载候选，最终能否调用仍由签名和继承关系决定。
+
+复测时 16/16 条结果与 IDEA 一致，包含未限定调用、经两层声明的继承和 hashCode 覆盖 Object 的场景。Guava 的 HashBiMap.remove 恢复 SimpleImmutableEntry.getValue 边，盲测调用从 26/30 到 27/30。展开 Count.equals 的所有页还恢复了 TreeRangeMap.coalesce 一项，41 个工程调用方及其使用次数均一致。另两组工程与检查项未变化。
