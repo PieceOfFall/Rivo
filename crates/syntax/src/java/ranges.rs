@@ -19,7 +19,7 @@ fn comment(src: &str, node: Node<'_>) -> Option<Comment> {
     }
 }
 
-pub(super) fn breaks(s: &str) -> usize {
+pub(crate) fn breaks(s: &str) -> usize {
     let mut bytes = s.bytes().peekable();
     let mut count = 0;
     while let Some(c) = bytes.next() {

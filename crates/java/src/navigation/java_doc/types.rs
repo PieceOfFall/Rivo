@@ -10,7 +10,7 @@ impl Doc<'_> {
         if !token.chars().any(char::is_uppercase) {
             return None;
         }
-        (self.library)(self.db.unit(id.file), &name)
+        self.library.qualify(self.db.unit(id.file), &name)
     }
 
     pub(super) fn qualified(&self, id: SymbolId, raw: &str) -> String {
@@ -64,33 +64,39 @@ impl Doc<'_> {
         None
     }
 
+    // A nested name includes the outermost physical class, including
+    // when the inner type itself has a single-type import.
+    pub(super) fn short_name(&self, fqn: &str) -> String {
+        let short = if let [id] = self.db.types_named(fqn) {
+            let pkg = &self.db.unit(id.file).package;
+            fqn.strip_prefix(pkg)
+                .and_then(|part| part.strip_prefix('.'))
+                .unwrap_or(fqn)
+        } else {
+            let mut rest = fqn;
+            while let Some((prefix, tail)) = rest.split_once('.') {
+                if prefix.starts_with(char::is_uppercase) {
+                    break;
+                }
+                rest = tail;
+            }
+            rest
+        };
+        if !fqn.contains('.')
+            || fqn.strip_prefix("java.lang.") == Some(short)
+            || self.target(self.id, short).as_deref() == Some(fqn)
+        {
+            short.to_owned()
+        } else {
+            fqn.to_owned()
+        }
+    }
+
     pub(super) fn link(&self, token: &str) -> String {
         let Some(fqn) = self.target(self.id, token) else {
             return token.to_owned();
         };
-        let simple = token.rsplit('.').next().unwrap_or(token);
-        let nested_rel = if let [one] = self.db.types_named(&fqn)
-            && self.db.symbol(*one).owner.is_some()
-        {
-            let pkg = &self.db.unit(one.file).package;
-            if pkg.is_empty() {
-                Some(fqn.as_str())
-            } else {
-                fqn.strip_prefix(&format!("{pkg}."))
-            }
-        } else {
-            None
-        };
-        let label = if let Some(rel) = nested_rel {
-            rel
-        } else if token.contains('.')
-            && self.target(self.id, simple).as_deref() != Some(fqn.as_str())
-        {
-            fqn.as_str()
-        } else {
-            simple
-        };
-        crate::documentation::type_link(label, &fqn)
+        crate::documentation::type_link(&self.short_name(&fqn), &fqn)
     }
 
     pub(super) fn ty(&self, raw: &str) -> String {

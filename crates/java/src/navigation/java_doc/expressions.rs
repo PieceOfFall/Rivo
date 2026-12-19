@@ -3,7 +3,7 @@
 //! `ContractInferenceInterpreter`, `DelegationContract`) for quick documentation.
 use super::Doc;
 use crate::SymbolId;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rivo_syntax::{Kind, Lang};
 use std::collections::{HashSet, VecDeque};
 use tree_sitter::{Node, Tree};
@@ -191,10 +191,15 @@ fn has_explicit_contract(annotations: &[rivo_syntax::Annotation]) -> bool {
 }
 
 impl Doc<'_> {
-    fn declaration_tree(&self) -> Result<Tree> {
-        // Parse in file context so fields, constructors and methods retain
-        // their normal node kinds. The tree is dropped before returning.
-        rivo_syntax::syntax_tree(Lang::Java, self.text, self.budget)
+    /// Getter documentation, inference and value tags inspect the same
+    /// immutable source. Keep one lazy tree only for this request.
+    pub(super) fn declaration_tree(&self) -> Result<&Tree> {
+        self.budget.check()?;
+        if self.tree.get().is_none() {
+            let tree = rivo_syntax::syntax_tree(Lang::Java, self.text, self.budget)?;
+            let _ = self.tree.set(tree);
+        }
+        self.tree.get().context("Missing declaration tree")
     }
 
     fn name_node<'tree>(&self, tree: &'tree Tree) -> Option<Node<'tree>> {
@@ -206,7 +211,7 @@ impl Doc<'_> {
     pub(super) fn initializer(&self) -> Result<Option<String>> {
         let tree = self.declaration_tree()?;
         let Some(value) = self
-            .name_node(&tree)
+            .name_node(tree)
             .and_then(|n| n.parent())
             .filter(|p| p.kind() == "variable_declarator")
             .and_then(|decl| decl.child_by_field_name("value"))
@@ -275,6 +280,7 @@ impl Doc<'_> {
         let owned_tree;
         let tree = match parsed_tree {
             Some(t) => t,
+            None if id.file == self.id.file => self.declaration_tree()?,
             None => {
                 owned_tree = rivo_syntax::syntax_tree(Lang::Java, text, self.budget)?;
                 &owned_tree

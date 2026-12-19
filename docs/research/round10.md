@@ -129,3 +129,14 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 * `DeclarationParser.parseMethodBody` 委托 `StatementParser.parseCodeBlock`。默认的 parseCodeBlockDeep 为假，使用 parseBlockLazy。类内的错误形参会回滚整个声明，语法错误若仅在方法体里就不会触发这次回滚。对照还覆盖了省略分号、未解析实参、同形字符串及注释。
 
 * 复测时两组 49 个例子的 unused 位置与描述逐项相同。Guava 原始请求 5 的类与构造器告警都恢复，另外两个正向示例仍能阻止方法误报。该文件另外一项空值诊断尚有差异。
+
+### 文档归属、段落与内联引用
+
+* `JavaLexer`、`PrecedingWhitespacesAndCommentsBinder`、`AsteriskStripperLexer`（`9cc2d0078c8e`）处理的是注释 token。传统注释可以隔着空行与普通注释，`/**/` 属于普通注释。只在换行后剥掉连续的行首星号。用字符串反向查找分隔符会把代码示例里的 `/*` 误当成起点。源声明、继承、光标定位、附加源码和 SDK 注释现在复用解析得到的范围。
+* `JavaDocInfoGenerator.generateCommonSection` 和 `generateMethodJavaDoc`（`decc532f5e71`）生成各自的表格顺序。版本、弃用、三种 API 说明各取第一项，作者和 since 合并。自定义项逐条输出。`ReturnTagLocator` 优先取第一个块标签，Java 16 起再回退到行内标签。`<pre>` 中的行首 `@Override` 会被当成块标签，`{@code …}` 中的同名内容留在代码里。
+* `HtmlToMarkdownConverter`（`1c6966fad65d`）通过 Swing `ParserDelegator` 的开始、结束、简单标签和文本回调生成 Markdown。核对了随构建提供的 JBR 中 `html32.bdtd`，252 个字符实体的名称和值与 W3C HTML 4 一致。原始 HTML、已转义文本与 Java 代码分开处理。嵌套列表有独立的序号，段落和换行取决于当前列表、引用和预格式化状态。处理深度、输出大小与单次请求内读取的类声明均有上限。
+* `JavaDocUtil.findReferencedMember`、`getShortestClassName`、`getMemberLabelText` 和 `PsiDocMethodOrFieldRef.findMethods`（`894950f4c796`）分开选择声明和显示名。按名字查找时，字段优先于内部类与方法。显示目标取一个声明，使用搜索保留所有匹配声明。带参数的引用使用直接父类的替换器，形参未带泛型实参时比较擦除签名。用三种继承关系分别引用 String 与 Object，原代码在接口和隔代父类的四个场景各错一条。更新后六个场景与其余使用搜索测试全部通过。`TypeConversionUtil` 只在元素类型擦除发生变化时重建数组，所以 `int...` 和 `T...` 有不同的链接后缀。
+* 相同的 jar 与 SDK 入口经 `Catalog.indexed_binary` 找到实际编译产物。按表顺序读取字段、方法、签名、变长标记及常量池，不运行初始化代码。`JavaDocInfoGenerator.generateValueValue` 求引用字段的初始化表达式，自身字段显示值，引用别的字段时生成链接，求不出值保留原始标签。覆盖了直接可变值、依赖变量、转义、字符串拼接、整型运算和常用格式。尚未覆盖所有 Java 常量表达式、完整的 `Formatter` 语法和任意畸形 HTML。
+* [文档测试](../../crates/engine/tests/analysis/documentation/markup.rs)和[链接对照](../../crates/engine/tests/analysis/documentation/markup/links.rs)来自单独构造的 IDEA 17 / 21 语言级别工程。首次回放前分组确认公共接口失败，修复后 `cargo test -p rivo-engine --test analysis documentation:: --locked` 通过 39 项，`java_inspections::usage_search::` 通过 22 项。
+
+独立对照的八组 113 次 `get_symbol_info` 请求中，111 次完整一致。两处保留差异分别是块标签中 `</p>` 之后仍有文本时表格单元末尾的换行，以及 `@snippet` 中的符号链接。两个真实工程中相对前一版新增 10 与 7 次完整一致，没有丢掉原先一致的项。这一轮后 Jackson 为 50/60，Guava 为 20/60。

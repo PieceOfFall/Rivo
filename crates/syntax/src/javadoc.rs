@@ -1,5 +1,7 @@
 //! Top-level Java documentation tags. Offsets are relative to the supplied
 //! text, so callers can keep the original source and its UTF-16 locations.
+mod attached;
+pub use attached::{attached, attached_range};
 mod links;
 mod snippet;
 pub(crate) use links::collect;

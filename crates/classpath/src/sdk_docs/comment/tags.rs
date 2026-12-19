@@ -79,7 +79,9 @@ impl Doc<'_> {
                 continue;
             };
             let start = doc.unit.symbols[id as usize].extent.start as usize;
-            let Some(raw) = rivo_java::documentation::javadoc(&doc.text, start) else {
+            let Some(raw) =
+                rivo_syntax::javadoc::attached(&doc.unit, &doc.text, start, self.release)
+            else {
                 continue;
             };
             ensure!(raw.len() <= 262144, "SDK comment exceeds 256 KiB");

@@ -21,10 +21,11 @@ struct Doc<'a> {
     db: &'a Snapshot,
     id: SymbolId,
     text: &'a str,
+    tree: std::cell::OnceCell<tree_sitter::Tree>,
     resolver: Resolver<'a>,
     project: &'a Project,
     budget: &'a Budget,
-    library: &'a dyn Fn(&Unit, &str) -> Option<String>,
+    library: &'a dyn crate::documentation::DocLibrary,
     is_documented: &'a dyn Fn(&Unit, &str) -> Option<bool>,
     external_supers: ExternalSuperLookup<'a>,
     in_file_scope: &'a dyn Fn(&str) -> bool,
@@ -38,7 +39,7 @@ impl Snapshot {
         d: Definition,
         include_declaration: bool,
         budget: &Budget,
-        library: &dyn Fn(&Unit, &str) -> Option<String>,
+        library: &dyn crate::documentation::DocLibrary,
         is_documented: &dyn Fn(&Unit, &str) -> Option<bool>,
         external_supers: ExternalSuperLookup<'_>,
         in_file_scope: &dyn Fn(&str) -> bool,
@@ -61,6 +62,7 @@ impl Snapshot {
             db: self,
             id: d.symbol,
             text: &text,
+            tree: Default::default(),
             resolver: Resolver::new(self),
             project,
             budget,
@@ -104,14 +106,19 @@ impl Snapshot {
                 continue;
             }
             let start = sym.extent.start as usize;
-            if byte < start {
-                let (doc_start, doc_text) = super::doc_comment(&text, start);
-                if !doc_text.is_empty() && byte >= doc_start {
-                    return Ok(Some(Definition::from(SymbolId {
-                        file,
-                        local: index as u32,
-                    })));
-                }
+            if byte < start
+                && rivo_syntax::javadoc::attached_range(
+                    &source.unit,
+                    &text,
+                    start,
+                    self.release(file),
+                )
+                .is_some_and(|range| range.contains(&byte))
+            {
+                return Ok(Some(Definition::from(SymbolId {
+                    file,
+                    local: index as u32,
+                })));
             }
         }
         let Some((tok_start, tok_end)) = word_at(&text, byte) else {
@@ -222,7 +229,7 @@ impl Doc<'_> {
             let mut text = String::new();
             self.write_annotations(&mut text, unit.parameter_annotations(p), true);
             text.push_str(&format!("{} {}", self.ty(&p.ty), p.name));
-            if let Some(section) = comment.parameter(&p.name, self) {
+            if let Some(section) = comment.parameter(&p.name, self)? {
                 text.push('\n');
                 text.push_str(&section);
             }
@@ -428,7 +435,7 @@ impl Doc<'_> {
                 text.push_str(&init);
             }
         }
-        text.push_str(&comment.render(self));
+        text.push_str(&comment.render(self)?);
         Ok(text)
     }
 

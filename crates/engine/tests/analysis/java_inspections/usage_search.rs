@@ -543,3 +543,48 @@ async fn outer_bindings_keep_their_wildcard_direction_across_multiple_parents() 
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn doc_reference_substitution_only_binds_the_direct_superclass() -> Result<()> {
+    for (kind, bridge, signature, used) in [
+        ("class", false, "String", true),
+        ("class", false, "Object", false),
+        ("interface", false, "String", false),
+        ("interface", false, "Object", true),
+        ("class", true, "String", false),
+        ("class", true, "Object", true),
+    ] {
+        let (body, relation) = if kind == "interface" {
+            (";", "implements")
+        } else {
+            (" {}", "extends")
+        };
+        let holder = format!(
+            "package tester;\npublic {kind} Holder<T> {{\n    public void take(T item){body}\n}}"
+        );
+        let parent = if bridge { "Bridge" } else { "Holder<String>" };
+        let child = format!("package tester;\npublic abstract class Ref {relation} {parent} {{}}");
+        let note = format!(
+            "package tester;\n/** {{@link Ref#take({signature})}} */\npublic class Note {{}}"
+        );
+        let mut files = vec![
+            ("Holder.java", holder.as_str()),
+            ("Ref.java", child.as_str()),
+            ("Note.java", note.as_str()),
+        ];
+        if bridge {
+            files.push((
+                "Bridge.java",
+                "package tester;\npublic class Bridge extends Holder<String> {}",
+            ));
+        }
+        let (_root, engine) = workspace(&files)?;
+        let found = unused(&engine, "Holder").await?;
+        assert_eq!(
+            !found.contains(&(3, 17)),
+            used,
+            "{holder}\n{child}\n{note}\n{found:?}"
+        );
+    }
+    Ok(())
+}

@@ -11,6 +11,7 @@ mod constructors;
 mod conversion;
 mod dispatch;
 mod doc_links;
+pub(crate) use doc_links::doc_parameter;
 mod exceptions;
 mod functional;
 mod hierarchy;

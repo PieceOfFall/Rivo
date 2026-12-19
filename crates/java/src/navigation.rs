@@ -55,7 +55,16 @@ impl Snapshot {
         } else {
             symbol.extent.start.min(span.start)
         } as usize;
-        let (offset, doc) = doc_comment(text, start);
+        let (offset, doc) = if source.unit.lang == rivo_syntax::Lang::Java {
+            let level = self.release(d.symbol.file);
+            let offset = rivo_syntax::javadoc::attached_range(&source.unit, text, start, level)
+                .map_or(start, |range| range.start);
+            let doc = rivo_syntax::javadoc::attached(&source.unit, text, start, level)
+                .unwrap_or_default();
+            (offset, doc)
+        } else {
+            doc_comment(text, start)
+        };
         let begin = text[..offset].rfind('\n').map_or(0, |n| n + 1);
         let end = text[span.end as usize..]
             .match_indices('\n')

@@ -9,9 +9,13 @@ use std::fmt::Write;
 
 impl Doc<'_> {
     pub(super) fn comment(&self) -> Result<String> {
-        let raw =
-            rivo_java::documentation::javadoc(&self.file.text, self.symbol().extent.start as usize)
-                .unwrap_or_default();
+        let raw = rivo_syntax::javadoc::attached(
+            &self.file.unit,
+            &self.file.text,
+            self.symbol().extent.start as usize,
+            self.release,
+        )
+        .unwrap_or_default();
         ensure!(raw.len() <= 262144, "SDK comment exceeds 256 KiB");
         let comment = tags::Comment::parse(&raw)?;
         let mut text = String::new();

@@ -52,10 +52,20 @@ impl Resolver<'_> {
     }
 
     fn doc_signature(&self, file: u32, context: Option<u32>, parameters: &str) -> Vec<Ty> {
-        split_generics(parameters)
+        let mut types: Vec<_> = split_generics(parameters)
             .into_iter()
             .map(|p| self.ty(file, context, doc_parameter(p).0, &Bindings::new()))
-            .collect()
+            .collect();
+        if let Some(local) = context
+            && !types.iter().any(|t| t.dims == 0 && !t.args.is_empty())
+        {
+            for ty in &mut types {
+                if let Some(erased) = self.erased_variable(SymbolId { file, local }, &ty.name) {
+                    ty.name = erased;
+                }
+            }
+        }
+        types
     }
 
     fn doc_signature_matches(&self, id: SymbolId, args: &[Ty], bindings: &Bindings) -> bool {
@@ -104,7 +114,8 @@ impl Resolver<'_> {
             budget.check()?;
             let mut methods = Vec::new();
             let mut inner = None;
-            for (owner, ty, _) in self.lineage(&self.declaration_type(class)) {
+            let mut visible = Vec::new();
+            for (owner, ty, depth) in self.lineage(&self.declaration_type(class)) {
                 let first = named.partition_point(|id| id.file < owner.file);
                 let candidates = named[first..].iter().take_while(|id| id.file == owner.file);
                 let bindings = std::cell::OnceCell::new();
@@ -125,19 +136,27 @@ impl Resolver<'_> {
                     if !s.kind.callable() || (s.kind == Kind::Constructor && owner != class) {
                         continue;
                     }
-                    if let Some(args) = &signature
-                        && !self.doc_signature_matches(
-                            id,
-                            args,
-                            bindings.get_or_init(|| self.class_params(owner, &ty)),
-                        )
-                    {
+                    // PsiDocMethodOrFieldRef.findMethods hides an overridden
+                    // declaration even when the override fails the signature
+                    // test. The substitutor is for scope.getSuperClass()
+                    // only, not every ancestor in the transitive hierarchy.
+                    if owner != class && visible.iter().any(|&child| self.overrides(child, id)) {
                         continue;
                     }
-                    // Suppress inherited copies, not unrelated overloads.
-                    if owner == class || !methods.iter().any(|&child| self.overrides(child, id)) {
-                        methods.push(id);
+                    visible.push(id);
+                    if let Some(args) = &signature {
+                        let actual = bindings.get_or_init(|| {
+                            if depth == 1 && db.symbol(owner).kind == Kind::Class {
+                                self.class_params(owner, &ty)
+                            } else {
+                                Bindings::new()
+                            }
+                        });
+                        if !self.doc_signature_matches(id, args, actual) {
+                            continue;
+                        }
                     }
+                    methods.push(id);
                 }
             }
             if let Some(inner) = inner {
@@ -148,6 +167,9 @@ impl Resolver<'_> {
             }
             if name == db.symbol(class).name && signature.as_ref().is_none_or(Vec::is_empty) {
                 return Ok(vec![class]);
+            }
+            if !link.qualifier.is_empty() {
+                break;
             }
             current = db.owner_type(class);
         }

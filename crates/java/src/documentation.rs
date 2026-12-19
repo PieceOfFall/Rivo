@@ -1,4 +1,5 @@
 //! Markdown shared between Java source and bytecode documentation.
+use std::{collections::BTreeMap, sync::Arc};
 pub const NBSP: char = '\u{a0}';
 
 /// A super-method declared in an external library or SDK class, used by quick
@@ -166,4 +167,28 @@ pub fn linked_type(raw: &str, link: impl Fn(&str) -> String) -> String {
     }
     token(&mut text, &raw[start..]);
     text
+}
+
+/// JavaDocUtil resolves references against all declarations in the selected
+/// class file. Private fields can hide identically named public methods.
+#[derive(Default)]
+pub struct DocClass {
+    pub parents: Vec<String>,
+    pub fields: BTreeMap<String, Option<String>>,
+    pub methods: Vec<DocMethod>,
+}
+
+pub struct DocMethod {
+    pub name: String,
+    /// Descriptor types retain erasure, including the array dimension of
+    /// the last parameter of a variable arity method.
+    pub parameters: Vec<String>,
+    pub ellipsis: bool,
+    pub signature: Option<String>,
+}
+
+pub trait DocLibrary {
+    fn qualify(&self, unit: &rivo_syntax::Unit, name: &str) -> Option<String>;
+    fn package(&self, name: &str) -> bool;
+    fn declaration(&self, owner: &str) -> anyhow::Result<Option<Arc<DocClass>>>;
 }

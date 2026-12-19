@@ -1,4 +1,5 @@
 //! Strict Java quick documentation, checked at both sides of each binding.
+mod markup;
 mod sdk;
 
 use anyhow::Result;

@@ -1,5 +1,6 @@
 //! Resolve libraries in a temporary scope. The source snapshot used for
 //! refactoring and normal workspace queries never gains dependency files.
+mod links;
 use crate::{Content, Libraries, catalog::Catalog};
 use anyhow::{Result, ensure};
 use rivo_core::{Budget, Project};
@@ -170,7 +171,7 @@ fn extract_source_method_doc(
             && !s.has_flag("private")
     })?;
     let param_names = method.params.iter().map(|p| p.name.clone()).collect();
-    let raw_doc = rivo_java::documentation::raw(src, method.extent.start as usize)
+    let raw_doc = rivo_syntax::javadoc::attached(&unit, src, method.extent.start as usize, None)
         .filter(|d| !d.trim().is_empty());
     Some((param_names, raw_doc))
 }
@@ -340,8 +341,9 @@ fn external_super_methods(
                 .map(|p| erase_source_type(catalog, &unit, &all_tps, &p.ty))
                 .collect();
             let param_names = method.params.iter().map(|p| p.name.clone()).collect();
-            let raw_doc = rivo_java::documentation::raw(src, method.extent.start as usize)
-                .filter(|d| !d.trim().is_empty());
+            let raw_doc =
+                rivo_syntax::javadoc::attached(&unit, src, method.extent.start as usize, None)
+                    .filter(|d| !d.trim().is_empty());
             out.push(rivo_java::documentation::ExternalSuperMethod {
                 owner_fqn: fqn,
                 owner_simple: simple,
@@ -397,10 +399,7 @@ impl Libraries {
             d,
             include_declaration,
             budget,
-            &|unit, name| {
-                let mut targets = qualify(index.as_ref()?, unit, name);
-                (targets.len() == 1).then(|| targets.pop_first().unwrap())
-            },
+            &links::Library::new(index.as_deref(), budget),
             &|_unit, fqn| {
                 if let Some(&cached) = documented_cache.borrow().get(fqn) {
                     return cached;
