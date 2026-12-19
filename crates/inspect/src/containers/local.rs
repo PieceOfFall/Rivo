@@ -119,7 +119,7 @@ pub(crate) fn check(
             if u.view
                 && u.name(text) == Some("clear")
                 && let Some(method) = u.object.child_by_field_name("name")
-                && !crate::suppression::java(u.object, text, method.start_byte(), super::REDUNDANT)
+                && !report.suppressed(method.start_byte(), super::REDUNDANT)
             {
                 report.add(
                     report.lines.position(method.start_byte())?,

@@ -97,8 +97,6 @@ pub(super) fn check(
     if provided < placeholders {
         warn(
             report,
-            node,
-            text,
             fmt_node.start_byte(),
             RULE,
             format!(
@@ -108,8 +106,6 @@ pub(super) fn check(
     } else if provided > placeholders && !trailing_throwable {
         warn(
             report,
-            node,
-            text,
             fmt_node.start_byte(),
             RULE,
             format!(

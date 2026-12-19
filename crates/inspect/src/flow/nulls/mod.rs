@@ -101,11 +101,9 @@ impl<'s> Checks<'s> {
     pub(super) fn publish(
         self,
         report: &mut Collector<'_>,
-        declaration: Node<'_>,
-        text: &str,
     ) -> Result<()> {
         for (byte, id, severity, message) in self.warnings {
-            if crate::suppression::java(declaration, text, byte, id) {
+            if report.suppressed(byte, id) {
                 continue;
             }
             let at = report.lines.position(byte)?;

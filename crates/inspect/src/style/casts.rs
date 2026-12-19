@@ -33,8 +33,6 @@ impl Checks {
             let name = &text[ty.byte_range()];
             warn(
                 report,
-                node,
-                text,
                 ty.start_byte(),
                 RULE,
                 format!("Casting '{label}' to '{name}' is redundant"),
@@ -77,8 +75,6 @@ fn check_unchecked_cast(
     if expr_ty == "java.lang.Object" {
         warn(
             report,
-            cast,
-            text,
             cast.start_byte(),
             UNCHECKED,
             format!("Unchecked cast: 'java.lang.Object' to '{cast_name}'"),

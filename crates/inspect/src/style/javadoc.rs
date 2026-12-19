@@ -3,11 +3,11 @@
 //! `JavadocLinkAsPlainText` (bare `http://` / `https://` URLs in Javadoc).
 mod tags;
 use super::{Checks, warn};
-use crate::{Collector, Severity, suppression};
+use crate::{Collector, Severity};
+use rivo_syntax::javadoc::{DocReference, DocTypeIssue, block_tags, inline_tags, trim_doc_lines};
 use anyhow::Result;
 use rivo_classpath::{CheckClasspath, DocAccess, DocLinks, ValueError};
 use rivo_java::Resolver;
-use rivo_syntax::javadoc::{DocReference, DocTypeIssue, block_tags, inline_tags, trim_doc_lines};
 use tree_sitter::Node;
 
 pub(super) const DECLARATION: &str = "JavadocDeclaration";
@@ -34,25 +34,22 @@ pub(super) fn check_comment(
         if checks.javadoc_dangling && !is_copyright_header(node, raw) {
             warn(
                 report,
-                node,
-                text,
                 base,
                 DANGLING,
-                "Dangling Javadoc comment".to_owned(),
-            )?;
+                "Dangling Javadoc comment".to_owned())?;
         }
         return Ok(());
     };
     // Tree-sitter stores a comment as a sibling. IDEA attaches it to the
     // declaration, whose annotations suppress its documentation checks.
-    let suppressed = |id| suppression::java(decl, text, decl.start_byte(), id);
-    let check_decl = checks.javadoc_decl && !suppressed(DECLARATION);
-    let check_reference = checks.javadoc_ref && !suppressed(REFERENCE);
-    if checks.javadoc_link && !suppressed(PLAIN_LINK) {
-        check_plain_links(report, node, text, raw, base)?;
+    let start = decl.start_byte();
+    let check_decl = checks.javadoc_decl && !report.suppressed(start, DECLARATION);
+    let check_reference = checks.javadoc_ref && !report.suppressed(start, REFERENCE);
+    if checks.javadoc_link && !report.suppressed(start, PLAIN_LINK) {
+        check_plain_links(report, raw, base)?;
     }
-    if checks.javadoc_blank_lines && !suppressed(BLANK_LINES) {
-        check_javadoc_blank_lines(report, node, text, raw, base)?;
+    if checks.javadoc_blank_lines && !report.suppressed(start, BLANK_LINES) {
+        check_javadoc_blank_lines(report, raw, base)?;
     }
     if raw.contains('@') {
         check_type_holders(report, r.db.unit(file), node, text, check_decl)?;
@@ -69,8 +66,7 @@ pub(super) fn check_comment(
                 level: checks.level,
                 declarations: check_decl,
                 references: check_reference,
-            },
-        )?;
+        })?;
     }
     if check_reference && raw.contains('@') {
         let check_dep = report
@@ -89,8 +85,7 @@ pub(super) fn check_comment(
                 file,
                 node,
                 text,
-                check_dep && !decl_or_enclosing_is_deprecated(decl, text),
-            )?;
+                check_dep && !decl_or_enclosing_is_deprecated(decl, text))?;
         }
         // Divider visits nested declarations before the owner, including
         // when the owner's documentation appears first in the source.
@@ -149,8 +144,6 @@ fn is_copyright_header(node: Node<'_>, raw: &str) -> bool {
 /// between two non-empty description paragraphs (without `<p>` / block HTML tags / `@tag`).
 fn check_javadoc_blank_lines(
     report: &mut Collector<'_>,
-    node: Node<'_>,
-    text: &str,
     raw: &str,
     base: usize,
 ) -> Result<()> {
@@ -210,8 +203,6 @@ fn check_javadoc_blank_lines(
             let col_off = line_str.find('*').unwrap_or(0);
             warn(
                 report,
-                node,
-                text,
                 inner_base + line_off + col_off,
                 BLANK_LINES,
                 "Blank line will be ignored".to_owned(),
@@ -330,57 +321,45 @@ fn check_method_tags(
         report.budget.check()?;
         let (at, value) = tag.value();
         let missing = match tag.name {
-            "return"
-                if value.is_empty()
-                    && decl
-                        .child_by_field_name("type")
-                        .is_some_and(|ty| &text[ty.byte_range()] != "void") =>
-            {
-                Some((tag.start, "@return".to_owned()))
-            }
+            "return" if value.is_empty() && decl.child_by_field_name("type")
+                .is_some_and(
+                    |ty| &text[ty.byte_range()] != "void"
+                ) => Some((tag.start, "@return".to_owned())),
             "param" => {
                 let end = value.find(char::is_whitespace).unwrap_or(value.len());
                 let (name, rest) = value.split_at(end);
-                (!name.is_empty() && trim_doc_lines(rest).is_empty())
-                    .then(|| (at, format!("@param {name}")))
+                (!name.is_empty() && trim_doc_lines(rest).is_empty()).then(
+                    || (at, format!("@param {name}"))
+                )
             }
             "throws" | "exception" => {
-                let exception = value
-                    .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.')))
-                    .next()
-                    .unwrap_or("");
-                if !exception.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$')) {
+                let exception = value.split(
+                    |c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+                )
+            .next()
+            .unwrap_or("");
+        if !exception.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$')) {
                     continue;
                 }
                 let simple = exception.rsplit('.').next().unwrap_or(exception);
                 let fqn = resolve_exception_fqn(unit, exception);
-                if !is_unchecked_exception(r, simple, &fqn)
-                    && !declares_exception(r, unit, decl, text, simple, &fqn)
-                {
-                    warn(
-                        report,
-                        node,
-                        text,
-                        base + at,
-                        DECLARATION,
-                        format!("{exception} is not declared to be thrown by method {method_name}"),
-                    )?;
+                if !is_unchecked_exception(r, simple, &fqn) &&
+                    !declares_exception(r, unit, decl, text, simple, &fqn) {
+                    warn(report, base + at, DECLARATION,
+                        format!(
+                            "{exception} is not declared to be thrown by method {method_name}"
+                        ))?;
                 }
-                trim_doc_lines(&value[exception.len()..])
-                    .is_empty()
-                    .then(|| (tag.start, format!("@{}", tag.name)))
+                trim_doc_lines(&value[exception.len()..]).is_empty().then(
+                    || (tag.start, format!("@{}", tag.name))
+                )
             }
             _ => None,
         };
         if let Some((offset, label)) = missing {
-            warn(
-                report,
-                node,
-                text,
-                base + offset,
-                DECLARATION,
-                format!("'{label}' tag description is missing"),
-            )?;
+            warn(report, base + offset, DECLARATION, format!(
+                "'{label}' tag description is missing"
+            ))?;
         }
     }
     Ok(())
@@ -394,10 +373,7 @@ fn declares_exception(
     simple: &str,
     fqn: &str,
 ) -> bool {
-    let Some(throws) = decl
-        .children(&mut decl.walk())
-        .find(|child| child.kind() == "throws")
-    else {
+    let Some(throws) = decl.children(&mut decl.walk()).find(|child| child.kind() == "throws") else {
         return false;
     };
     throws.named_children(&mut throws.walk()).any(|ty| {
@@ -547,8 +523,6 @@ fn is_subtype_in_db(r: &Resolver<'_>, sub_fqn: &str, sup_fqn: &str) -> bool {
 /// content of an HTML tag with attributes (`<a href="...">http://...</a>`).
 fn check_plain_links(
     report: &mut Collector<'_>,
-    node: Node<'_>,
-    text: &str,
     raw: &str,
     base: usize,
 ) -> Result<()> {
@@ -591,8 +565,6 @@ fn check_plain_links(
             if !already_linked {
                 warn(
                     report,
-                    node,
-                    text,
                     inner_base + url_start,
                     PLAIN_LINK,
                     "Link specified as plain text".to_owned(),
@@ -684,7 +656,7 @@ fn strip_doc_prefix(line: &str) -> &str {
 
 fn sites<'a>(
     unit: &'a rivo_syntax::Unit,
-    node: Node<'_>,
+    node: Node<'_>
 ) -> impl Iterator<Item = &'a DocReference> {
     let base = node.start_byte();
     let end = node.end_byte();
@@ -705,30 +677,20 @@ fn check_type_holders(
     unit: &rivo_syntax::Unit,
     node: Node<'_>,
     text: &str,
-    declaration: bool,
+    declaration: bool
 ) -> Result<()> {
     for site in sites(unit, node) {
         report.budget.check()?;
-        if site.is_java_snippet || !(site.text.contains(['(', '<']) || site.text.ends_with("void"))
-        {
+        if site.is_java_snippet || !(site.text.contains(['(', '<'])
+            || site.text.ends_with("void")) {
             continue;
         }
-        let Some(target) = site.in_source(text) else {
-            continue;
-        };
+        let Some(target) = site.in_source(text) else { continue };
         target.visit_type_issues(|offset, issue| {
             let at = site.start as usize + offset;
             let (message, subject) = match issue {
-                DocTypeIssue::BadCharacter if declaration => {
-                    return warn(
-                        report,
-                        node,
-                        text,
-                        at,
-                        DECLARATION,
-                        "Illegal character".into(),
-                    );
-                }
+                DocTypeIssue::BadCharacter if declaration =>
+                    return warn(report, at, DECLARATION, "Illegal character".into()),
                 DocTypeIssue::BadCharacter => return Ok(()),
                 DocTypeIssue::Identifier => ("Identifier expected", None),
                 DocTypeIssue::Separator(depth) => ("'>' or ',' expected", Some(depth)),
@@ -757,14 +719,12 @@ fn check_javadoc_references(
     for site in sites(unit, node) {
         let start = site.start as usize;
         let Some(status) = links.get(site.start) else {
-            continue;
+            continue
         };
-        let Some(target) = site.in_source(text) else {
-            continue;
-        };
+        let Some(target) = site.in_source(text) else { continue };
         let link = target.link;
         if let Some(issue) = status.value_error
-            && !suppression::java(node, text, start, REFERENCE)
+            && !report.suppressed(start, REFERENCE)
         {
             let expected = match issue {
                 ValueError::Field => "field",
@@ -775,32 +735,26 @@ fn check_javadoc_references(
                 report.lines.position(start)?,
                 Severity::Error,
                 Some(REFERENCE),
-                format!("@value tag must reference a {expected}"),
-            );
+                format!("@value tag must reference a {expected}"));
         }
         if let Some((offset, name)) = target.member() {
             reference_problem(
                 report,
-                node,
-                text,
                 start + offset,
                 start,
                 name,
-                status.member,
-            )?;
+                status.member)?;
         }
         for &(offset, len, access) in &status.parameters {
             let name = &target.raw[offset..offset + len];
             let at = start + offset + simple_name_offset(name);
-            reference_problem(report, node, text, at, at, name, access)?;
+            reference_problem(report, at, at, name, access)?;
         }
         if !link.qualifier.is_empty() {
             let name = link.qualifier;
             let at = start + target.qualifier_start + simple_name_offset(name);
             reference_problem(
                 report,
-                node,
-                text,
                 at,
                 start + target.qualifier_start + name.find('<').unwrap_or(name.len()),
                 name,
@@ -814,8 +768,6 @@ fn check_javadoc_references(
             {
                 warn(
                     report,
-                    node,
-                    text,
                     at,
                     "Deprecation",
                     format!("'{fqn}' is deprecated"),
@@ -836,8 +788,6 @@ fn simple_name_offset(name: &str) -> usize {
 
 fn reference_problem(
     report: &mut Collector<'_>,
-    node: Node<'_>,
-    text: &str,
     at: usize,
     through: usize,
     target: &str,
@@ -848,14 +798,13 @@ fn reference_problem(
         DocAccess::Inaccessible => format!("Symbol '{target}' is inaccessible from here"),
         _ => return Ok(()),
     };
-    if !suppression::java(node, text, at, REFERENCE) {
+    if !report.suppressed(at, REFERENCE) {
         report.add_through(
             report.lines.position(at)?,
             report.lines.position(through)?,
             Severity::Error,
             Some(REFERENCE),
-            message,
-        );
+            message);
     }
     Ok(())
 }

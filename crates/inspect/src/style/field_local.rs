@@ -98,8 +98,6 @@ pub(super) fn check_class(
     for name in selected {
         warn(
             report,
-            name,
-            text,
             name.start_byte(),
             RULE,
             "Field can be converted to a local variable".into(),

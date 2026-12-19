@@ -53,8 +53,6 @@ pub(super) fn check(
                 if annotation_values_equal(val_txt, def) {
                     warn(
                         report,
-                        node,
-                        text,
                         val_node.start_byte(),
                         RULE,
                         "Redundant default parameter value assignment".to_owned(),
@@ -68,8 +66,6 @@ pub(super) fn check(
                 if annotation_values_equal(val_txt, def) {
                     warn(
                         report,
-                        node,
-                        text,
                         child.start_byte(),
                         RULE,
                         "Redundant default parameter value assignment".to_owned(),

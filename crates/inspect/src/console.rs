@@ -1,5 +1,5 @@
 //! Java console writes, array overloads and debugger logpoint suggestions.
-use crate::{Collector, Severity, flow::children, suppression};
+use crate::{Collector, Severity, flow::children};
 use anyhow::Result;
 use rivo_java::Resolver;
 use tree_sitter::Node;
@@ -137,7 +137,7 @@ impl Collector<'_> {
             && let [Some(ty)] = r.call_types(id).1.as_slice()
             && ty.ends_with("[]")
             && ty != "char[]"
-            && !suppression::java(node, text, arg.start_byte(), ARRAY)
+            && !self.suppressed(arg.start_byte(), ARRAY)
         {
             self.add(
                 self.lines.position(arg.start_byte())?,
@@ -152,7 +152,7 @@ impl Collector<'_> {
         if stream != Stream::Out
             || method != "println"
             || !eligible(node)
-            || suppression::java(node, text, name.start_byte(), LOG)
+            || self.suppressed(name.start_byte(), LOG)
         {
             return Ok(());
         }

@@ -1,9 +1,8 @@
 //! The four inspections have separate applicability, anchors and suppressions.
 use super::{
     FINAL_METHOD_IN_FINAL, FINAL_PRIVATE_METHOD, FINAL_STATIC_METHOD, PROTECTED_IN_FINAL,
-    modifier_nodes, warn,
-};
-use crate::{Collector, Severity, suppression};
+    modifier_nodes, warn};
+use crate::{Collector, Severity};
 use anyhow::Result;
 use rivo_java::{Resolver, SymbolId};
 use tree_sitter::Node;
@@ -28,7 +27,9 @@ fn is_final(class: Node<'_>, mods: &[Node<'_>]) -> bool {
             let mut cursor = body.walk();
             !body
                 .named_children(&mut cursor)
-                .any(|ch| ch.kind() == "enum_constant" && ch.child_by_field_name("body").is_some())
+                .any(|ch| {
+                ch.kind() == "enum_constant" && ch.child_by_field_name("body").is_some()
+            })
         }),
         _ => false,
     }
@@ -44,10 +45,10 @@ pub(super) fn safe_varargs(r: &Resolver<'_>, file: u32, node: Node<'_>, text: &s
         return false;
     }
     let Some(id) = declaration(r, file, node) else {
-        return false;
+        return false
     };
     let Some(annotation) = r.db.symbol(id).annotated("SafeVarargs") else {
-        return false;
+        return false
     };
     matches!(
         r.type_name(id, &annotation.name).as_str(),
@@ -60,44 +61,31 @@ pub(in crate::style) fn protected(
     r: &Resolver<'_>,
     file: u32,
     node: Node<'_>,
-    text: &str,
     classpath: &rivo_classpath::CheckClasspath,
 ) -> Result<()> {
     let mut cursor = node.walk();
     let Some(token) = node
-        .children(&mut cursor)
-        .find(|ch| ch.kind() == "protected")
-    else {
-        return Ok(());
-    };
-    let Some(node) = node.parent().filter(|n| {
-        matches!(
-            n.kind(),
-            "method_declaration" | "constructor_declaration" | "field_declaration"
-        )
-    }) else {
-        return Ok(());
-    };
-    let Some(class) = owner(node) else {
-        return Ok(());
-    };
+        .children(&mut cursor).find(|ch| ch.kind() == "protected") else { return Ok(()) };
+    let Some(node) = node.parent().filter(|n| matches!(
+        n.kind(),
+        "method_declaration"|"constructor_declaration"|"field_declaration"
+    )) else { return Ok(()) };
+    let Some(class) = owner(node) else { return Ok(()) };
     let mods = modifier_nodes(class);
     if !is_final(class, &mods)
         || has(&mods, "protected")
-        || suppression::java(node, text, token.start_byte(), PROTECTED_IN_FINAL)
+        || report.suppressed(token.start_byte(), PROTECTED_IN_FINAL)
         || !report
             .profile
             .level(PROTECTED_IN_FINAL, Severity::Warning)
             .is_some_and(|s| s >= report.minimum)
     {
-        return Ok(());
+        return Ok(())
     }
-    let Some(owner) = declaration(r, file, class) else {
-        return Ok(());
-    };
+    let Some(owner) = declaration(r, file, class) else { return Ok(()) };
     let Some(hierarchy) = classpath.member_hierarchy(report.project, r, owner, report.budget)?
     else {
-        return Ok(());
+        return Ok(())
     };
     if node.kind() == "method_declaration"
         && declaration(r, file, node).is_none_or(|method| hierarchy.has_super_signature(r, method))
@@ -112,8 +100,7 @@ pub(in crate::style) fn protected(
             Severity::Warning,
             Some(PROTECTED_IN_FINAL),
             "Class member declared 'protected' in 'final' class".to_owned(),
-            Some(subject.start_byte()),
-        );
+            Some(subject.start_byte()));
     };
     if node.kind() == "field_declaration" {
         let mut cursor = node.walk();
@@ -131,11 +118,7 @@ fn legal(mods: &[Node<'_>]) -> bool {
     !has(mods, "abstract")
         && !(has(mods, "default") && (has(mods, "private") || has(mods, "static")))
         && !(has(mods, "native") && has(mods, "strictfp"))
-        && ["public", "protected", "private"]
-            .into_iter()
-            .filter(|k| has(mods, k))
-            .count()
-            <= 1
+        && ["public", "protected", "private"].into_iter().filter(|k| has(mods, k)).count() <= 1
 }
 
 pub(super) fn method(
@@ -148,33 +131,21 @@ pub(super) fn method(
     level: Option<u16>,
 ) -> Result<()> {
     if node.kind() != "method_declaration" {
-        return Ok(());
+        return Ok(())
     }
-    let Some(token) = mods.iter().find(|m| m.kind() == "final") else {
-        return Ok(());
-    };
+    let Some(token) = mods.iter().find(|m| m.kind() == "final") else { return Ok(()) };
     let is_static = has(mods, "static");
     let safe = safe_varargs(r, file, node, text);
     if legal(mods) {
         if is_static {
             warn(
-                report,
-                node,
-                text,
-                token.start_byte(),
-                FINAL_STATIC_METHOD,
-                "'static' method declared 'final'".into(),
-            )?;
+                report, token.start_byte(), FINAL_STATIC_METHOD,
+                "'static' method declared 'final'".into())?;
         }
         if has(mods, "private") && (!safe || level.is_none_or(|v| v >= 9)) {
-            warn(
-                report,
-                node,
-                text,
-                token.start_byte(),
+            warn(report, token.start_byte(),
                 FINAL_PRIVATE_METHOD,
-                "'private' method declared 'final'".into(),
-            )?;
+                "'private' method declared 'final'".into())?;
         }
     }
     if (is_static || !safe)
@@ -185,12 +156,9 @@ pub(super) fn method(
         for token in mods.iter().filter(|m| m.kind() == "final") {
             warn(
                 report,
-                node,
-                text,
                 token.start_byte(),
                 FINAL_METHOD_IN_FINAL,
-                "Method declared 'final' in 'final' class".into(),
-            )?;
+                "Method declared 'final' in 'final' class".into())?;
         }
     }
     Ok(())

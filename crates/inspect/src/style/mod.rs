@@ -26,7 +26,7 @@ pub(super) mod unicode;
 mod visibility;
 mod wrapper;
 
-use crate::{Collector, Severity, flow::children, source::unparen, suppression};
+use crate::{Collector, Severity, flow::children, source::unparen};
 use anyhow::Result;
 use rivo_classpath::CheckClasspath;
 use rivo_java::Resolver;
@@ -204,7 +204,7 @@ impl Checks {
         }
         match kind {
             "modifiers" if self.protected_member => {
-                modifiers::protected(report, resolver, file, node, text, classpath)
+                modifiers::protected(report, resolver, file, node, classpath)
             }
             "spread_parameter" if self.varargs => {
                 modifiers::check_varargs(report, resolver, file, node, text, self.level)
@@ -253,7 +253,7 @@ impl Checks {
             ),
             "for_statement" => {
                 if self.empty {
-                    control::empty_body(report, node, text)?;
+                    control::empty_body(report, node)?;
                 }
                 if self.string_repeat {
                     strings::string_repeat(report, resolver, file, node, text, self.level)?;
@@ -396,19 +396,19 @@ impl Checks {
                     2
                 };
                 if node.child_count() > node.named_child_count() + punctuation {
-                    control::extra_semicolons(report, node, text)?;
+                    control::extra_semicolons(report, node)?;
                 }
                 Ok(())
             }
-            "return_statement" if self.jumps => jumps::terminal_return(report, node, text),
+            "return_statement" if self.jumps => jumps::terminal_return(report, node),
             "continue_statement" | "break_statement" if self.jumps => {
                 jumps::check(report, node, text)
             }
-            "switch_expression" if self.switch => control::switch(report, node, text),
+            "switch_expression" if self.switch => control::switch(report, node),
             "if_statement" | "while_statement" | "do_statement" | "enhanced_for_statement"
                 if self.empty =>
             {
-                control::empty_body(report, node, text)
+                control::empty_body(report, node)
             }
             "dimensions" if self.arrays => declarations::array(report, node, text),
             "synchronized_statement" if self.monitors || self.sync_body => {
@@ -418,8 +418,6 @@ impl Checks {
                 {
                     warn(
                         report,
-                        node,
-                        text,
                         node.start_byte(),
                         "EmptySynchronizedStatement",
                         "Empty 'synchronized' statement".into(),
@@ -450,13 +448,11 @@ impl Checks {
 
 fn warn(
     report: &mut Collector<'_>,
-    node: Node<'_>,
-    text: &str,
     offset: usize,
     rule: &str,
     description: String,
 ) -> Result<()> {
-    if !suppression::java(node, text, offset, rule) {
+    if !report.suppressed(offset, rule) {
         let position = report.lines.position(offset)?;
         let level = if matches!(
             rule,

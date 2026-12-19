@@ -5,11 +5,10 @@
 use super::warn;
 use crate::Collector;
 use anyhow::Result;
-use tree_sitter::Node;
 
 pub(crate) const RULE: &str = "UnnecessaryUnicodeEscape";
 
-pub(crate) fn check_file(report: &mut Collector<'_>, root: Node<'_>, text: &str) -> Result<()> {
+pub(crate) fn check_file(report: &mut Collector<'_>, text: &str) -> Result<()> {
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut i = 0;
@@ -41,7 +40,7 @@ pub(crate) fn check_file(report: &mut Collector<'_>, root: Node<'_>, text: &str)
                     } else {
                         format!("Unicode escape sequence '{raw}' can be replaced with '{ch}'")
                     };
-                    warn(report, root, text, i, RULE, desc)?;
+                    warn(report, i, RULE, desc)?;
                 }
                 i = escape_end;
                 continue;

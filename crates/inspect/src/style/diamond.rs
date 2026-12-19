@@ -48,8 +48,6 @@ pub(super) fn check(
     let offset = type_args.start_byte() + 1;
     warn(
         report,
-        node,
-        text,
         offset,
         RULE,
         format!("Explicit type argument {inner} can be replaced with <>"),

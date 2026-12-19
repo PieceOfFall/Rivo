@@ -6,7 +6,7 @@ mod reads;
 mod writes;
 pub(crate) use reads::{ReadKind, read_kind};
 
-use crate::{Collector, Severity, suppression};
+use crate::{Collector, Severity};
 use anyhow::Result;
 use rivo_java::{RefId, Resolver};
 use rivo_syntax::Expr;
@@ -62,7 +62,7 @@ impl Collector<'_> {
             && let Some(receiver) = call.child_by_field_name("object")
             && receiver.kind() == "identifier"
         {
-            writes::local::check(self, resolver, site, root, receiver, text)?;
+            writes::local::check(self, resolver, site, root, receiver)?;
         }
         if !candidates.platform && !candidates.declared && !writes {
             return Ok(());
@@ -71,12 +71,12 @@ impl Collector<'_> {
             return Ok(());
         }
         if writes {
-            writes::check(self, resolver, file, call, text)?;
+            writes::check(self, resolver, file, call)?;
         }
         let Some(owner) = expected_owner(resolver, site, root, call, text, candidates) else {
             return Ok(());
         };
-        if !suppression::java(call, text, name.start_byte(), IGNORED) {
+        if !self.suppressed(name.start_byte(), IGNORED) {
             self.add(
                 self.lines.position(name.start_byte())?,
                 Severity::Warning,

@@ -40,8 +40,6 @@ pub(super) fn check_ternary(
         let snippet = &text[node.byte_range()];
         warn(
             report,
-            node,
-            text,
             node.start_byte(),
             RULE,
             format!("'{snippet}' replaceable by 'Objects.equals()' expression"),

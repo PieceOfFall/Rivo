@@ -81,8 +81,6 @@ pub(super) fn comparison(
     let symbol = op.kind();
     warn(
         report,
-        node,
-        text,
         op.start_byte(),
         EQUALITY,
         format!("String values are compared using '{symbol}', not 'equals()'"),
@@ -91,8 +89,6 @@ pub(super) fn comparison(
         if operand.kind() == "object_creation_expression" {
             warn(
                 report,
-                node,
-                text,
                 operand.start_byte(),
                 NEW,
                 format!("New object is compared using '{symbol}'"),
@@ -127,8 +123,6 @@ pub(super) fn constructor(
     {
         warn(
             report,
-            node,
-            text,
             start,
             SIMPLIFY,
             "'new String()' is redundant".into(),
@@ -162,7 +156,7 @@ impl<'tree, 's> Call<'_, '_, 'tree, 's> {
         rule: &str,
         message: impl Into<String>,
     ) -> Result<()> {
-        warn(out, at, self.text, at.start_byte(), rule, message.into())
+        warn(out, at.start_byte(), rule, message.into())
     }
 }
 
@@ -265,8 +259,6 @@ fn check_buffer_append(
     };
     warn(
         out,
-        node,
-        text,
         name.start_byte(),
         BUFFER_APPEND,
         format!("String concatenation as argument to '{short_cls}.append()' call"),
@@ -423,8 +415,6 @@ pub(super) fn text_block(
     {
         warn(
             report,
-            node,
-            text,
             offset,
             TEXT_BLOCK,
             "Concatenation can be replaced with text block".to_owned(),
@@ -548,8 +538,6 @@ pub(super) fn string_repeat(
     };
     warn(
         report,
-        node,
-        text,
         node.start_byte(),
         STRING_REPEAT,
         message,

@@ -1,6 +1,6 @@
 //! ClassEscapesItsScopeInspection visits Java references in signatures.
 //! Module API and ordinary Java visibility are separate, ordered checks.
-use crate::{Collector, Severity, suppression};
+use crate::{Collector, Severity};
 use anyhow::Result;
 use rivo_classpath::CheckClasspath;
 use rivo_java::{Resolver, SymbolId};
@@ -187,16 +187,14 @@ impl Inspection {
                 } else {
                     continue;
                 };
-                if !suppression::java(node, text, child.start_byte(), RULE) {
-                    let reference = highlighted(&text[child.byte_range()]);
-                    report.add_through(
-                        report.lines.position(child.start_byte())?,
-                        report.lines.position(child.end_byte())?,
-                        Severity::Warning,
-                        Some(RULE),
-                        format!("Class '{reference}' {issue}"),
-                    );
-                }
+                let reference = highlighted(&text[child.byte_range()]);
+                report.add_through(
+                    report.lines.position(child.start_byte())?,
+                    report.lines.position(child.end_byte())?,
+                    Severity::Warning,
+                    Some(RULE),
+                    format!("Class '{reference}' {issue}"),
+                );
             }
         }
         Ok(())

@@ -38,7 +38,7 @@ pub(crate) fn check(
             file,
             local: n as u32,
         };
-        if crate::suppression::java(root, text, s.at.start as usize, RULE) {
+        if report.suppressed(s.at.start as usize, RULE) {
             continue;
         }
         let same_name = db.named(&s.name);

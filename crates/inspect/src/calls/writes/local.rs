@@ -1,7 +1,7 @@
 //! A single declaration, an unaliased initializer and a bounded set of
 //! write-only references in the declaring block are required for this check.
 use super::{RULE, source};
-use crate::{Collector, Severity, flow::children, suppression};
+use crate::{Collector, Severity, flow::children};
 use anyhow::Result;
 use rivo_java::{RefId, Resolver, SymbolId};
 use rivo_syntax::{Kind, SimpleBody};
@@ -104,10 +104,9 @@ pub(in crate::calls) fn check(
     site: RefId,
     root: Node<'_>,
     receiver: Node<'_>,
-    text: &str,
 ) -> Result<()> {
     if let Some(name) = written_local(resolver, site, root, receiver)
-        && !suppression::java(name, text, name.start_byte(), RULE)
+        && !report.suppressed(name.start_byte(), RULE)
     {
         report.add(
             report.lines.position(name.start_byte())?,

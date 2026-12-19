@@ -8,7 +8,7 @@ mod local;
 mod origin;
 pub(super) use local::check as local;
 
-use crate::{Collector, Severity, source::unparen, suppression};
+use crate::{Collector, Severity, source::unparen};
 use anyhow::Result;
 use rivo_java::Resolver;
 use rivo_java_se::reference_assignable;
@@ -91,9 +91,8 @@ fn warn(
     text: &str,
     family: Family,
     receiver: Node<'_>,
-    call: Node<'_>,
 ) -> Result<()> {
-    if !suppression::java(call, text, receiver.start_byte(), EMPTY) {
+    if !report.suppressed(receiver.start_byte(), EMPTY) {
         let label = family.label();
         let object = &text[receiver.byte_range()];
         report.add(

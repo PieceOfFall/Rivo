@@ -1,6 +1,6 @@
 //! Inspections on API usage. Restrict the expensive binding step to names
 //! with a candidate in this file's classpath and then check the exact target.
-use crate::{Collector, Severity, suppression};
+use crate::{Collector, Severity};
 use anyhow::Result;
 use rivo_java::{RefId, Resolver, SymbolId};
 use rivo_syntax::{Kind, Symbol, Unit, UseKind};
@@ -89,7 +89,6 @@ impl Collector<'_> {
         &mut self,
         r: &mut Resolver<'_>,
         file: u32,
-        text: &str,
         root: Node<'_>,
         project_files: usize,
     ) -> Result<()> {
@@ -145,7 +144,7 @@ impl Collector<'_> {
             if check_new
                 && utility(db.unit(id.file))
                 && let Some(start) = constructed_type(root, site.at.start)
-                && !suppression::java(root, text, start, UTILITY)
+                && !self.suppressed(start, UTILITY)
             {
                 let name = db.fqn(SymbolId {
                     file: id.file,
@@ -166,7 +165,7 @@ impl Collector<'_> {
             }
             if deprecations
                 && deprecated(db.symbol(id))
-                && !suppression::java(root, text, site.at.start as usize, DEPRECATED)
+                && !self.suppressed(site.at.start as usize, DEPRECATED)
             {
                 self.add(
                     crate::source::position(site.at),

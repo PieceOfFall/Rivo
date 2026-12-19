@@ -105,7 +105,7 @@ pub(super) fn check(
                 None => format!("Wrong tag '{name}'"),
                 _ => continue,
             };
-            warn(report, node, text, base + tag.start, DECLARATION, message)?;
+            warn(report, base + tag.start, DECLARATION, message)?;
         }
     }
     for tag in inline_tags(doc) {
@@ -114,8 +114,6 @@ pub(super) fn check(
             if declarations && tag.start < description_end && level.is_some_and(|v| v < 18) {
                 warn(
                     report,
-                    node,
-                    text,
                     base + tag.start + 1,
                     DECLARATION,
                     "'@snippet' tag is not available at this language level".into(),
@@ -130,8 +128,6 @@ pub(super) fn check(
         {
             warn(
                 report,
-                node,
-                text,
                 base + tag.start + 1,
                 DECLARATION,
                 format!("Wrong tag '{}'", tag.name),
