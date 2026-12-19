@@ -143,6 +143,7 @@ pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
         binary_source: None,
         binary_version: None,
         binary_methods: Vec::new(),
+        java_text: Vec::new(),
         owner_positions: if lang == Lang::Java {
             crate::java::visits::index(tree.root_node(), source, budget)?
         } else {

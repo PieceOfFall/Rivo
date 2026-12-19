@@ -21,6 +21,7 @@ mod spring_reflection;
 mod strings;
 mod style;
 mod type_use;
+mod usage_cost;
 
 fn workspace(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, Arc<Engine>)> {
     let root = tempfile::tempdir()?;

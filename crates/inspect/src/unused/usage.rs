@@ -14,32 +14,6 @@ use std::sync::Arc;
 const PUBLIC_SEARCH_FILES: usize = 10;
 const PUBLIC_SEARCH_BYTES: u64 = 524_288;
 
-fn expensive(db: &Snapshot, s: &Symbol, refs: &[RefId]) -> bool {
-    if refs.len() > REFERENCE_LIMIT {
-        return true;
-    }
-    if s.kind != Kind::Method || !(s.has_flag("public") || s.has_flag("protected")) {
-        return false;
-    }
-    let declarations = db.named(&s.name);
-    if declarations.len() + refs.len() <= PUBLIC_SEARCH_FILES {
-        return false;
-    }
-    if declarations.len() > REFERENCE_LIMIT {
-        return true;
-    }
-    let mut files = HashSet::new();
-    declarations
-        .iter()
-        .map(|d| d.file)
-        .chain(refs.iter().map(|v| v.file))
-        .any(|file| {
-            !db.path(file).ends_with(".class")
-                && files.insert(file)
-                && files.len() > PUBLIC_SEARCH_FILES
-        })
-}
-
 /// A lone constructor follows the class's reachability. A sole private
 /// constructor can intentionally prohibit instantiation. For overloads the
 /// actual invocation or constructor reference determines the signature.
@@ -207,7 +181,7 @@ pub(super) fn word_too_many_occurrences(
         |len| {
             files_count += 1;
             total_bytes = total_bytes.saturating_add(len);
-            files_count > PUBLIC_SEARCH_FILES || total_bytes >= PUBLIC_SEARCH_BYTES
+            files_count >= PUBLIC_SEARCH_FILES || total_bytes >= PUBLIC_SEARCH_BYTES
         },
         budget,
     )
@@ -224,16 +198,8 @@ pub(super) fn unreferenced(
     let db = r.db;
     let s = db.symbol(id);
     let refs = db.references_named(&s.name);
-    if expensive(db, s, refs) {
+    if refs.len() > REFERENCE_LIMIT {
         return Ok(false);
-    }
-    for (index, &site) in refs.iter().enumerate() {
-        if index.is_multiple_of(64) {
-            budget.check()?;
-        }
-        if possible_use(r, id, site, level) {
-            return Ok(false);
-        }
     }
     let containing_path = db.path(id.file);
     let owner_public = db
@@ -261,6 +227,14 @@ pub(super) fn unreferenced(
         )?
     {
         return Ok(false);
+    }
+    for (index, &site) in refs.iter().enumerate() {
+        if index.is_multiple_of(64) {
+            budget.check()?;
+        }
+        if possible_use(r, id, site, level) {
+            return Ok(false);
+        }
     }
     match s.kind {
         Kind::Method => {
@@ -358,10 +332,16 @@ pub(super) fn return_value_never_used(
         return Ok(false);
     }
     let refs = db.references_named(&s.name);
-    if refs.is_empty() || expensive(db, s, refs) {
+    if refs.is_empty() || refs.len() > REFERENCE_LIMIT {
         return Ok(false);
     }
-    // Eliminate super methods and consumed results before consulting the word index.
+    // UnusedReturnValue passes no ignored file. Check cost before walking
+    // override edges for common names.
+    if (s.has_flag("public") || s.has_flag("protected"))
+        && word_too_many_occurrences(None, module_dirs, &s.name, word_expensive, budget)?
+    {
+        return Ok(false);
+    }
     let same_name = db.named(&s.name);
     if same_name.len() > REFERENCE_LIMIT {
         return Ok(false);
@@ -443,11 +423,7 @@ pub(super) fn return_value_never_used(
     // Mirrors IDEA's `UnusedReturnValueLocalInspection.checkMethod`: Javadoc `{@link #name(...)}`
     // / `@see #name(...)` references to this overload are non-`PsiReferenceExpression` usages
     // in `UnusedSymbolUtil.processUsages`, causing the inspection callback to return `false`.
-    if has_javadoc_overload_link(contexts.text, s) {
-        return Ok(false);
-    }
-    Ok(!((s.has_flag("public") || s.has_flag("protected"))
-        && word_too_many_occurrences(None, module_dirs, &s.name, word_expensive, budget)?))
+    Ok(!has_javadoc_overload_link(contexts.text, s))
 }
 
 fn has_javadoc_overload_link(src: &str, s: &Symbol) -> bool {

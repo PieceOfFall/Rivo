@@ -274,6 +274,16 @@ pub struct BinaryMethod {
     pub source: Option<u32>,
 }
 
+/// Non-code spans that need different word boundaries from Java identifiers.
+/// Offsets refer to the original bytes, including delimiters.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, Eq, PartialEq)]
+pub enum JavaText {
+    Comment,
+    String,
+    TextBlock,
+    Character,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Unit {
     pub lang: Lang,
@@ -298,6 +308,7 @@ pub struct Unit {
     /// declaration id. The source index never persists library signatures.
     #[serde(skip)]
     pub binary_methods: Vec<BinaryMethod>,
+    pub(crate) java_text: Vec<(Range<u32>, JavaText)>,
     pub(crate) owner_positions: Box<[(u32, u32)]>,
     pub(crate) type_attrs: std::collections::BTreeMap<u32, TypeAnnotations>,
     pub(crate) parameter_attrs: std::collections::BTreeMap<u32, Vec<Annotation>>,
@@ -319,6 +330,10 @@ pub struct Unit {
     pub diagnostics: Vec<Diagnostic>,
 }
 impl Unit {
+    pub fn java_text(&self) -> &[(Range<u32>, JavaText)] {
+        &self.java_text
+    }
+
     /// Local class names have no canonical name. Sibling blocks may
     /// legally declare classes with identical enclosing names and members.
     pub fn local_type_at(&self, name: &str, at: u32) -> Option<u32> {
@@ -360,6 +375,7 @@ impl Unit {
             binary_source: None,
             binary_version: None,
             binary_methods: Vec::new(),
+            java_text: Vec::new(),
             owner_positions: Box::default(),
             type_attrs: Default::default(),
             parameter_attrs: Default::default(),

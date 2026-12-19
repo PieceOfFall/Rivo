@@ -6,13 +6,24 @@ pub(crate) mod reflection;
 mod type_annotations;
 pub(crate) mod visits;
 use crate::{
-    Annotation, Import, Kind, Parameter, Symbol,
+    Annotation, Import, JavaText, Kind, Parameter, Symbol,
     parse::{Extractor, child, field},
 };
 use tree_sitter::Node;
 
 pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Option<u32> {
     match node.kind() {
+        "line_comment" | "block_comment" | "string_literal" | "character_literal" => {
+            let kind = match node.kind() {
+                "string_literal" if x.text(node).starts_with("\"\"\"") => JavaText::TextBlock,
+                "string_literal" => JavaText::String,
+                "character_literal" => JavaText::Character,
+                _ => JavaText::Comment,
+            };
+            x.unit
+                .java_text
+                .push((node.start_byte() as u32..node.end_byte() as u32, kind));
+        }
         "class_body" => return anonymous::declare(x, node, owner).or(owner),
         "lambda_expression" => functional::visit(x, node, owner),
         "method_reference" => functional::reference(x, node),
