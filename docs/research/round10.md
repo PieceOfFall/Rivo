@@ -64,3 +64,9 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 * `JavadocManagerImpl` 登记了标准标签和级别。`checkTagInfo` 区分未知名称和上下文不支持的标签，读取检查配置中的 ADDITIONAL_TAGS。`JavaFeature.JAVADOC_SNIPPETS` 从 18 开始，hidden 块标签从 9 开始。行内的已知标签并不统一调用 isValidInContext。Java 8、17、18、21 分别录制了相同和相邻的正反例。
 * `JavaDocReferenceInspection.visitSnippetAttributeValue` 单独访问属性值。`PsiSnippetAttributeValueImpl.SnippetFileReference` 从声明文件的父目录进入 snippet-files。file 使用斜杠，class 使用点并补 java 扩展名。错误定位在整个属性值的起点，含引号时落在开引号。即使语言级别不足，或者位于块标签内，也会检查外部文件。`PsiImplUtil.findDocCommentOwner` 还会核对声明实际拥有的文档，连续两段文档只有后一段属于声明。
 * `JavadocDeclarationInspection.checkTagValues` 先在实际声明上执行各 TagInfo 的 isValidInContext。字段、方法、类、模块等各有不同的允许集合。例如 ServiceReferenceTagInfo 仅允许 9 以上模块中的 uses 和 provides，参考名另由引用检查访问。块标签切分在扫描行首时跳过完整的行内标签，避免把示例中的 @return、@param、@throws 和 @see 认作方法文档。已用同一段含 20 处无效上下文的类、字段、构造器和方法文档，以及项目自定义标签配置重新录制。对照两个工程，找回 48 条语言级别和 4 条悬空文档诊断，消除 4 条示例代码中的空行误报。示例内部的 Java 注入检查仍有差异。
+
+## 未使用声明的签名
+
+`UnusedSymbolLocalInspection.visitMethod` 将 8194（SHOW_TYPE 和 SHOW_FQ_CLASS_NAMES）传给 `HighlightMessageUtil.getSymbolName`。它以 257 显示方法名和参数表。`PsiFormatUtil.formatMethod` 的默认上限为 7 个形参，再多追加 `, ...`。形参之间为逗号空格，类型本身取 `getCanonicalText(false)`，因此类型实参之间不加空格，保留通配符、声明的类型参数、数组和可变参数。这里不能用调用点的实参推断或擦除结果。附加工程以 7 和 8 个参数、遮蔽 java.lang.String 的类型参数、嵌套泛型上下界和私有方法核对 IDEA 的原始标签。
+
+回放中 Jackson 同一位置新增 30 个匹配，Guava 新增 1 个。Jackson 另有 6 个已有的误报告警改变了显示签名，位置和数量未变。没有原先匹配而现在丢失的诊断。

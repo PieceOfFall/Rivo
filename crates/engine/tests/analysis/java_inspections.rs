@@ -23,6 +23,7 @@ mod spring_reflection;
 mod strings;
 mod style;
 mod type_use;
+mod unused_signatures;
 mod usage_cost;
 mod varargs;
 

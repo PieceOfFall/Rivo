@@ -236,12 +236,18 @@ fn label(r: &Resolver<'_>, id: SymbolId, s: &Symbol) -> String {
     let mut ident = s.name.clone();
     if s.kind.callable() {
         ident.push('(');
-        let params = s
-            .params
-            .iter()
-            .map(|p| r.java_type_text(id, &p.ty))
-            .collect::<Vec<_>>();
-        ident.push_str(&params.join(", "));
+        // HighlightMessageUtil uses PsiFormatUtil.formatMethod's default
+        // parameter limit and SHOW_TYPE | SHOW_FQ_CLASS_NAMES.
+        const MAX_PARAMETERS: usize = 7;
+        for (index, parameter) in s.params.iter().take(MAX_PARAMETERS).enumerate() {
+            if index != 0 {
+                ident.push_str(", ");
+            }
+            ident.push_str(&r.canonical_type(id, &parameter.ty));
+        }
+        if s.params.len() > MAX_PARAMETERS {
+            ident.push_str(", ...");
+        }
         ident.push(')');
     }
     format!("{category} '{ident}' is never used")
