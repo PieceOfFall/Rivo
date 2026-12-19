@@ -55,11 +55,16 @@ impl Flow<'_> {
         let db = checks.db;
         let name_node = n.child_by_field_name("name")?;
         let site = db.reference_at(checks.file, name_node.start_byte() as u32)?;
-        if db.reference(site).args.len() > super::MAX_PARAMETERS || !db.may_have_flow_contract(site)
-        {
+        let arity = db.reference(site).args.len();
+        if arity > super::MAX_PARAMETERS {
             return None;
         }
-        let target = Resolver::new(db).definition(site)?.symbol;
+        if !db.may_have_flow_contract(site) {
+            return platform_summary(db, site, arity);
+        }
+        let Some(target) = Resolver::new(db).definition(site).map(|d| d.symbol) else {
+            return platform_summary(db, site, arity);
+        };
         let symbol = db.symbol(target);
         if symbol.kind != Kind::Method
             || symbol.params.len() != db.reference(site).args.len()
@@ -80,7 +85,11 @@ impl Flow<'_> {
             .and_then(|attr| annotations::first(attr, &["value"]))
             .and_then(|s| parse::parse(&s, symbol.params.len()))
             .unwrap_or_default();
-        let (result, elements) = declared(unit, symbol.at, &symbol.annotations, checks.enhanced);
+        let (mut result, elements) =
+            declared(unit, symbol.at, &symbol.annotations, checks.enhanced);
+        if result == Value::Unknown && unit.is_inferred_nullable(target.local) {
+            result = Value::Nullable;
+        }
         let required = symbol
             .params
             .iter()
@@ -108,6 +117,42 @@ impl Flow<'_> {
             arity: symbol.params.len(),
         })
     }
+}
+
+/// Bundled JDK external `@NotNull` parameter annotations matching IDEA's
+/// `jdkAnnotations` (`java/util/annotations.xml`, etc.) for common standard
+/// library methods whose first argument is unconditionally dereferenced.
+fn platform_summary(
+    db: &rivo_java::Snapshot,
+    site: rivo_java::RefId,
+    arity: usize,
+) -> Option<Summary> {
+    let r = db.reference(site);
+    let required: &[usize] = match (r.name.as_str(), arity) {
+        ("copyOf" | "copyOfRange" | "fill" | "binarySearch" | "stream" | "spliterator", 1..=4) => {
+            &[0]
+        }
+        _ => return None,
+    };
+    let mut resolver = Resolver::new(db);
+    let recv = resolver.receiver_type(site)?;
+    let raw = recv.split('<').next().unwrap_or(&recv);
+    let matched = matches!(raw, "java.util.Arrays" | "Arrays")
+        && matches!(
+            r.name.as_str(),
+            "copyOf" | "copyOfRange" | "fill" | "binarySearch" | "stream" | "spliterator"
+        );
+    if !matched {
+        return None;
+    }
+    Some(Summary {
+        read: None,
+        rules: Vec::new(),
+        result: Value::Unknown,
+        elements: 0,
+        required: required.to_vec(),
+        arity,
+    })
 }
 
 pub(super) fn nonnull_label<'a>(

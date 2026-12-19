@@ -51,6 +51,32 @@ impl CheckClasspath {
         &self.model
     }
 
+    pub fn contains_class(&self, fqn: &str) -> bool {
+        self.active().is_some_and(|idx| idx.locate(fqn).is_some())
+    }
+
+    /// Compute IDEA's `GlobalSearchScope.moduleWithDependentsScope` directory
+    /// prefixes for a file in a multi-module project (`None` for single-module).
+    pub fn module_with_dependents_dirs(&self, containing_path: &str) -> Option<Vec<String>> {
+        if self.model.modules.len() <= 1 {
+            return None;
+        }
+        let owner = self.model.module_for(Path::new(containing_path))?;
+        if owner.dir.is_empty() {
+            return None;
+        }
+        let mut included = self.model.transitive(&owner.name, true).unwrap_or_default();
+        included.insert(owner.name.clone());
+        let dirs: Vec<String> = self
+            .model
+            .modules
+            .iter()
+            .filter(|m| included.contains(&m.name) && !m.dir.is_empty())
+            .map(|m| format!("{}/", m.dir.trim_end_matches('/')))
+            .collect();
+        (!dirs.is_empty()).then_some(dirs)
+    }
+
     /// Read JVMS 4.7.22 `AnnotationDefault` values for a compiled `@interface`
     /// on the active module's classpath.
     pub fn annotation_defaults(&self, fqn: &str, budget: &Budget) -> Result<Vec<(String, String)>> {

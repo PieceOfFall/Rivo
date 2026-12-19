@@ -7,6 +7,7 @@ mod conditions;
 mod control;
 mod declarations;
 mod diamond;
+mod field_local;
 mod javadoc;
 mod jumps;
 mod lambda;
@@ -15,6 +16,7 @@ mod modifiers;
 mod monitors;
 mod optional;
 mod rawtypes;
+pub(super) mod regexp;
 mod sizes;
 mod strings;
 mod visibility;
@@ -56,6 +58,8 @@ pub(super) struct Checks {
     javadoc_link: bool,
     javadoc_dangling: bool,
     javadoc_blank_lines: bool,
+    javadoc_ref: bool,
+    field_can_be_local: bool,
     default_anno_param: bool,
     wrapper_primitive: bool,
     text_block: bool,
@@ -79,7 +83,12 @@ pub(super) struct Checks {
 
 impl Checks {
     pub(super) fn new(report: &Collector<'_>, text: &str, level: Option<u16>) -> Option<Self> {
-        if report.minimum == Severity::Error && !report.profile.promotes_warnings() {
+        let javadoc_ref = report
+            .profile
+            .level(javadoc::REFERENCE, Severity::Error)
+            .is_some_and(|severity| severity >= report.minimum);
+        if report.minimum == Severity::Error && !report.profile.promotes_warnings() && !javadoc_ref
+        {
             return None;
         }
         let enabled = |id| {
@@ -113,6 +122,8 @@ impl Checks {
             javadoc_link: enabled(javadoc::PLAIN_LINK),
             javadoc_dangling: enabled(javadoc::DANGLING),
             javadoc_blank_lines: enabled(javadoc::BLANK_LINES),
+            javadoc_ref,
+            field_can_be_local: enabled(field_local::RULE),
             default_anno_param: enabled(annotations::RULE),
             wrapper_primitive: enabled(wrapper::RULE),
             text_block: enabled(strings::TEXT_BLOCK),
@@ -223,9 +234,17 @@ impl Checks {
             | "enum_declaration"
             | "record_declaration"
             | "annotation_type_declaration"
-                if self.unnecessary_modifier =>
+                if self.unnecessary_modifier || self.field_can_be_local =>
             {
-                modifiers::check_type(report, node, kind, text, self.level)
+                if self.unnecessary_modifier {
+                    modifiers::check_type(report, node, kind, text, self.level)?;
+                }
+                if self.field_can_be_local
+                    && matches!(kind, "class_declaration" | "enum_declaration")
+                {
+                    field_local::check_class(report, node, text)?;
+                }
+                Ok(())
             }
             "method_declaration"
             | "constructor_declaration"
@@ -292,11 +311,13 @@ impl Checks {
                 if self.javadoc_decl
                     || self.javadoc_link
                     || self.javadoc_dangling
-                    || self.javadoc_blank_lines =>
+                    || self.javadoc_blank_lines
+                    || self.javadoc_ref =>
             {
                 javadoc::check_comment(
                     report,
                     resolver,
+                    classpath,
                     file,
                     node,
                     text,
@@ -304,6 +325,7 @@ impl Checks {
                     self.javadoc_link,
                     self.javadoc_dangling,
                     self.javadoc_blank_lines,
+                    self.javadoc_ref,
                 )
             }
             "method_invocation"

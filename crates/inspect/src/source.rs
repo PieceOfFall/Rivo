@@ -276,7 +276,21 @@ impl Collector<'_> {
                 text,
             )?;
             crate::style::boolean::check(self, &mut resolver, file, tree.root_node(), text)?;
-            self.unused_declarations(&mut resolver, file, level, tree.root_node(), text)?;
+            if self
+                .profile
+                .level(crate::style::regexp::RULE, Severity::Warning)
+                .is_some_and(|s| s >= self.minimum)
+            {
+                crate::style::regexp::check_file(self, tree.root_node(), text)?;
+            }
+            self.unused_declarations(
+                &mut resolver,
+                classpath,
+                file,
+                level,
+                tree.root_node(),
+                text,
+            )?;
         }
         Ok(())
     }

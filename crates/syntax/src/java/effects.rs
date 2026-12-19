@@ -114,6 +114,143 @@ pub(super) fn classify(method: Node<'_>) -> Option<SimpleBody> {
     update(value, false)
 }
 
+/// Mirrors IDEA's `MethodReturnInferenceVisitor` for `@Nullable` return inference:
+/// returns `true` if a non-overridable reference-returning method body can directly
+/// return `null` (via `return null;`, a ternary returning `null`, or a local variable
+/// initialized/assigned `null` without a dominating non-null guard).
+pub(super) fn inferred_nullable_return(method: Node<'_>, src: &str) -> bool {
+    let Some(body) = field(method, "body") else {
+        return false;
+    };
+    let mut stack = vec![body];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "class_declaration"
+            | "interface_declaration"
+            | "enum_declaration"
+            | "record_declaration"
+            | "lambda_expression"
+            | "class_body" => continue,
+            "return_statement" => {
+                if let Some(expr) = first(node)
+                    && expr_can_be_null(expr, body, src)
+                {
+                    return true;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let mut c = node.walk();
+        for ch in node.named_children(&mut c) {
+            stack.push(ch);
+        }
+    }
+    false
+}
+
+fn unwrap_parens_casts<'a>(mut node: Node<'a>) -> Node<'a> {
+    loop {
+        match node.kind() {
+            "parenthesized_expression" => match first(node) {
+                Some(inner) => node = inner,
+                None => return node,
+            },
+            "cast_expression" => match field(node, "value") {
+                Some(inner) => node = inner,
+                None => return node,
+            },
+            _ => return node,
+        }
+    }
+}
+
+fn expr_can_be_null(expr: Node<'_>, body: Node<'_>, src: &str) -> bool {
+    let expr = unwrap_parens_casts(expr);
+    match expr.kind() {
+        "null_literal" => true,
+        "ternary_expression" => {
+            field(expr, "consequence").is_some_and(|e| expr_can_be_null(e, body, src))
+                || field(expr, "alternative").is_some_and(|e| expr_can_be_null(e, body, src))
+        }
+        "identifier" => {
+            let name = &src[expr.byte_range()];
+            local_may_be_null(body, expr, name, src)
+        }
+        _ => false,
+    }
+}
+
+fn local_may_be_null(body: Node<'_>, ret_ident: Node<'_>, name: &str, src: &str) -> bool {
+    // Only check a local declared directly in `body` (e.g. `T x = null; if (...) { x = ...; } return x;`)
+    // that is initialized to `null` (or assigned `null`) and not unconditionally reassigned before `ret_ident`.
+    let before = ret_ident.start_byte();
+    let mut null_init_stmt: Option<usize> = None;
+    let mut stack = vec![body];
+    while let Some(node) = stack.pop() {
+        if node.start_byte() >= before {
+            continue;
+        }
+        match node.kind() {
+            "class_declaration"
+            | "interface_declaration"
+            | "enum_declaration"
+            | "record_declaration"
+            | "lambda_expression"
+            | "class_body" => continue,
+            "local_variable_declaration" => {
+                let mut c = node.walk();
+                for ch in node.named_children(&mut c) {
+                    if ch.kind() == "variable_declarator"
+                        && field(ch, "name").is_some_and(|n| &src[n.byte_range()] == name)
+                        && field(ch, "value")
+                            .map(unwrap_parens_casts)
+                            .is_some_and(|v| v.kind() == "null_literal")
+                    {
+                        null_init_stmt = Some(node.end_byte());
+                    }
+                }
+            }
+            _ => {}
+        }
+        let mut c = node.walk();
+        for ch in node.named_children(&mut c) {
+            stack.push(ch);
+        }
+    }
+    let Some(init_end) = null_init_stmt else {
+        return false;
+    };
+    // If the return is directly inside `body` (not guarded by an `if (x != null)`), and no
+    // top-level unconditional assignment to `name` occurs between `init_end` and `before`, it may be null.
+    let mut cur = ret_ident;
+    while let Some(p) = cur.parent() {
+        if p.id() == body.id() {
+            break;
+        }
+        if matches!(p.kind(), "if_statement" | "while_statement") {
+            return false;
+        }
+        cur = p;
+    }
+    let mut c = body.walk();
+    for stmt in body.named_children(&mut c) {
+        if stmt.start_byte() < init_end || stmt.start_byte() >= before {
+            continue;
+        }
+        if stmt.kind() == "expression_statement"
+            && let Some(assign) = first(stmt)
+            && assign.kind() == "assignment_expression"
+            && field(assign, "left")
+                .map(unwrap_parens_casts)
+                .is_some_and(|l| l.kind() == "identifier" && &src[l.byte_range()] == name)
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// An instance initializer can publish this before the first call. Even a
 /// bare method call can carry this as its implicit receiver.
 pub(super) fn may_publish_instance(class: Node<'_>) -> bool {

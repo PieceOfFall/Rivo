@@ -13,6 +13,7 @@ pub(super) fn matches(part: &str, id: &str) -> bool {
     part == suppression_id
         || part.eq_ignore_ascii_case("all")
         || (part == "ConstantConditions" && matches!(id, "DataFlowIssue" | "ConstantValue"))
+        || (part == "unused" && matches!(id, "UnusedReturnValue" | "FieldCanBeLocal"))
 }
 
 fn suppresses(annotation: Node<'_>, text: &str, id: &str) -> bool {

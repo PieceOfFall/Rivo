@@ -63,7 +63,8 @@ impl Snapshot {
                     return false;
                 }
                 let unit = self.unit(id.file);
-                unit.type_annotations(s.at).is_some()
+                unit.is_inferred_nullable(id.local)
+                    || unit.type_annotations(s.at).is_some()
                     || s.annotations.iter().any(|a| {
                         matches!(
                             annotations::short(&a.name),

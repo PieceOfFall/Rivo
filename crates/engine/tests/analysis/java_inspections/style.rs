@@ -719,3 +719,202 @@ public class Round4 {
     assert!(!outgoing_str.contains("mode()"), "{outgoing_str}");
     Ok(())
 }
+
+#[tokio::test]
+async fn round5_nullable_dfa_unused_return_field_local_javadoc_ref_and_regexp() -> Result<()> {
+    use rivo_engine::{Config, Engine};
+    use serde_json::json;
+
+    let mapper = r#"package tester;
+public interface StoreMapper {
+    int deleteById(long id);
+    int countById(long id);
+}
+"#;
+    let exc = r#"package tester;
+/**
+ * Mirrors {@link MissingRef#missingCall()} and {@link String#length()}.
+ */
+public final class CustomError extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+    private String detail;
+
+    public CustomError(String msg) {
+        super(msg);
+    }
+
+    public String getDetail() {
+        return detail;
+    }
+
+    @Override
+    public String getMessage() {
+        return super.getMessage();
+    }
+}
+"#;
+    let service = r#"package tester;
+import java.util.Arrays;
+import java.util.regex.Pattern;
+
+public class Round5 {
+    private static final String ALLOWED = "[a-zA-Z0-9_\\ \\,\\.\\[]+";
+    private String singleMethodPrefix = "view/";
+    private String sharedPrefix = "api/";
+    private final StoreMapper mapper;
+
+    public Round5(StoreMapper mapper) {
+        this.mapper = mapper;
+    }
+
+    public static String maybeText(boolean ok) {
+        if (ok) {
+            return "yes";
+        }
+        return null;
+    }
+
+    public static byte[] maybeBytes(boolean ok) {
+        if (ok) {
+            return new byte[4];
+        }
+        return null;
+    }
+
+    public int run(boolean ok, String raw) {
+        mapper.deleteById(1L);
+        int c = mapper.countById(1L);
+        byte[] data = maybeBytes(ok);
+        byte[] copy = Arrays.copyOf(data, data.length);
+        int n = maybeText(ok).length();
+        boolean valid = raw.matches(ALLOWED) && Pattern.compile("[\\d]+").matcher(raw).matches();
+        return c + copy.length + n + (valid ? 1 : 0) + (singleMethodPrefix + sharedPrefix).length();
+    }
+
+    public String other() {
+        return sharedPrefix + new CustomError("x").getMessage();
+    }
+}
+"#;
+    let root = tempfile::tempdir()?;
+    let pkg = root.path().join("src/main/java/tester");
+    std::fs::create_dir_all(&pkg)?;
+    std::fs::write(pkg.join("StoreMapper.java"), mapper)?;
+    std::fs::write(pkg.join("CustomError.java"), exc)?;
+    std::fs::write(pkg.join("Round5.java"), service)?;
+
+    let engine = Engine::new(&[root.path().into()], Config::default())?;
+
+    // 1. UnusedReturnValue on StoreMapper: `deleteById` flagged, `countById` NOT flagged.
+    let mapper_res = engine
+        .call(
+            "get_file_problems",
+            json!({"filePath": "src/main/java/tester/StoreMapper.java", "errorsOnly": false}),
+            Default::default(),
+        )
+        .await?;
+    let mapper_rows = mapper_res["errors"].as_array().unwrap();
+    let unused_ret: Vec<_> = mapper_rows
+        .iter()
+        .filter(|d| d["description"] == "Return value of the method is never used")
+        .collect();
+    assert_eq!(unused_ret.len(), 1, "{mapper_rows:?}");
+    assert_eq!(unused_ret[0]["line"], 3, "{mapper_rows:?}");
+
+    // 2. JavadocReference (ERROR, even with errorsOnly=true) + RuntimeException platform parent unused method.
+    let exc_errs = engine
+        .call(
+            "get_file_problems",
+            json!({"filePath": "src/main/java/tester/CustomError.java", "errorsOnly": true}),
+            Default::default(),
+        )
+        .await?;
+    let exc_err_rows = exc_errs["errors"].as_array().unwrap();
+    assert!(
+        exc_err_rows
+            .iter()
+            .any(|d| d["description"] == "Cannot resolve symbol 'MissingRef'"),
+        "{exc_err_rows:?}"
+    );
+    assert!(
+        exc_err_rows
+            .iter()
+            .any(|d| d["description"] == "Cannot resolve symbol 'missingCall()'"),
+        "{exc_err_rows:?}"
+    );
+    assert!(
+        !exc_err_rows
+            .iter()
+            .any(|d| d["description"].as_str().unwrap_or("").contains("String")),
+        "{exc_err_rows:?}"
+    );
+
+    let exc_all = engine
+        .call(
+            "get_file_problems",
+            json!({"filePath": "src/main/java/tester/CustomError.java", "errorsOnly": false}),
+            Default::default(),
+        )
+        .await?;
+    let exc_all_rows = exc_all["errors"].as_array().unwrap();
+    assert!(
+        exc_all_rows
+            .iter()
+            .any(|d| d["description"] == "Method 'getDetail()' is never used"),
+        "{exc_all_rows:?}"
+    );
+    assert!(
+        !exc_all_rows
+            .iter()
+            .any(|d| d["description"] == "Method 'getMessage()' is never used"),
+        "{exc_all_rows:?}"
+    );
+
+    // 3. Round5: inferred @Nullable -> NPE + Arrays.copyOf Argument might be null (without duplicate Dereference),
+    // FieldCanBeLocal (only singleMethodPrefix), and RegExpRedundantEscape (3 escapes, NOT `\\[` or `\\d`).
+    let svc_res = engine
+        .call(
+            "get_file_problems",
+            json!({"filePath": "src/main/java/tester/Round5.java", "errorsOnly": false}),
+            Default::default(),
+        )
+        .await?;
+    let svc_rows = svc_res["errors"].as_array().unwrap();
+    let has = |desc: &str| svc_rows.iter().any(|d| d["description"] == desc);
+    assert!(
+        has("Method invocation 'length' may produce 'NullPointerException'"),
+        "{svc_rows:?}"
+    );
+    assert!(has("Argument 'data' might be null"), "{svc_rows:?}");
+    assert!(
+        !has("Dereference of 'data' may produce 'NullPointerException'"),
+        "{svc_rows:?}"
+    );
+    let field_local_hits: Vec<_> = svc_rows
+        .iter()
+        .filter(|d| d["description"] == "Field can be converted to a local variable")
+        .collect();
+    assert_eq!(field_local_hits.len(), 1, "{svc_rows:?}");
+    assert_eq!(field_local_hits[0]["line"], 7, "{svc_rows:?}");
+    assert!(
+        has("Redundant character escape '\\\\ ' in RegExp"),
+        "{svc_rows:?}"
+    );
+    assert!(
+        has("Redundant character escape '\\\\,' in RegExp"),
+        "{svc_rows:?}"
+    );
+    assert!(
+        has("Redundant character escape '\\\\.' in RegExp"),
+        "{svc_rows:?}"
+    );
+    assert!(
+        !has("Redundant character escape '\\\\[' in RegExp"),
+        "{svc_rows:?}"
+    );
+    assert!(
+        !has("Redundant character escape '\\\\d' in RegExp"),
+        "{svc_rows:?}"
+    );
+    Ok(())
+}

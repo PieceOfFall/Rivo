@@ -312,6 +312,9 @@ pub struct Unit {
     pub(crate) delegates: Vec<(u32, ConstructorCall)>,
     pub(crate) lookups: Vec<(u32, LookupSite)>,
     pub(crate) simple_bodies: Vec<(u32, SimpleBody)>,
+    /// Non-overridable source methods inferred `@Nullable` by `MethodReturnInferenceVisitor`
+    /// (explicit `return null` or nullable-local return). Sorted by local symbol ID.
+    pub(crate) inferred_nullable: Vec<u32>,
     pub refs: Vec<Reference>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -328,6 +331,10 @@ impl Unit {
             .find_map(|&(id, end)| {
                 (at < end && self.symbols[id as usize].name == name).then_some(id)
             })
+    }
+
+    pub fn is_inferred_nullable(&self, local: u32) -> bool {
+        self.inferred_nullable.binary_search(&local).is_ok()
     }
 
     pub fn anonymous_at(&self, type_start: u32) -> Option<u32> {
@@ -365,6 +372,7 @@ impl Unit {
             delegates: Vec::new(),
             lookups: Vec::new(),
             simple_bodies: Vec::new(),
+            inferred_nullable: Vec::new(),
             refs: vec![],
             diagnostics: vec![],
         }

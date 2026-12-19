@@ -323,7 +323,8 @@ async fn a_yield_reads_its_operand_and_transfers_to_the_enclosing_switch_express
 {
     let code = source(
         "int n; int result=switch(args.length){case 0 -> {n=1;yield n;} default -> {n=2;int m=n+1;yield m+2;}};return result+n;",
-    );
+    )
+    .replace("{run(args);}", "{System.out.println(run(args));}");
     let (root, engine) = workspace(&[("Life.java", &code)])?;
     std::fs::write(
         root.path().join(".idea/misc.xml"),

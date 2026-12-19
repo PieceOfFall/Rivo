@@ -178,6 +178,32 @@ pub fn visit(x: &mut Extractor<'_>, node: Node<'_>, owner: Option<u32>) -> Optio
             {
                 x.unit.simple_bodies.push((id, body));
             }
+            if kind == Kind::Method {
+                let sym = &x.unit.symbols[id as usize];
+                let owner_final = sym
+                    .owner
+                    .is_some_and(|o| x.unit.symbols[o as usize].has_flag("final"));
+                let non_overridable = sym.has_flag("private")
+                    || sym.has_flag("static")
+                    || sym.has_flag("final")
+                    || owner_final;
+                let ref_return = !sym.ty.is_empty()
+                    && !matches!(
+                        sym.ty.as_str(),
+                        "void"
+                            | "boolean"
+                            | "byte"
+                            | "short"
+                            | "char"
+                            | "int"
+                            | "long"
+                            | "float"
+                            | "double"
+                    );
+                if non_overridable && ref_return && effects::inferred_nullable_return(node, x.src) {
+                    x.unit.inferred_nullable.push(id);
+                }
+            }
             if kind.is_type()
                 && node.parent().is_some_and(|parent| {
                     matches!(

@@ -63,6 +63,45 @@ impl Flow<'_> {
         state
     }
 
+    /// Return the indices of `@NotNull` parameters for a `method_invocation` so
+    /// the expression walker can check each argument immediately after evaluating
+    /// it (left-to-right), matching IDEA's `ControlFlowAnalyzer`.
+    pub(in crate::flow) fn required_arguments(&self, call: Node<'_>) -> Vec<usize> {
+        if self.path.facts.impossible || call.kind() != "method_invocation" {
+            return Vec::new();
+        }
+        let Some(list) = call.child_by_field_name("arguments") else {
+            return Vec::new();
+        };
+        if self.raw(list).contains(['=', '+', '-']) && has_assignment(list) {
+            return Vec::new();
+        }
+        let Some(summary) = self.binding(call) else {
+            return Vec::new();
+        };
+        if children(list).count() != summary.arity {
+            return Vec::new();
+        }
+        summary.required
+    }
+
+    pub(in crate::flow) fn check_required_arg(&mut self, arg: Node<'_>) {
+        if self.path.facts.impossible {
+            return;
+        }
+        let message = match self.value(arg) {
+            Value::Null => "Passing 'null' argument to parameter annotated as non-null".to_owned(),
+            Value::Nullable if arg.byte_range().len() <= 1024 => {
+                format!("Argument '{}' might be null", self.raw(arg))
+            }
+            _ => return,
+        };
+        self.warn(arg, DATA, message);
+        if let Some(slot) = self.slot(arg) {
+            self.path.facts.assume(slot, Value::NonNull);
+        }
+    }
+
     pub(super) fn contract(&mut self, call: Node<'_>) {
         if self.path.facts.impossible || call.kind() != "method_invocation" {
             return;
@@ -85,19 +124,8 @@ impl Flow<'_> {
         if self.raw(list).contains(['=', '+', '-']) && has_assignment(list) {
             return;
         }
-        for &i in &summary.required {
-            let arg = args[i];
-            let message = match self.value(arg) {
-                Value::Null => {
-                    "Passing 'null' argument to parameter annotated as non-null".to_owned()
-                }
-                Value::Nullable if arg.byte_range().len() <= 1024 => {
-                    format!("Argument '{}' might be null", self.raw(arg))
-                }
-                _ => continue,
-            };
-            self.warn(arg, DATA, message);
-        }
+        // Required `@NotNull` argument checks already ran left-to-right while
+        // evaluating `arguments` in `expressions.rs`.
         let mut effect = Effect::default();
         // Arguments can be expressions with no stable slot (for example
         // array elements). The call still operates on the same evaluated

@@ -159,6 +159,7 @@ pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
         delegates: Vec::new(),
         lookups: Vec::new(),
         simple_bodies: Vec::new(),
+        inferred_nullable: Vec::new(),
         refs: vec![],
         diagnostics: vec![],
     };

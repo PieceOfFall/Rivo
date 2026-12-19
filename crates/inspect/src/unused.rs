@@ -99,11 +99,15 @@ fn candidate(r: &Resolver<'_>, id: SymbolId, active: &HashSet<u32>, level: Optio
             {
                 return false;
             }
-            if parent
-                .parents
-                .iter()
-                .any(|p| r.db.types_named(&r.type_name(owner, p)).is_empty())
-            {
+            if parent.parents.iter().any(|p| {
+                let fqn = r.type_name(owner, p);
+                if !r.db.types_named(&fqn).is_empty() {
+                    return false;
+                }
+                // Check JDK platform parents (e.g. Serializable, RuntimeException) against
+                // the embedded SE catalog instead of conservatively bailing out.
+                platform_may_declare_method(&fqn, &s.name, level)
+            }) {
                 return false;
             }
             let same_name = r.db.named(&s.name);
@@ -282,20 +286,26 @@ impl Collector<'_> {
     pub(super) fn unused_declarations(
         &mut self,
         r: &mut Resolver<'_>,
+        classpath: &rivo_classpath::CheckClasspath,
         file: u32,
         level: Option<u16>,
         root: tree_sitter::Node<'_>,
         text: &str,
     ) -> Result<()> {
-        if self
+        let check_unused = self
             .profile
             .level("unused", Severity::Warning)
-            .is_none_or(|s| s < self.minimum)
-        {
+            .is_some_and(|s| s >= self.minimum);
+        let check_unused_return = self
+            .profile
+            .level("UnusedReturnValue", Severity::Warning)
+            .is_some_and(|s| s >= self.minimum);
+        if !check_unused && !check_unused_return {
             return Ok(());
         }
         let db = r.db;
         let unit = db.unit(file);
+        let module_dirs = classpath.module_with_dependents_dirs(db.path(file));
         let active = unit
             .symbols
             .iter()
@@ -309,6 +319,7 @@ impl Collector<'_> {
         // A containing type precedes its members in the syntax unit.
         let mut unused_types = HashSet::new();
         let mut property_expensive = HashMap::new();
+        let mut text_cache = HashMap::new();
         for (n, s) in unit.symbols.iter().enumerate() {
             if n % 32 == 0 {
                 self.budget.check()?;
@@ -317,45 +328,102 @@ impl Collector<'_> {
                 file,
                 local: n as u32,
             };
-            let suppressed = crate::suppression::java(root, text, s.at.start as usize, "unused");
-            if suppressed {
-                continue;
-            }
-            if parameter_candidate(r, id, level) {
-                self.unused_parameters(unit, s, root)?;
-            }
-            if !candidate(r, id, &active, level) {
-                continue;
-            }
-            if deprecated_method(unit, s)
-                || (s.kind == Kind::Constructor && !usage::check_constructor(db, id, &unused_types))
+            let mut is_unused_method = false;
+            if check_unused && !crate::suppression::java(root, text, s.at.start as usize, "unused")
             {
-                continue;
-            }
-            if usage::unreferenced(
-                r,
-                id,
-                level,
-                self.project,
-                &mut property_expensive,
-                self.budget,
-            )? {
-                if s.kind.is_type() {
-                    unused_types.insert(id.local);
+                if parameter_candidate(r, id, level) {
+                    self.unused_parameters(unit, s, root)?;
                 }
+                if candidate(r, id, &active, level)
+                    && !deprecated_method(unit, s)
+                    && (s.kind != Kind::Constructor
+                        || usage::check_constructor(db, id, &unused_types))
+                    && usage::unreferenced(
+                        r,
+                        id,
+                        level,
+                        self.project,
+                        module_dirs.as_deref(),
+                        &mut property_expensive,
+                        self.budget,
+                    )?
+                {
+                    if s.kind.is_type() {
+                        unused_types.insert(id.local);
+                    }
+                    if s.kind == Kind::Method {
+                        is_unused_method = true;
+                    }
+                    let at = self.lines.position(s.at.start as usize)?;
+                    self.add_through(
+                        at,
+                        rivo_core::Position {
+                            line: s.declaration.end_line as usize,
+                            column: s.declaration.end_column as usize,
+                        },
+                        Severity::Warning,
+                        Some("unused"),
+                        label(r, id, s),
+                    );
+                }
+            }
+            if check_unused_return
+                && !is_unused_method
+                && s.kind == Kind::Method
+                && candidate(r, id, &active, level)
+                && !crate::suppression::java(root, text, s.at.start as usize, "UnusedReturnValue")
+                && usage::return_value_never_used(
+                    r,
+                    id,
+                    level,
+                    self.project,
+                    module_dirs.as_deref(),
+                    &mut property_expensive,
+                    &mut text_cache,
+                    self.budget,
+                )?
+            {
                 let at = self.lines.position(s.at.start as usize)?;
-                self.add_through(
+                self.add(
                     at,
-                    rivo_core::Position {
-                        line: s.declaration.end_line as usize,
-                        column: s.declaration.end_column as usize,
-                    },
                     Severity::Warning,
-                    Some("unused"),
-                    label(r, id, s),
+                    Some("UnusedReturnValue"),
+                    "Return value of the method is never used".to_owned(),
                 );
             }
         }
         Ok(())
     }
+}
+
+/// Returns `false` if `fqn` is a known JDK platform type whose entire supertype
+/// chain is in the embedded SE catalog and declares no method named `name`.
+fn platform_may_declare_method(fqn: &str, name: &str, level: Option<u16>) -> bool {
+    let initial = if !fqn.contains('.') && rivo_java_se::is_platform_type(fqn) {
+        format!("java.lang.{fqn}")
+    } else {
+        fqn.to_owned()
+    };
+    let mut queue = std::collections::VecDeque::from([initial]);
+    let mut visited = HashSet::new();
+    while let Some(cur) = queue.pop_front() {
+        let norm = if !cur.contains('.') && rivo_java_se::is_platform_type(&cur) {
+            format!("java.lang.{cur}")
+        } else {
+            cur
+        };
+        if !visited.insert(norm.clone()) || norm == "java.lang.Object" {
+            continue;
+        }
+        let Some(cls) = rivo_java_se::generics::class(&norm, level) else {
+            return true;
+        };
+        if cls.methods(name).next().is_some() {
+            return true;
+        }
+        for sup in &cls.parents {
+            queue.push_back(sup.name.clone());
+        }
+    }
+    false
 }

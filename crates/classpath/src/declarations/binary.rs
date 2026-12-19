@@ -181,7 +181,9 @@ fn parse_unit(
         None
     };
     let (package, name) = fqn.rsplit_once('.').unwrap_or(("", fqn));
-    let kind = if header.flags & 0x0200 != 0 {
+    let kind = if header.flags & 0x2000 != 0 {
+        Kind::Annotation
+    } else if header.flags & 0x0200 != 0 {
         Kind::Interface
     } else {
         Kind::Class
@@ -200,7 +202,7 @@ fn parse_unit(
     }
     // JVMS 4.1 mandates Object in an interface's super_class slot.
     // It is not a Java superinterface or part of its SAM descriptor.
-    if kind == Kind::Interface {
+    if matches!(kind, Kind::Interface | Kind::Annotation) {
         ty.parents.retain(|parent| parent != "java.lang.Object");
     }
     let mut unit = Unit::from_classfile(package.into(), bytes, vec![ty]);

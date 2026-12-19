@@ -2,8 +2,9 @@
 //! (`@return` missing description / disallowed on `void` methods) and
 //! `JavadocLinkAsPlainText` (bare `http://` / `https://` URLs in Javadoc).
 use super::warn;
-use crate::Collector;
+use crate::{Collector, Severity};
 use anyhow::Result;
+use rivo_classpath::CheckClasspath;
 use rivo_java::Resolver;
 use tree_sitter::Node;
 
@@ -11,11 +12,13 @@ pub(super) const DECLARATION: &str = "JavadocDeclaration";
 pub(super) const PLAIN_LINK: &str = "JavadocLinkAsPlainText";
 pub(super) const DANGLING: &str = "DanglingJavadoc";
 pub(super) const BLANK_LINES: &str = "JavadocBlankLines";
+pub(super) const REFERENCE: &str = "JavadocReference";
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn check_comment(
     report: &mut Collector<'_>,
     r: &Resolver<'_>,
+    classpath: &CheckClasspath,
     file: u32,
     node: Node<'_>,
     text: &str,
@@ -23,6 +26,7 @@ pub(super) fn check_comment(
     check_link: bool,
     check_dangling: bool,
     check_blank_lines: bool,
+    check_reference: bool,
 ) -> Result<()> {
     let raw = &text[node.byte_range()];
     if !raw.starts_with("/**") || raw.starts_with("/***") || !raw.ends_with("*/") {
@@ -47,6 +51,9 @@ pub(super) fn check_comment(
     }
     if check_blank_lines && attached {
         check_javadoc_blank_lines(report, node, text, raw, base)?;
+    }
+    if check_reference && attached {
+        check_javadoc_references(report, r, classpath, file, node, text, raw, base)?;
     }
     if check_decl
         && let Some(decl) = next
@@ -604,6 +611,194 @@ fn strip_doc_prefix(line: &str) -> &str {
         Some(rest) => rest.trim(),
         None => s.trim(),
     }
+}
+
+/// Mirrors IDEA's `JavaDocReferenceInspection` (`HighlightDisplayLevel.ERROR`):
+/// checks `{@link ...}` / `{@linkplain ...}` type references in attached Javadoc
+/// comments and reports unresolved class (and its `#member`) symbols as `ERROR`.
+#[allow(clippy::too_many_arguments)]
+fn check_javadoc_references(
+    report: &mut Collector<'_>,
+    r: &Resolver<'_>,
+    classpath: &CheckClasspath,
+    file: u32,
+    node: Node<'_>,
+    text: &str,
+    raw: &str,
+    base: usize,
+) -> Result<()> {
+    let unit = r.db.unit(file);
+    let inner = &raw[3..raw.len() - 2];
+    let inner_base = base + 3;
+    let mut cursor = 0usize;
+    while cursor < inner.len() {
+        let Some(rel) = inner[cursor..].find("{@link") else {
+            break;
+        };
+        let tag_start = cursor + rel;
+        let after_tag = &inner[tag_start + 6..];
+        let body_rel = if let Some(rest) = after_tag.strip_prefix("plain")
+            && rest.starts_with(char::is_whitespace)
+        {
+            tag_start + 11
+        } else if after_tag.starts_with(char::is_whitespace) {
+            tag_start + 6
+        } else {
+            cursor = tag_start + 6;
+            continue;
+        };
+        let Some(close_rel) = inner[body_rel..].find('}') else {
+            break;
+        };
+        let tag_body = &inner[body_rel..body_rel + close_rel];
+        cursor = body_rel + close_rel + 1;
+        // Skip leading whitespace and `*` line continuations.
+        let mut trim_off = 0usize;
+        let bytes = tag_body.as_bytes();
+        while trim_off < bytes.len()
+            && (bytes[trim_off].is_ascii_whitespace() || bytes[trim_off] == b'*')
+        {
+            trim_off += 1;
+        }
+        let rest = &tag_body[trim_off..];
+        // Split target token up to whitespace outside parentheses.
+        let mut paren_depth = 0usize;
+        let mut target_end = rest.len();
+        for (i, ch) in rest.char_indices() {
+            match ch {
+                '(' => paren_depth += 1,
+                ')' => paren_depth = paren_depth.saturating_sub(1),
+                c if c.is_whitespace() && paren_depth == 0 => {
+                    target_end = i;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let target = &rest[..target_end];
+        if target.is_empty() || target.starts_with('#') || target.contains('\n') {
+            continue;
+        }
+        let target_abs = inner_base + body_rel + trim_off;
+        let (cls_part, member_opt) = match target.find('#') {
+            Some(hash) => (&target[..hash], Some((hash + 1, &target[hash + 1..]))),
+            None => (target, None),
+        };
+        if cls_part.is_empty()
+            || !cls_part
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            || !cls_part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.'))
+        {
+            continue;
+        }
+        // Only check type-like names (starting with uppercase or qualified `pkg.Type`),
+        // skipping bare package references like `{@link java.util}`.
+        let last_seg = cls_part.rsplit('.').next().unwrap_or(cls_part);
+        if !last_seg.starts_with(|c: char| c.is_ascii_uppercase()) {
+            continue;
+        }
+        if !javadoc_type_exists(r, classpath, unit, cls_part) {
+            if !crate::suppression::java(node, text, target_abs, REFERENCE) {
+                report.add(
+                    report.lines.position(target_abs)?,
+                    Severity::Error,
+                    Some(REFERENCE),
+                    format!("Cannot resolve symbol '{cls_part}'"),
+                );
+            }
+            if let Some((m_rel, member_raw)) = member_opt
+                && !member_raw.is_empty()
+            {
+                let member_abs = target_abs + m_rel;
+                if !crate::suppression::java(node, text, member_abs, REFERENCE) {
+                    report.add(
+                        report.lines.position(member_abs)?,
+                        Severity::Error,
+                        Some(REFERENCE),
+                        format!("Cannot resolve symbol '{member_raw}'"),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn javadoc_type_exists(
+    r: &Resolver<'_>,
+    classpath: &CheckClasspath,
+    unit: &rivo_syntax::Unit,
+    cls: &str,
+) -> bool {
+    let exists_fqn = |fqn: &str| -> bool {
+        !r.db.types_named(fqn).is_empty()
+            || rivo_java_se::is_platform_type(fqn)
+            || classpath.contains_class(fqn)
+    };
+    if cls.contains('.') {
+        if exists_fqn(cls) {
+            return true;
+        }
+        // Nested class `Outer.Inner` imported via `Outer` or same package.
+        if let Some((outer, inner)) = cls.split_once('.') {
+            for imp in &unit.imports {
+                if !imp.is_static
+                    && imp.path.rsplit('.').next() == Some(outer)
+                    && (exists_fqn(&format!("{}.{inner}", imp.path))
+                        || exists_fqn(&format!("{}${inner}", imp.path)))
+                {
+                    return true;
+                }
+            }
+            if !unit.package.is_empty()
+                && (exists_fqn(&format!("{}.{cls}", unit.package))
+                    || exists_fqn(&format!("{}.{outer}${inner}", unit.package)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+    // Same file declaration or type parameter.
+    if unit
+        .symbols
+        .iter()
+        .any(|s| (s.kind.is_type() && s.name == cls) || s.type_params.iter().any(|tp| tp == cls))
+    {
+        return true;
+    }
+    // Explicit & wildcard imports.
+    for imp in &unit.imports {
+        if imp.is_static {
+            continue;
+        }
+        if let Some(pkg) = imp.path.strip_suffix(".*") {
+            if exists_fqn(&format!("{pkg}.{cls}")) {
+                return true;
+            }
+        } else if imp.path.rsplit('.').next() == Some(cls) {
+            if exists_fqn(&imp.path) {
+                return true;
+            }
+            // Explicit import to an external class when no classpath is configured: assume valid.
+            return !classpath.contains_class("java.lang.Object")
+                && r.db.types_named(&imp.path).is_empty();
+        }
+    }
+    // Same package.
+    if !unit.package.is_empty() && exists_fqn(&format!("{}.{cls}", unit.package)) {
+        return true;
+    }
+    // Implicit `java.lang.*`.
+    if rivo_java_se::is_platform_type(&format!("java.lang.{cls}")) {
+        return true;
+    }
+    // Default package.
+    exists_fqn(cls)
 }
 
 fn line_slices(s: &str) -> Vec<(usize, &str)> {
