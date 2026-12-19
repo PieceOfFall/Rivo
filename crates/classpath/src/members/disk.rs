@@ -28,7 +28,7 @@ pub(super) fn numbered(path: &str) -> bool {
         .is_some_and(|(_, n)| n.starts_with(|c: char| c.is_ascii_digit()))
 }
 
-fn build(root: &Root, budget: &Budget) -> Result<String> {
+fn build(root: &Root, owner: Option<&dyn Fn(&str) -> bool>, budget: &Budget) -> Result<String> {
     let mut zip = archive::load(root, budget)?;
     let mut table = String::new();
     let mut expanded = 0;
@@ -44,6 +44,11 @@ fn build(root: &Root, budget: &Budget) -> Result<String> {
             || path.ends_with("module-info")
             || path.ends_with("package-info")
             || name.contains(['\t', '\n', '\r'])
+        {
+            continue;
+        }
+        if let Some(accepts) = owner
+            && (numbered(path) || !accepts(&path.replace(['/', '$'], ".")))
         {
             continue;
         }
@@ -70,9 +75,18 @@ fn build(root: &Root, budget: &Budget) -> Result<String> {
     Ok(table)
 }
 
-pub(super) fn names(root: &Root, budget: &Budget) -> Result<String> {
+pub(super) fn names(
+    root: &Root,
+    owner: Option<&dyn Fn(&str) -> bool>,
+    budget: &Budget,
+) -> Result<String> {
+    // A filtered table is private to this lookup. It must never occupy
+    // the shared archive cache, in memory or on disk.
+    if owner.is_some() {
+        return build(root, owner, budget);
+    }
     let Some(stamp) = root.stamp.cache_key() else {
-        return build(root, budget);
+        return build(root, None, budget);
     };
     let id = blake3::hash(root.path.as_os_str().as_encoded_bytes()).to_hex();
     let key = format!("{stamp}\n");
@@ -86,7 +100,7 @@ pub(super) fn names(root: &Root, budget: &Budget) -> Result<String> {
     {
         return Ok(text);
     }
-    let table = build(root, budget)?;
+    let table = build(root, None, budget)?;
     if fs::create_dir_all(&base).is_ok()
         && let Ok(mut stage) = tempfile::NamedTempFile::new_in(&base)
         && stage.write_all(key.as_bytes()).is_ok()

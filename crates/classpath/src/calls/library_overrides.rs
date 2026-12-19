@@ -92,7 +92,7 @@ pub(super) fn search(
         {
             continue;
         }
-        let Ok(table) = catalog.members.get(root_id, root, budget) else {
+        let Ok(table) = catalog.members.get(root_id, root, None, budget) else {
             continue;
         };
         let mut entries: Vec<String> = Vec::new();
