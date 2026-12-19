@@ -121,3 +121,11 @@ Linux x86_64，IntelliJ IDEA 2026.3.1 完整包 `IU-263.8311.190`，自带 JBR 2
 * `MethodSuperSearcher.processQuery`（JAR `294e6c8bdc84`）沿 HierarchicalMethodSignature 遍历，逐次使用 `MethodSignatureUtil.isSubsignature`。getSuperMethodSignatureSubstitutor 按位置统一方法类型变量，比较替换后的上界集合，排除 java.lang.Object。完整参数相等失败后，仅对没有方法类型变量的子签名尝试把父参数擦除。子类自身的类型变量在这个上下文按自己的最左界擦除。
 * `MethodSignatureBase` 把省略号参数按数组比较。`PsiWildcardType.equals` 将无界通配符与上界恰为 Object 的通配符视为相等，不等同 Object。上界和下界方向参与比较，包括经多个父类传递的类型参数。类型使用注解不参与比较，注解参数内出现的逗号等符号也不构成类型的一部分。
 * `MethodSignatureBackedByPsiMethod.create` 在 raw 上下文生成擦除签名用于层次表，但 `HierarchicalMethodSignature` 的构造器从原方法重新取参数类型。`PsiSubstitutorImpl.SubstitutionVisitor` 将 raw 的类型变量替换为空，含该变量的通配符也随之变空，与类型变量无关的参数保持不变。实录中 raw 父类的 List<T> 与 List<Object> 不匹配，List<String> 和 List<?> 却可以各自匹配相同写法。切换为带界子类时 plain(Number) 能与 plain(W) 匹配，plain(Object) 不能，W 的上界为 Number。
+
+### JShell 的错误恢复
+
+* 注入逻辑进入盲测后，Guava 一处类和唯一构造器的未用提示同时消失。唯一外部提及位于另一类的 Javadoc 示例，其中类声明的构造器和方法形参不完整。用 15 个类型场景和 34 个语法场景区分，普通的类注释、方法注释、匿名创建、泛型、有效变长形参都有引用，错误位于声明头和方法体时的结果却不同。
+* `LowLevelSearchUtil.processInjectedFile` 在注入范围命中时将搜索交给注入文件。`JShellParser`（JAR `9cc2d0078c8e`）按条目尝试导入、声明、语句和表达式。声明和语句要求 hasErrorsAfter 为假，表达式允许恢复。没有任何解析结果时，剩余 token 在意外字符后直接消耗，之前成功的条目仍参与解析。
+* `DeclarationParser.parseMethodBody` 委托 `StatementParser.parseCodeBlock`。默认的 parseCodeBlockDeep 为假，使用 parseBlockLazy。类内的错误形参会回滚整个声明，语法错误若仅在方法体里就不会触发这次回滚。对照还覆盖了省略分号、未解析实参、同形字符串及注释。
+
+* 复测时两组 49 个例子的 unused 位置与描述逐项相同。Guava 原始请求 5 的类与构造器告警都恢复，另外两个正向示例仍能阻止方法误报。该文件另外一项空值诊断尚有差异。

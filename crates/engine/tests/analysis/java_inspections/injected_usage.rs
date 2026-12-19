@@ -85,3 +85,93 @@ async fn injected_code_resolves_calls_and_fields_without_searching_literals_or_o
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn shell_recovers_expressions_but_stops_before_an_unparseable_top_level_entry() -> Result<()>
+{
+    let (root, engine) = workspace(&[
+        (
+            "Samples.java",
+            "package tester; public class Samples { public static void ping() {} }",
+        ),
+        ("Host.java", "package tester; class Host {}"),
+    ])?;
+    let host = root.path().join("src/tester/Host.java");
+    for (example, active) in [
+        ("Samples.ping(); ...;", true),
+        ("...; Samples.ping();", false),
+        ("int n; ...; Samples.ping();", false),
+        ("missing(); Samples.ping();", true),
+        ("int n = ; Samples.ping();", false),
+        ("int n = 1\n Samples.ping();", false),
+        ("Samples.ping()", true),
+        ("Samples.ping(...);", true),
+        ("String a = \"...\"; Samples.ping();", true),
+        ("// ...\n Samples.ping();", true),
+        (
+            "class Inner { void run(int... args) { Samples.ping(); } }",
+            true,
+        ),
+        ("class Inner { void run(...) { Samples.ping(); } }", false),
+        (
+            "class Inner { void run() { Samples.ping(); } void broken(...) {} }",
+            false,
+        ),
+        ("class Inner { void run() { ...; Samples.ping(); } }", true),
+        ("class Inner { void run() { Samples.ping(); ...; } }", true),
+        ("class Inner { void first() { ... } } Samples.ping();", true),
+    ] {
+        fs::write(
+            &host,
+            format!(
+                "package tester;\n/** {{@snippet :\n * {}\n * }} */\nclass Host {{}}",
+                example.replace('\n', "\n * ")
+            ),
+        )?;
+        let rows = findings(&engine, "Samples", "warning").await?;
+        let unused = at(&rows, "unused");
+        assert_eq!(unused.is_empty(), active, "{example} {rows:?}");
+        if !active {
+            assert_eq!(unused.len(), 2, "{example} {rows:?}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn shell_checks_class_headers_before_collecting_references_in_method_bodies() -> Result<()> {
+    let (root, engine) = workspace(&[
+        (
+            "Resource.java",
+            "package tester;\npublic abstract class Resource<T> {\n    protected Resource(int i) { System.out.print(i); }\n}",
+        ),
+        ("Client.java", "package tester; class Client {}"),
+    ])?;
+    for (params, valid) in [
+        ("...", false),
+        ("int... count", true),
+        ("int x,", false),
+        ("", true),
+    ] {
+        let src = format!(
+            "package tester;
+/** Example.
+ * {{@snippet :
+ * public class Wrapper {{
+ *   private Wrapper({params}) {{ ... }}
+ *   public static void run() {{
+ *     new Resource<Wrapper>(2) {{}};
+ *   }}
+ * }}
+ * }}
+ */
+public class Client {{}}"
+        );
+        fs::write(root.path().join("src/tester/Client.java"), src)?;
+        let rows = findings(&engine, "Resource", "warning").await?;
+        let positions = at(&rows, "unused");
+        assert_eq!(positions.contains(&(2, 23)), !valid, "{params} {rows:?}");
+        assert_eq!(positions.contains(&(3, 15)), !valid, "{params} {rows:?}");
+    }
+    Ok(())
+}

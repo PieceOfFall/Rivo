@@ -15,6 +15,82 @@ const MAX_TARGETS: usize = 128;
 #[derive(Default)]
 pub(super) struct InjectedCache(Mutex<HashMap<(u32, u32), Arc<[SymbolId]>>>);
 
+/// The shell parser commits whole top-level entries. A recovered expression
+/// is still an entry, while an invalid declaration rolls back as a unit.
+/// Method bodies are lazy code blocks during the declaration pass.
+fn accepted_entry(entry: tree_sitter::Node<'_>, budget: &Budget) -> Result<bool> {
+    if !entry.has_error() || entry.kind() == "expression_statement" {
+        return Ok(true);
+    }
+    let mut cursor = entry.walk();
+    let mut steps = 0usize;
+    loop {
+        let node = cursor.node();
+        if node.is_error() || node.is_missing() {
+            return Ok(false);
+        }
+        steps += 1;
+        if steps.is_multiple_of(256) {
+            budget.check()?;
+        }
+        if node.has_error()
+            && !matches!(node.kind(), "block" | "constructor_body")
+            && cursor.goto_first_child()
+        {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return Ok(true);
+            }
+        }
+    }
+}
+
+/// Keep the common, well-formed statement list on a single grammar pass.
+/// On recovery the method wrapper can hide a broken top-level declaration
+/// or an import, so classify entries in the original unwrapped program.
+fn shell_unit(text: &str, budget: &Budget) -> Result<rivo_syntax::Unit> {
+    let wrap = |imports: &str, body: &str| {
+        let source = format!("{imports}\nclass Fragment {{ void example() {{\n{body}\n}} }}");
+        rivo_syntax::parse(Lang::Java, &source, budget)
+    };
+    let unit = wrap("", text)?;
+    if unit.diagnostics.is_empty() {
+        return Ok(unit);
+    }
+    let program = rivo_syntax::syntax_tree(Lang::Java, text, budget)?;
+    let mut end = text.len();
+    let mut imports = String::new();
+    let mut statements = String::new();
+    let mut start = 0;
+    for (i, entry) in program
+        .root_node()
+        .named_children(&mut program.walk())
+        .enumerate()
+    {
+        if i.is_multiple_of(128) {
+            budget.check()?;
+        }
+        if !accepted_entry(entry, budget)? {
+            end = entry.start_byte();
+            break;
+        }
+        if entry.kind() == "import_declaration" {
+            statements.push_str(&text[start..entry.start_byte()]);
+            statements.push('\n');
+            imports.push_str(&text[entry.byte_range()]);
+            imports.push('\n');
+            start = entry.end_byte();
+        }
+    }
+    if imports.is_empty() && end == text.len() {
+        return Ok(unit);
+    }
+    statements.push_str(&text[start..end]);
+    wrap(&imports, &statements)
+}
+
 impl Resolver<'_> {
     pub(super) fn snippet_uses(
         &self,
@@ -48,13 +124,10 @@ impl Resolver<'_> {
         budget: &Budget,
     ) -> Result<Vec<SymbolId>> {
         let host = self.db.unit(file);
-        // Parse a statement list in the same Java grammar as ordinary methods.
-        // The shell is only a parser context. Its symbols are never indexed.
-        let source = format!(
-            "class Fragment {{ void example() {{\n{}\n}} }}",
-            reference.text
-        );
-        let mut unit = rivo_syntax::parse(Lang::Java, &source, budget)?;
+        let mut unit = shell_unit(&reference.text, budget)?;
+        if unit.symbols.first().is_none_or(|s| s.kind != Kind::Class) {
+            return Ok(Vec::new());
+        }
         unit.package = host.package.clone();
         let mut imports = host.imports.clone();
         imports.append(&mut unit.imports);
