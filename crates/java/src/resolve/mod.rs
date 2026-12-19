@@ -11,6 +11,7 @@ mod constructors;
 mod conversion;
 mod diamond;
 mod dispatch;
+pub use dispatch::CallQualifier;
 mod doc_links;
 pub(crate) mod doc_parents;
 pub(crate) use doc_links::doc_parameter;

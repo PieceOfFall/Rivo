@@ -272,3 +272,37 @@ Guava 的 size 反向树中，两条多出的工程路径都来自创建匿名�
 在同一构建中，PsiNewExpressionImpl.getArgumentList 对匿名创建取 PsiAnonymousClassImpl.getArgumentList，基类引用也是该匿名类的子项。CallHierarchyNodeDescriptor.getEnclosingElement 找到最近的方法、字段、类或记录组件。CallHierarchyAnalyzer.createCallNode 经 canonicalNamedElement 保留类，isPresentableCallNode 过滤没有名字的声明。这里可见的归属和 Java 在构造实参中求值时的词法作用域应分别处理。CalleeMethodsTreeStructure.collectCallees 则递归访问方法体下的子元素，包含匿名类的初始化块。约束仅用于严格调用树呈现，保留原绑定和普通引用搜索。
 
 两个公共接口测试均在修改前失败。复测 39 条请求中的 34 条成功树、5 条查询错误全部一致。引擎的 130 个调用相关测试均通过。
+
+## SDK 的调用限定符
+
+把[相同的声明树](../../tests/fixtures/navigation/call-sdk-views)放入带源码的库和测试用 SDK。IDEA 录制 7 棵树，包括 4 个工程重写方法。普通依赖视图已相同。测试 SDK 中，工程没有调用任何父方法时，候选初始化只查 Java SE 签名表，未覆盖发行版额外的父类。保留该类并沿编译范围找到 SDK 声明后 Fixed 仍多 5 个调用方、少 3 个。缺的包括继承父类方法后在兄弟类中未加限定符的引用，和声明在上级接口、使用下级接口类型的调用。多的是类型变量、不同实参或通配符捕获下的中间重写引用。
+
+对照 CallerMethodsTreeStructure、MethodTextOccurrenceProcessor 和 JavaCallReferenceProcessor 的同一条处理链。编译调用指令中的 owner 可能是未声明此方法的子类型，也可能只有擦除后的公共声明。使用 javap 对照本轮 JDK 里变量 Class<?>、显式 this 和 Object 形参上的调用，三者的常量池目标均可为 Object.equals。前两者上的引用不出现在无关工程类的 equals 树中。反向搜索需要同时区分经继承实际选中的声明、表达式本身的限定类型和原始类在该类型上的投影。SDK 源码视图不能缓存上一个工程的类型实参或调用树。
+
+[另一组声明](../../tests/fixtures/navigation/call-sdk-selection)让抽象类与接口同时声明同签名方法，再把抽象类放到更深一层。先在普通库中录制，工程实现反向树的 plain 和 same 各一次，explicit 不出现。作为 SDK 时原来缺这两项。另设 Dual 同时继承 Origin 和 Deep，Deep 经 Mid 细化 Origin 的方法，查看 Mid 时 dual 调用计两次。普通库里原来只计一次。JavaMethodsConflictResolver.checkSameSignatures 通过 filterSupers 取层次签名、剔除被重写声明，并对接口和 Object 的重复候选单独处理。类方法继承见 JLS 8.4.8，接口继承见 JLS 9.4.1。按继承边数少的声明优先，会同时选错这两个方向。JDK 21 中 AbstractImmutableList 的六个 size 引用也经两层抽象类继承 AbstractCollection 的声明，直接接口 List 另有同签名方法。
+
+把两个父接口顺序互换后再次对照。调用表达式的解析总是 Mid，任一顺序的调用都能在 Mid 的反向搜索中计两次。但查看参数化工程实现时，Dual<Integer> 的调用出现在实现 Dual<String> 的树中，反序的 Reverse<Integer> 不出现在实现 Reverse<String> 的树中。两种 String 实参均能匹配各自实现。复核 JavaCallReferenceProcessor.process 中限定符不能接收原始类的分支，除了解析结果，还要按搜索根调用 findMethodBySignature。PsiClassImplUtil 在代入父类实参后比较签名，遇到第一个相等的声明就停止。MemberCache 用 JBTreeTraverser.unique().withRoot() 按 getSupers 的顺序访问，FilteredTraverserBase.Meta 默认 PRE_ORDER_DFS。不同顺序下第一个相等签名分别属于搜索根 Origin 与中间声明 Mid。原先仅修正实际方法解析便造成前一组漏算。保留两种顺序的正向和反向断言。
+
+两种顺序的 21 条请求、同一声明放在工程或库里的 16 和 10 条请求，连同既有的两组泛型、限定 super、变量上界样例，合计 120 条全部相同。SDK 的四个分派测试及引擎九个接收者测试也通过。
+
+## 未显式声明父类的重写
+
+新建没有本地调用的工程，按相同的 JDK 21 录制十组请求。Bare.equals(Object) 仍有 351 个 SDK 调用方，hashCode 有 128 个，toString 有 630 个。只改变参数类型或个数的重载均无调用方。通过子类、接口重声明和实现该接口的类查询 equals(Object) 也有 351 个 SDK 调用方。在带源码的库中加入[混合限定类型](../../tests/fixtures/navigation/call-sdk-object)重新录制 9 条。形参 Object、类字面量、getClass、裸调用、显式 this、类型变量、方法引用与返回 Object 和 Class 的调用混用。隔离 SDK 的公开测试中，最初全部缺失。
+
+MethodDeepestSuperSearcher.findDeepestSuperOrSelfSignature 递归访问 findSuperMethods。PsiSuperMethodImplUtil.solveMergeSuperType 对 java.lang.Object 的方法同样处理层次签名。PsiClassImplUtil.getSupersInner 和 resolveClassReferenceList 会将 Object 放入接口的上级列表。IDEA 的 SDK 查询并不要求已有一条工程引用。须按当前可见 SDK 加载可能匹配的声明，再按签名查重写关系；接口的普通成员访问仍须区分 Object 的公共与受保护方法。
+
+加载父声明后，隔离测试从未找到调用方变成在 aaaBoth 里把三处全算进去。javap 验证它们均引用 Object.equals。PsiClassObjectAccessExpressionImpl.getType 委托 PsiImplUtil，类字面量的类型是 Class。PsiMethodCallExpressionImpl 经 PsiTypesUtil.patchMethodGetClassReturnType 处理 Object 的 getClass，带限定符时取限定类型的擦除，裸调用取词法类，返回值的类同为 Class。这里比较的目标是 Object 层次中的重写，必须区分 Class 和 Object。还用普通方法分别返回两种类型，不依赖调用表达式的名字。单文件缺少外部字段或调用返回类型时，需要按引用链补充 SDK 声明。
+
+隔离 SDK 的 5 个 stdio 测试通过。检查使用 Java 17 的工程与 JDK 21 组合时，按工程版本选父声明会跳过 SequencedCollection；到达已选入的 List 也会提前终止。应以实际 SDK 版本求 SDK 声明间的路径，路径的已访问集合与所需文件集合独立。修正后 List<String> 和 Collection<Integer> 上的调用保留，List<?> 和 AbstractList<?> 上的调用排除。工程中的签名选择仍由工程上下文决定。
+
+同一 Linux 实测的中间复测结果如下。表中只计完整翻页的调用方路径，多和少各自计算。匿名同名路径的使用次数仍需另验。
+
+| 目标 | IDEA | 开始处理 SDK 前多 / 少 | 本次多 / 少 |
+| --- | ---: | ---: | ---: |
+| Guava Count.equals | 392 | 212 / 6 | 7 / 2 |
+| Guava EmptyContiguousSet.size | 371 | 2 / 28 | 0 / 0 |
+| Commons Lang Fraction.hashCode | 140 | 72 / 9 | 4 / 2 |
+| Commons Lang ConstantInitializer.hashCode | 137 | 72 / 9 | 4 / 2 |
+| 合成 AbstractSet<String> 子类的 size | 123 | 97 / 13 | 9 / 0 |
+
+空工程的同名重载均不触发 SDK 调用树，但正常重写仍有上述 SDK 数量差异。另有附加源码的普通依赖未搜索到 SDK 的重写调用方。限定符冷查询还要解析较多 SDK 文件。对合成工程的两棵分页树采集 3430 个 CPU 样本，71.3% 经过语法单元提取，其中 33.1% 经过底层语法树构造。此项要单独验证性能与输出等价性。

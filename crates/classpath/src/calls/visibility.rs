@@ -213,7 +213,7 @@ impl rivo_java::CallProvider for Visibility<'_> {
                     if contracts.is_empty() {
                         run_platform = false;
                     } else {
-                        query = Query::Contracts(contracts);
+                        query = Query::Contracts(id, contracts);
                     }
                 }
             } else if self.sdk.is_none() {

@@ -338,3 +338,36 @@ async fn parent_method_search_checks_the_captured_qualifier_against_the_original
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn inherited_interface_overrides_are_more_specific_even_on_the_longer_path() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("Tree.java"),
+        include_str!("../../../../../tests/fixtures/navigation/call-sdk-selection/Tree.java"),
+    )?;
+    let e = Engine::new(&[dir.path().into()], Config::default())?;
+    for (method, expected) in [
+        ("Uses.dual", "Mid"),
+        ("Uses.rev", "Mid"),
+        ("Uses.root", "Origin"),
+        ("Mixed.plain", "Abstract"),
+        ("Mixed.same", "Abstract"),
+    ] {
+        let tree = calls(
+            &e,
+            &format!("sample.Tree.{method}"),
+            OUT,
+            json!({"depth":1}),
+        )
+        .await?;
+        assert_eq!(tree.lines().count(), 2, "{tree}");
+        assert!(
+            tree.contains(&format!("sample.Tree.{expected}.amount()")),
+            "{tree}"
+        );
+    }
+    let tree = calls(&e, "sample.Tree.Mid.amount", IN, json!({"depth":1})).await?;
+    assert!(tree.contains("dual(Dual<Integer>) [2 usages"), "{tree}");
+    Ok(())
+}

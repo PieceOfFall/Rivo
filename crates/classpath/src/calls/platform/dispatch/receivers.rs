@@ -2,6 +2,77 @@
 use super::{Budget, Graph, HashSet, Method, Result};
 
 impl Graph {
+    /// Resolve a symbolic receiver before testing the selected method's
+    /// ancestors. Class implementations win over equally named interface
+    /// methods. A direct path to an interface does not undo an override
+    /// on another path (JLS 8.4.8 and 9.4.1).
+    pub(in super::super) fn inherited_declaration(
+        &self,
+        owner: u32,
+        name: u32,
+        descriptor: u32,
+    ) -> Option<(u32, u32)> {
+        let mut pending = vec![owner];
+        let mut visited = Vec::new();
+        let mut interfaces = Vec::new();
+        let mut object = None;
+        // The separate findMethodBySignature check keeps the first
+        // matching owner in preorder, even if resolution selects another.
+        let mut first = None;
+        while let Some(id) = pending.pop() {
+            if visited.contains(&id) {
+                continue;
+            }
+            if visited.len() == 128 {
+                return None;
+            }
+            visited.push(id);
+            let Some(class) = self.class(id) else {
+                continue;
+            };
+            if self.declared(id, name).iter().any(|&key| {
+                let method = self.methods[key as usize];
+                method.virtual_method() && self.matches(method, owner, descriptor)
+            }) {
+                first.get_or_insert(id);
+                if id == owner {
+                    return Some((id, id));
+                }
+                if class.flags & 0x0200 != 0 {
+                    interfaces.push(id);
+                } else if self.text(id) == "java/lang/Object" {
+                    object = Some(id);
+                } else {
+                    return Some((id, first?));
+                }
+            }
+            if pending.len() + class.parents.len() > 512 {
+                return None;
+            }
+            pending.extend(class.parents.iter().rev().copied());
+        }
+        let first = first?;
+        match interfaces.as_slice() {
+            [] => return Some((object?, first)),
+            &[only] => return Some((only, first)),
+            _ => {}
+        }
+        // Every parent has already passed the traversal bound above.
+        let mut hidden = HashSet::new();
+        let mut pending = interfaces.clone();
+        while let Some(id) = pending.pop() {
+            if let Some(class) = self.class(id) {
+                for &parent in &class.parents {
+                    if hidden.insert(parent) {
+                        pending.push(parent);
+                    }
+                }
+            }
+        }
+        let id = interfaces.into_iter().find(|id| !hidden.contains(id))?;
+        Some((id, first))
+    }
+
     // IDEA also searches each distinct root declaration of an override.
     // An intermediate redeclaration does not create another root.
     pub(super) fn roots(&self, bases: &[Method], budget: &Budget) -> Result<usize> {

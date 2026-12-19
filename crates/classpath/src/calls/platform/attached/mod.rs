@@ -4,6 +4,7 @@
 mod batch;
 mod bindings;
 mod conditional;
+mod contracts;
 pub(super) mod fields;
 mod initializers;
 mod memo;
@@ -147,6 +148,20 @@ impl Session {
         Ok(documents)
     }
 
+    fn index(&self, budget: &Budget) -> Result<parking_lot::MappedMutexGuard<'_, Index>> {
+        let mut guard = loop {
+            budget.check()?;
+            if let Some(guard) = self.data.attached.0.try_lock_for(Duration::from_millis(25)) {
+                break guard;
+            }
+        };
+        let catalog = Arc::downgrade(&self.catalog);
+        if guard.as_ref().is_none_or(|s| !s.catalog.ptr_eq(&catalog)) {
+            *guard = Some(Index::load(self, budget)?);
+        }
+        Ok(parking_lot::MutexGuard::map(guard, |s| s.as_mut().unwrap()))
+    }
+
     pub(super) fn append_sources(
         &self,
         keys: &[u32],
@@ -159,17 +174,7 @@ impl Session {
         if keys == [initializers::LEAF] {
             return Ok(());
         }
-        let mut guard = loop {
-            budget.check()?;
-            if let Some(guard) = self.data.attached.0.try_lock_for(Duration::from_millis(25)) {
-                break guard;
-            }
-        };
-        let catalog = Arc::downgrade(&self.catalog);
-        if guard.as_ref().is_none_or(|s| !s.catalog.ptr_eq(&catalog)) {
-            *guard = Some(Index::load(self, budget)?);
-        }
-        let index = guard.as_mut().unwrap();
+        let mut index = self.index(budget)?;
         let mut positions = None;
         let mut dirty = false;
         for &key in keys {

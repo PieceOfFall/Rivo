@@ -92,6 +92,16 @@ impl Signature {
         Some(Self::new(inputs, bounds, raw))
     }
 
+    pub(super) fn same_as(&self, parent: &Self) -> bool {
+        self.inputs == parent.inputs
+            && self.bounds.len() == parent.bounds.len()
+            && self
+                .bounds
+                .iter()
+                .zip(&parent.bounds)
+                .all(|(a, b)| equivalent_bounds(a, b))
+    }
+
     /// JLS 8.4.2 is asymmetric. A non-generic method may also implement
     /// the erasure of a generic declaration, never the other way around.
     pub(super) fn sub_of(&self, parent: &Self, r: &Resolver<'_>) -> bool {
@@ -100,14 +110,7 @@ impl Signature {
         {
             return false;
         }
-        if self.inputs == parent.inputs
-            && self.bounds.len() == parent.bounds.len()
-            && self
-                .bounds
-                .iter()
-                .zip(&parent.bounds)
-                .all(|(a, b)| equivalent_bounds(a, b))
-        {
+        if self.same_as(parent) {
             return true;
         }
         self.bounds.is_empty()

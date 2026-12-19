@@ -3,24 +3,130 @@
 //! selected method and *each* deepest super declaration independent.
 use super::{Resolver, SymbolId};
 use crate::RefId;
-use crate::resolve::types::{Identity, Ty};
+use crate::resolve::types::{Bindings, Identity, Ty};
 use anyhow::Result;
 use rivo_core::Budget;
 use rivo_java_se::generics::Variance;
-use rivo_syntax::{Expr, UseKind};
-use std::collections::{BTreeMap, HashMap};
+use rivo_syntax::{Expr, Kind, UseKind};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// The qualifier before reading its upper bound. Library source and
+/// project references need the same distinction even when the bytecode
+/// method reference uses the erasure of a type parameter.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub enum CallQualifier {
+    Implicit,
+    Super,
+    NonClass,
+    Variable,
+    Class(String, Vec<String>),
+    Unknown,
+}
+
+impl Resolver<'_> {
+    // PsiClass.findMethodBySignature uses the first matching declaration
+    // in the member cache's preorder, before overload conflict resolution.
+    fn first_signature(&self, qualifier: SymbolId, root: SymbolId) -> Option<SymbolId> {
+        let db = self.db;
+        let target = db.symbol(root);
+        let pattern = self.signature(root, &Bindings::new());
+        let mut pending = vec![(qualifier, self.declaration_type(qualifier))];
+        let mut visited = HashSet::new();
+        while let Some((class, ty)) = pending.pop() {
+            if !visited.insert(class) {
+                continue;
+            }
+            if visited.len() > 64 {
+                break;
+            }
+            let args = self.signature_bindings(class, &ty);
+            for (local, symbol) in db.unit(class.file).symbols.iter().enumerate() {
+                if symbol.owner == Some(class.local)
+                    && symbol.kind == Kind::Method
+                    && symbol.name == target.name
+                    && symbol.params.len() == target.params.len()
+                {
+                    let id = SymbolId {
+                        file: class.file,
+                        local: local as u32,
+                    };
+                    if self.signature(id, &args).same_as(&pattern) {
+                        return Some(id);
+                    }
+                }
+            }
+            let parents = self.signature_parents(class, &ty);
+            let object_first = db.symbol(class).kind == Kind::Interface
+                || parents.first().is_none_or(|first| {
+                    self.class(first)
+                        .is_some_and(|id| db.symbol(id).kind == Kind::Interface)
+                });
+            for parent in parents.into_iter().rev() {
+                if let Some(id) = self.class(&parent) {
+                    pending.push((id, parent));
+                }
+            }
+            if object_first
+                && let [object] = db.types_named("java.lang.Object")
+                && !visited.contains(object)
+            {
+                pending.push((*object, Ty::named("Object")));
+            }
+        }
+        None
+    }
+
+    fn raw_lineage(&self, owner: SymbolId) -> Vec<(SymbolId, Ty, u32)> {
+        let mut original = self.declaration_type(owner);
+        original.args.clear();
+        self.signature_lineage(&original)
+    }
+
+    /// Preserve concrete type arguments fixed in a parent declaration.
+    pub fn call_ancestors(&self, owner: SymbolId) -> Vec<(SymbolId, Vec<String>)> {
+        self.raw_lineage(owner)
+            .into_iter()
+            .map(|(class, ty, _)| (class, ty.args.iter().map(Ty::display).collect()))
+            .collect()
+    }
+
+    pub fn call_qualifier(&mut self, site: RefId) -> Option<(SymbolId, CallQualifier)> {
+        let caller = self.db.call_site_owner(site, true)?;
+        let r = self.db.reference(site);
+        let qualifier = if r.receiver == Expr::Unqualified {
+            CallQualifier::Implicit
+        } else if r.receiver.is_super() {
+            CallQualifier::Super
+        } else {
+            let ty = self.expr_ty_at(site.file, r.owner(), &r.receiver, r.at.start);
+            if ty.unknown() {
+                CallQualifier::Unknown
+            } else if ty.dims != 0
+                || ty.variance != Variance::Exact
+                || matches!(ty.identity, Identity::Capture | Identity::Intersection)
+            {
+                CallQualifier::NonClass
+            } else if matches!(ty.identity, Identity::Variable(_)) {
+                CallQualifier::Variable
+            } else {
+                CallQualifier::Class(ty.name, ty.args.iter().map(Ty::display).collect())
+            }
+        };
+        Some((caller, qualifier))
+    }
+}
 
 struct Search {
     target: SymbolId,
     owner: SymbolId,
     ancestors: HashMap<SymbolId, Ty>,
     roots: Vec<SymbolId>,
+    signatures: HashMap<(SymbolId, SymbolId), Option<SymbolId>>,
 }
 
-#[derive(Clone, Copy)]
 struct Matches {
     selected: bool,
-    parents: usize,
+    parents: Vec<SymbolId>,
 }
 
 impl Search {
@@ -36,9 +142,7 @@ impl Search {
         let name = &db.symbol(target).name;
         // createType(originalClass) supplies a raw substitutor. A
         // non-generic subclass can still fix an ancestor's arguments.
-        let mut original = resolver.declaration_type(owner);
-        original.args.clear();
-        for (class, view, _) in resolver.lineage(&original) {
+        for (class, view, _) in resolver.raw_lineage(owner) {
             budget.check()?;
             ancestors.insert(class, view);
             if class == owner {
@@ -71,6 +175,7 @@ impl Search {
             owner,
             ancestors,
             roots,
+            signatures: HashMap::new(),
         })
     }
 
@@ -80,7 +185,8 @@ impl Search {
             .roots
             .iter()
             .filter(|&&base| resolved == base || resolver.overrides(resolved, base))
-            .count();
+            .copied()
+            .collect();
         Matches { selected, parents }
     }
 
@@ -94,13 +200,13 @@ impl Search {
     }
 
     fn count(
-        &self,
+        &mut self,
         resolver: &mut Resolver<'_>,
         site: RefId,
         resolved: SymbolId,
-        hits: Matches,
+        hits: &Matches,
     ) -> usize {
-        if !hits.selected && hits.parents == 0 {
+        if !hits.selected && hits.parents.is_empty() {
             return 0;
         }
         let db = resolver.db;
@@ -147,14 +253,27 @@ impl Search {
         }
         // A type parameter is a class type in PSI. Its bounds allow a
         // member lookup but the original class is not assignable to T.
-        let secondary = hits.parents > 0
-            && (resolved == self.target
-                || self.roots.contains(&resolved)
-                || (!variable
-                    && qualifier
-                        .zip(receiver.as_ref())
-                        .is_none_or(|(id, ty)| self.accepts_original(id, ty))));
-        usize::from(hits.selected) + if secondary { hits.parents } else { 0 }
+        let mut count = usize::from(hits.selected);
+        if variable {
+            if resolved == self.target || self.roots.contains(&resolved) {
+                count += hits.parents.len();
+            }
+        } else if let Some((class, ty)) = qualifier.zip(receiver.as_ref())
+            && !self.accepts_original(class, ty)
+        {
+            for &root in &hits.parents {
+                let callee = *self
+                    .signatures
+                    .entry((class, root))
+                    .or_insert_with(|| resolver.first_signature(class, root));
+                if callee.is_none_or(|id| id == self.target || self.roots.contains(&id)) {
+                    count += 1;
+                }
+            }
+        } else {
+            count += hits.parents.len();
+        }
+        count
     }
 }
 
@@ -165,7 +284,7 @@ impl Resolver<'_> {
         owner: SymbolId,
         budget: &Budget,
     ) -> Result<Vec<(SymbolId, usize)>> {
-        let search = Search::new(self, target, owner, budget)?;
+        let mut search = Search::new(self, target, owner, budget)?;
         let db = self.db;
         let name = &db.symbol(target).name;
         let shared = self.common_bindings(name, budget)?;
@@ -187,7 +306,7 @@ impl Resolver<'_> {
                 continue;
             };
             let resolved = def.symbol;
-            let hits = *matches
+            let hits = matches
                 .entry(resolved)
                 .or_insert_with(|| search.matches(self, resolved));
             let count = search.count(self, site, resolved, hits);

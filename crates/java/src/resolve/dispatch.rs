@@ -1,6 +1,7 @@
 //! The call hierarchy includes virtual dispatch and implicit construction.
 //! Keep the direct site API separate so refactoring only sees precise bindings.
 mod incoming;
+pub use incoming::CallQualifier;
 mod presentation;
 use super::{Direction, Resolver};
 use crate::SymbolId;

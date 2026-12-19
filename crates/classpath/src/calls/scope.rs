@@ -15,6 +15,9 @@ const MAX_REFERENCES: usize = 8192;
 pub(super) struct Seed {
     primary: Option<u32>,
     parents: BTreeSet<u32>,
+    // A compiler or SDK extension may define supertypes outside the
+    // Java SE signature table. Keep the original declaration in scope.
+    contract_owners: BTreeSet<SymbolId>,
     constructors: BTreeSet<SymbolId>,
     refs: BTreeSet<RefId>,
     // SDK receivers do not require scanning a project compiler classpath.
@@ -83,6 +86,9 @@ impl Seed {
                 && needs_parents(root)
             {
                 seed.parents.insert(root.file);
+                if let Some(owner) = db.owner_type(root) {
+                    seed.contract_owners.insert(owner);
+                }
             }
             if direction == Direction::Outgoing
                 && root.file as usize >= project_files
@@ -264,7 +270,7 @@ impl Seed {
         let mut result = self.classes.clone();
         let mut r = Resolver::new(db);
         let mut constructors = self.constructors.clone();
-        let mut owners = BTreeSet::new();
+        let mut owners = self.contract_owners.clone();
         for &id in self.refs.iter().chain(&self.platform_refs) {
             budget.check()?;
             let site = db.reference(id);
@@ -281,15 +287,11 @@ impl Seed {
             if matches!(site.kind, UseKind::Call | UseKind::MethodRef)
                 && !result.contains("java.lang.Object")
                 && (ty.is_some() || site.receiver == Expr::Unqualified)
-                && let Some(object) =
-                    rivo_java_se::generics::class("java.lang.Object", db.release(id.file))
-                && object.methods(&site.name).any(|method| {
-                    !method.is_static
-                        && (site.kind == UseKind::MethodRef
-                            || method
-                                .signature()
-                                .is_some_and(|s| s.inputs.len() == site.args.len()))
-                })
+                && incoming::object_method(
+                    &site.name,
+                    (site.kind != UseKind::MethodRef).then_some(site.args.len()),
+                    db.release(id.file),
+                )
             {
                 result.insert("java.lang.Object".into());
             }

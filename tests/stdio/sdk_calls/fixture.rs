@@ -42,6 +42,7 @@ impl<'a> Sdk<'a> {
                 .arg("cf")
                 .arg(&temp)
                 .arg("sample")
+                .args(dir.join("java").is_dir().then_some("java"))
                 .status()?
                 .success()
         );
@@ -173,5 +174,43 @@ class Child extends Parent implements Other {{}}"
         self.archive(&out, "jre/lib/rt.jar")?;
         // Add the source-only tool after compiling the runtime classes.
         self.attach(name, "sourceOnly")
+    }
+}
+
+impl Sdk<'_> {
+    pub fn install_object(&self) -> Result<()> {
+        let src = self.work.join("source");
+        fs::create_dir_all(src.join("java/lang"))?;
+        fs::create_dir_all(src.join("sample"))?;
+        fs::write(
+            src.join("java/lang/Object.java"),
+            include_str!("../../fixtures/navigation/call-sdk-object/Object.java"),
+        )?;
+        fs::write(
+            src.join("sample/Aaa.java"),
+            include_str!("../../fixtures/navigation/call-sdk-object/Aaa.java"),
+        )?;
+        // Compile a minimal Java 8 boot class path. Loading these classes
+        // into the test JVM would not be permitted or required.
+        assert!(
+            Command::new(self.jdk.join("bin/javac"))
+                .current_dir(self.work)
+                .args([
+                    "-proc:none",
+                    "-source",
+                    "8",
+                    "-target",
+                    "8",
+                    "-Xlint:-options",
+                    "-d",
+                    ".",
+                    "source/java/lang/Object.java",
+                    "source/sample/Aaa.java"
+                ])
+                .status()?
+                .success()
+        );
+        self.archive(self.work, "jre/lib/rt.jar")?;
+        self.archive(&src, "src.zip")
     }
 }

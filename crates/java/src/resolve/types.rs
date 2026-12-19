@@ -501,8 +501,11 @@ impl Resolver<'_> {
             }
             level = next;
         }
+        // Java's hierarchy of method signatures also includes Object for
+        // interfaces. Ordinary lookup exposes its public members separately.
         if let Some((first, _, _)) = out.first()
-            && self.db.symbol(*first).kind != rivo_syntax::Kind::Interface
+            && (self.db.symbol(*first).kind != rivo_syntax::Kind::Interface
+                || SIGNATURE && self.db.unit(first.file).lang == Lang::Java)
             && out.len() < 64
             && let [object] = self.db.types_named("java.lang.Object")
             && !out.iter().any(|(c, _, _)| *c == *object)
