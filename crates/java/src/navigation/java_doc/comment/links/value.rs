@@ -1,6 +1,7 @@
-//! Evaluate Javadoc value tags without executing Java. The expression
-//! being evaluated is the field's initializer. Only references *inside*
-//! it need to name constant variables.
+//! Java constant expressions for Javadoc values and annotation references.
+//! Javadoc can request a field initializer directly. A variable reference
+//! always requires a constant variable, including the first reference in
+//! an annotation. Neither path runs application code.
 use super::{Doc, Field, Kind, Link, SymbolId};
 mod numeric;
 use crate::{Resolver, documentation::DocLibrary};
@@ -40,14 +41,10 @@ impl Value {
 
     fn literal(text: &str) -> Option<Self> {
         if text.starts_with('"') {
-            return Some(Self::Text(unquote(text, '"')?));
+            return Some(Self::Text(crate::java_string_literal(text)?));
         }
         if text.starts_with('\'') {
-            let chars = unquote(text, '\'')?;
-            if chars.encode_utf16().count() != 1 {
-                return None;
-            }
-            return Some(Self::Char(chars.chars().next()?));
+            return Some(Self::Char(crate::literal::java_character_literal(text)?));
         }
         if let Ok(value) = text.parse::<bool>() {
             return Some(Self::Bool(value));
@@ -151,55 +148,25 @@ impl Value {
     }
 }
 
-fn unquote(text: &str, delimiter: char) -> Option<String> {
-    let body = text.strip_prefix(delimiter)?.strip_suffix(delimiter)?;
-    if body.starts_with("\"\"") && body.contains('\n') {
-        return None;
-    }
-    let mut utf16 = Vec::new();
-    let mut chars = body.encode_utf16().peekable();
-    while let Some(unit) = chars.next() {
-        if unit != 92 {
-            utf16.push(unit);
-            continue;
-        }
-        let code = char::from_u32(u32::from(chars.next()?))?;
-        utf16.push(match code {
-            'b' => 8,
-            't' => 9,
-            'n' => 10,
-            'f' => 12,
-            'r' => 13,
-            's' => 32,
-            '\'' | '"' | '\\' => code as u16,
-            'u' => {
-                while chars.next_if_eq(&(b'u' as u16)).is_some() {}
-                let mut value = 0;
-                for _ in 0..4 {
-                    value = value * 16 + char::from_u32(
-                        u32::from(chars.next()?)
-                    )?.to_digit(16)? as u16;
-                }
-                value
-            }
-            '0'..='7' => {
-                let mut value = code as u16 - 48;
-                for _ in 0..if value <= 3 { 2 } else { 1 } {
-                    let Some(n) = chars.next_if(|u| (48..=55).contains(u)) else { break; };
-                    value = value * 8 + n - 48;
-                }
-                value
-            }
-            _ => return None,
-        });
-    }
-    String::from_utf16(&utf16).ok()
+type BinaryLiteral<'a> = dyn Fn(&str, &str) -> Result<Option<String>> + 'a;
+
+#[derive(Clone, Copy)]
+enum Input<'a, 'db> {
+    Documentation {
+        doc: Option<&'a Doc<'db>>,
+        library: &'a dyn DocLibrary,
+    },
+    Source {
+        file: u32,
+        text: &'a str,
+        tree: &'a Tree,
+        binary: &'a BinaryLiteral<'a>,
+    },
 }
 
 struct Evaluation<'a, 'db> {
-    doc: Option<&'a Doc<'db>>,
+    input: Input<'a, 'db>,
     project: &'a Project,
-    library: &'a dyn DocLibrary,
     budget: &'a Budget,
     resolver: Resolver<'db>,
     remaining: usize,
@@ -207,6 +174,37 @@ struct Evaluation<'a, 'db> {
 }
 
 impl Resolver<'_> {
+    /// Compute a variable's Java String constant. Enter through a reference
+    /// so finality and the declared type are checked even on the first hop.
+    /// Binary lookups use the caller's active compilation scope.
+    pub fn string_constant(
+        &self,
+        variable: SymbolId,
+        source: (u32, &str, &Tree),
+        project: &Project,
+        budget: &Budget,
+        binary: impl Fn(&str, &str) -> Result<Option<String>>,
+    ) -> Result<Option<String>> {
+        let (file, text, tree) = source;
+        let mut evaluation = Evaluation {
+            input: Input::Source {
+                file,
+                text,
+                tree,
+                binary: &binary,
+            },
+            project,
+            budget,
+            resolver: Resolver::new(self.db),
+            remaining: 256,
+            visited: Vec::new(),
+        };
+        Ok(match evaluation.field(variable, 1)? {
+            Some(Value::Text(value)) => Some(value),
+            _ => None,
+        })
+    }
+
     /// ValueDocTagInfo checks the initializer expression itself. References
     /// inside the initializer must still resolve to constant variables.
     pub fn doc_constant_initializer(
@@ -216,9 +214,8 @@ impl Resolver<'_> {
         library: &dyn DocLibrary,
         budget: &Budget) -> Result<bool> {
         let mut evaluation = Evaluation {
-            doc: None,
+            input: Input::Documentation { doc: None, library },
             project,
-            library,
             budget,
             resolver: Resolver::new(self.db),
             remaining: 256,
@@ -235,7 +232,8 @@ impl Evaluation<'_, '_> {
             return Ok(None);
         }
         let symbol = self.resolver.db.symbol(id);
-        if !matches!(symbol.kind, Kind::Field | Kind::Constant) {
+        let local = symbol.kind == Kind::Local && matches!(self.input, Input::Source { .. });
+        if !local && !matches!(symbol.kind, Kind::Field | Kind::Constant) {
             return Ok(None);
         }
         if depth > 0 {
@@ -257,7 +255,11 @@ impl Evaluation<'_, '_> {
             return Ok(value);
         }
         self.visited.push(id);
-        let result = if let Some(doc) = self.doc
+        let result = if let Input::Source { file, text, tree, .. } = self.input
+            && id.file == file
+        {
+            self.initializer(id, text, tree, depth)?
+        } else if let Input::Documentation { doc: Some(doc), .. } = self.input
             && id.file == doc.id.file
         {
             self.initializer(id, doc.text, doc.declaration_tree()?, depth)?
@@ -277,9 +279,14 @@ impl Evaluation<'_, '_> {
     }
 
     fn binary_field(&self, owner: &str, field: &str) -> Result<Option<Value>> {
-        Ok(self.library.declaration(owner)?.and_then(|class| {
-            class.fields.get(field)?.as_deref().and_then(Value::literal)
-        }))
+        match self.input {
+            Input::Documentation { library, .. } => Ok(library.declaration(owner)?.and_then(|class| {
+                class.fields.get(field)?.as_deref().and_then(Value::literal)
+            })),
+            Input::Source { binary, .. } => {
+                Ok(binary(owner, field)?.as_deref().and_then(Value::literal))
+            }
+        }
     }
 
     fn initializer(
@@ -338,10 +345,10 @@ impl Evaluation<'_, '_> {
                     // The local snapshot may have no ABI for this owner.
                     // The documentation catalog still provides compiled
                     // ConstantValue attributes without evaluating bytecode.
-                    if let Some(owner) = node.child_by_field_name("object")
-                        && let Some(class) = self
-                            .library
-                            .qualify(self.resolver.db.unit(file), &text[owner.byte_range()])
+                    if let Input::Documentation { library, .. } = self.input
+                        && let Some(owner) = node.child_by_field_name("object")
+                        && let Some(class) =
+                            library.qualify(self.resolver.db.unit(file), &text[owner.byte_range()])
                         && self.resolver.db.types_named(&class).is_empty()
                     {
                         return self
@@ -421,10 +428,16 @@ pub(in super::super) fn render(d: &Doc<'_>, text: &str) -> Result<Option<String>
         (None, text)
     };
     let mut evaluation = Evaluation {
-        doc: Some(d), project: d.project, library: d.library, budget: d.budget,
+        input: Input::Documentation {
+            doc: Some(d),
+            library: d.library,
+        },
+        project: d.project,
+        budget: d.budget,
         resolver: Resolver::new(d.db),
         remaining: 256,
-        visited: Vec::new() };
+        visited: Vec::new(),
+    };
     if reference.is_empty() {
         return Ok(evaluation.field(d.id, 0)?.and_then(|v| v.display(spec)));
     }

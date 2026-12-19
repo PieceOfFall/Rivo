@@ -416,7 +416,7 @@ impl Resolver<'_> {
         &self,
         file: u32,
         context: Option<u32>,
-        text: &str
+        text: &str,
     ) -> Option<SymbolId> {
         self.class(&self.ty(file, context, text, &Bindings::new()))
     }

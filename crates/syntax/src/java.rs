@@ -41,13 +41,13 @@ pub(crate) fn visit<'t>(
         "lambda_expression" => functional::visit(x, node, owner),
         "module_declaration" => {
             x.unit.module = Some(Box::new(crate::JavaModule {
-                name: field(node, "name").map_or_else(String::new, |n| module_name(x, n)),
+                name: field(node, "name").map_or_else(String::new, |n| qualified_name(x, n)),
                 ..Default::default()
             }));
         }
         "exports_module_directive" => {
             if let Some(name) = field(node, "package") {
-                let package = module_name(x, name);
+                let package = qualified_name(x, name);
                 if let Some(module) = &mut x.unit.module {
                     module.exports.insert(package);
                 }
@@ -60,7 +60,7 @@ pub(crate) fn visit<'t>(
             for name in node.named_children(&mut node.walk()).filter(|n| {
                 matches!(n.kind(), "identifier" | "scoped_identifier") && Some(*n) != provided
             }) {
-                let service = module_name(x, name);
+                let service = qualified_name(x, name);
                 if let Some(module) = &mut x.unit.module {
                     module.services.push(service);
                 }
@@ -352,13 +352,13 @@ fn annotation(x: &Extractor<'_>, node: Node<'_>) -> Option<Annotation> {
         .and_then(|s| s.strip_suffix(')'))
         .unwrap_or(args);
     Some(Annotation {
-        name: x.text(name).into(),
+        name: qualified_name(x, name),
         args: args.into(),
         at: x.at(node),
     })
 }
 
-fn module_name(x: &Extractor<'_>, node: Node<'_>) -> String {
+fn qualified_name(x: &Extractor<'_>, node: Node<'_>) -> String {
     let text = x.text(node);
     if !text.contains('/') && !text.contains(char::is_whitespace) {
         return text.to_owned();

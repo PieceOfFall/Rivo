@@ -90,14 +90,53 @@ impl CheckClasspath {
             return false;
         }
         let path = Path::new(db.path(other));
-        let Some(owner) = self.model.module_for(path) else { return false };
-        self.model.module_for(Path::new(db.path(file))).is_some_and(|m| std::ptr::eq(m, owner))
-            && owner.sources.iter().chain(&owner.tests)
+        let Some(owner) = self.model.module_for(path) else {
+            return false;
+        };
+        self.model
+            .module_for(Path::new(db.path(file)))
+            .is_some_and(|m| std::ptr::eq(m, owner))
+            && owner
+                .sources
+                .iter()
+                .chain(&owner.tests)
                 .any(|root| root == "." || path.starts_with(root))
     }
 
     pub fn contains_class(&self, fqn: &str) -> bool {
         self.active().is_some_and(|idx| idx.locate(fqn).is_some())
+    }
+
+    /// ConstantValue from the declaration visible to this source set.
+    /// Do not load a different class with the same name from allScope.
+    pub fn constant_literal(
+        &self,
+        owner: &str,
+        field: &str,
+        budget: &Budget,
+    ) -> Result<Option<String>> {
+        budget.check()?;
+        let Some(index) = self.active() else {
+            return Ok(None);
+        };
+        let Some(loc) = index.locate(owner).filter(|loc| loc.binary()) else {
+            return Ok(None);
+        };
+        let bytes = index.archives.content(&loc, budget)?;
+        let (_, members, details) = crate::classfile::view::parse(&bytes)?;
+        for (n, member) in members.iter().enumerate() {
+            if n.is_multiple_of(128) {
+                budget.check()?;
+            }
+            if member.name == field && !member.descriptor.starts_with('(') {
+                return Ok(details
+                    .members
+                    .get(n)
+                    .and_then(|info| info.constant)
+                    .and_then(|constant| details.doc_literal(constant, member.descriptor)));
+            }
+        }
+        Ok(None)
     }
 
     /// Lazily prove via JVMS §6 bytecode analysis (`NonNullInAnalysis`) whether

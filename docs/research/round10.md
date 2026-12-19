@@ -539,3 +539,23 @@ Linux 原工作区的 vs1 在 visapi、visplain、visdetail、visopts 四组的 
 Linux 上最后一次相关测试为 21 项通过、1 项失败。将三种声明组合后，[@interface 中直接声明 record 的输入](../../tests/fixtures/inspections/visibility/annotation-member/Surface.java) 出现语法树错误，文件检查停在语法诊断。REA 读取的 DeclarationParser（9cc2d0078c8e）第 209–210、262–281、409–419 行在 ANNOTATION_INTERFACE 上下文也识别 record。对照 [tree-sitter-java 0.23.5 的 annotation_type_body](https://github.com/tree-sitter/tree-sitter-java/blob/v0.23.5/grammar.js#L1039-L1051)，成员候选缺 record_declaration，而 interface_body 含此项。
 
 [组合输入和原始九个断言](https://github.com/PieceOfFall/Rivo/commit/67f6e548550868a5efce74e8e0b88057781d7e09) 保留在中间提交。对应测试名为 annotation_methods_and_final_types_match_their_psi_modifiers。第 3、4、5、6、10、14、16 行期望模块未导出，第 11、15 行期望普通可见性告警。前三类声明单独出现时可由 Headers.java、Kind.java 和 Records.java 复核。当前检查用例把记录放入独立文件并逐项保留这九处签名断言，不能据此认定组合输入已通过。语法层差异需要独立处理，检查器不跳过语法错误。
+
+### 抑制规则的共用入口和验证边界
+
+用同一构建的社区源码继续核对实现。[AnnotationUtil](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-psi-api/src/com/intellij/codeInsight/AnnotationUtil.java#L121-L165) 按完整限定名取第一处匹配，[PsiAnnotationImpl](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-psi-impl/src/com/intellij/psi/impl/source/tree/java/PsiAnnotationImpl.java#L92-L112) 同时核对短名和限定名。[PsiJavaCodeReferenceElementImpl](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-psi-impl/src/com/intellij/psi/impl/source/PsiJavaCodeReferenceElementImpl.java#L345-L388) 按限定符和解析目标拼装规范名称。源码中限定名之间的注释与空白不属于名称。[PsiLocalVariableImpl](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-psi-impl/src/com/intellij/psi/impl/source/tree/java/PsiLocalVariableImpl.java#L158-L169) 和字段一样检查 final 和类型。
+
+[PsiLiteralExpressionImpl](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-psi-impl/src/com/intellij/psi/impl/source/tree/java/PsiLiteralExpressionImpl.java#L114-L130) 先按字面量种类取内容。[BasicLiteralUtil](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-frontback-psi-api/src/com/intellij/psi/BasicLiteralUtil.java#L50-L102) 和 [PsiLiteralUtil](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-psi-api/src/com/intellij/psi/util/PsiLiteralUtil.java#L463-L500) 处理文本块的首行、缩进和尾空白，随后 [CodeInsightUtilCore](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/platform/core-impl/src/com/intellij/codeInsight/CodeInsightUtilCore.java#L123-L295) 处理转义，包括八进制、Unicode 和续行。直接在注解上写两个相加的字符串时，外层仍是表达式。
+
+Rivo 在构造每个 Java 文件的检查上下文时收集声明范围，按声明标识缓存引用到的常量值。库字段只从当前编译范围读取 ConstantValue，字段说明与注解引用复用相同的求值和字面量解析逻辑。行注释按最近语句回查，声明规则按覆盖范围检查。早期过滤与最终诊断使用相同的范围和 ID。Kotlin 的前一行匹配逻辑不变。没有在运行时引入 Java 进程。
+
+**复测状态** 以上后续改动尚未在恢复后的仓库用 Rust 执行。独立读取 0.23.5 的词法和语法表，28 份常规输入有可接受的解析路径。根据声明签名的节点类别、范围、UTF-16 截断和访问顺序，40 组 180 处预期位置均可在树中定位。组合样例在第 13 行第 17 列的参数类型前已无可用路径。此静态检查未运行 Rust 解析器、解析类型绑定或判定是否抑制，不计作工具命中数。恢复后先运行以下命令，再重复同一批项目和请求。
+
+```sh
+cargo test --locked -p rivo-java literal::tests
+cargo test --locked -p rivo-inspect suppression
+cargo test --locked -p rivo-engine --test analysis java_inspections
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --release --locked --bin rivo
+```
