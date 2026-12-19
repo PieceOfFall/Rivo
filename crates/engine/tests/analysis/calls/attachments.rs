@@ -145,6 +145,9 @@ async fn signatures_from_the_compiler_navigate_to_attached_methods_only_when_pre
             );
         }
         assert_eq!(overrides.lines().count(), 5, "{overrides}");
+        // A class already required for Leaf's hierarchy is also in the
+        // archive member index. This is one declaration, not two sites.
+        assert!(!overrides.contains(" usages,"), "{overrides}");
         assert_eq!(overrides.contains(".class"), !attached, "{overrides}");
     }
     Ok(())

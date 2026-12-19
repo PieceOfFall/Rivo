@@ -16,6 +16,7 @@ const MAX_SUPERTYPES: usize = 512;
 
 #[derive(Clone)]
 pub(super) struct LibMethod {
+    pub binding: Option<SymbolId>,
     pub owner_jvm: String,
     pub name: String,
     pub erased_params: Vec<String>,
@@ -58,6 +59,7 @@ pub(super) fn target_from_symbol(
         })
         .collect();
     Some(LibMethod {
+        binding: Some(id),
         owner_jvm,
         name: method.name.clone(),
         erased_params: erased,
@@ -68,6 +70,7 @@ pub(super) fn target_from_symbol(
 pub(super) fn search(
     catalog: &Catalog,
     project: &Project,
+    db: &Snapshot,
     target: &LibMethod,
     store: &mut Vec<LibMethod>,
     budget: &Budget,
@@ -172,6 +175,21 @@ pub(super) fn search(
                 &owner_display,
                 budget,
             )?;
+            // Resolving the project's parent classes may have loaded this
+            // declaration already. Bind by binary location and descriptor
+            // before mapping the node to its optional source attachment.
+            let binary_path = format!("{}!/{entry}", relative(project.root(), &root.path));
+            let binding = db.file(&binary_path).ok().and_then(|file| {
+                let unit = db.unit(file);
+                unit.binary_methods.iter().find_map(|m| {
+                    (m.descriptor.as_ref() == descriptor
+                        && unit.symbols[m.local as usize].name == target.name)
+                        .then_some(SymbolId {
+                            file,
+                            local: m.local,
+                        })
+                })
+            });
             let file_path = match mirror {
                 Some(mirror) => {
                     expanded += mirror.file.bytes as usize;
@@ -186,8 +204,9 @@ pub(super) fn search(
                 }
                 None => None,
             }
-            .unwrap_or_else(|| format!("{}!/{entry}", relative(project.root(), &root.path)));
+            .unwrap_or(binary_path);
             let next_target = LibMethod {
+                binding,
                 owner_jvm: header.name.to_owned(),
                 name: target.name.clone(),
                 erased_params: cand_params,

@@ -320,3 +320,9 @@ CalleeMethodsTreeStructure.collectCallees 对主体所有子节点递归，再�
 首次修正后上面 135 个调用测试通过，完整回放仍有两处差异。路径正确，但显示名仍为 enter(int, String).First，使其排在 Second 后面。sortedForRendering 的 compareBy 字节码先比较 getDisplayName()，thenBy 再比较 getSignature()。父方法的参数属于路径，显示名仅为 First。增加严格的显示名称和顺序断言。
 
 复测 19 个局部、匿名和库测试通过，局部类 9/9、嵌套和重载 5/5、其他签名顺序 21/21、第二次跨库工程 15/15 完全相同。第一次录制仍有上述两个下钻请求因展开根不同而不一致，第一层路径和次数相同。
+
+## 依赖重写的身份
+
+合并后检查所有旧的调用录制，带源码和纯二进制依赖各有一条退步。对接口方法请求正向树，工程继承链需要提前加载的抽象中间类被算了两次。CalleeMethodsTreeStructure.buildChildren 先收集方法体调用，再遍历 OverridingMethodsSearch.search(...).findAll() 的集合，每个重写声明只贡献一次。此处的两种来源是同一个 classfile 上的同一个方法。补充计数断言后复现。按 classfile 路径、成员名和 JVM 描述符恢复已经加载的符号身份；保留不同声明仅显示名相同的累加。
+
+复测带附加源码 40/40 和纯二进制 40/40 再次与实录一致，含两组各自的预期错误。原有的不同声明同名测试仍通过。

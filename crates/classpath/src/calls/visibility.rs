@@ -68,6 +68,11 @@ impl<'a> Visibility<'a> {
 
 impl rivo_java::CallProvider for Visibility<'_> {
     fn external_key(&self, key: u32) -> CallKey {
+        if let Some(index) = key.checked_sub(super::library_overrides::LIB_KEY_BIT)
+            && let Some(id) = self.lib_targets.get(index as usize).and_then(|t| t.binding)
+        {
+            return CallKey::Symbol(id);
+        }
         self.sources
             .as_ref()
             .map_or(CallKey::External(key), |s| s.key(key))
@@ -150,6 +155,7 @@ impl rivo_java::CallProvider for Visibility<'_> {
             return library_overrides::search(
                 &catalog,
                 self.project,
+                db,
                 &target,
                 &mut self.lib_targets,
                 self.budget,
@@ -258,6 +264,7 @@ impl rivo_java::CallProvider for Visibility<'_> {
             let lib_calls = library_overrides::search(
                 &catalog,
                 self.project,
+                db,
                 &target,
                 &mut self.lib_targets,
                 self.budget,
