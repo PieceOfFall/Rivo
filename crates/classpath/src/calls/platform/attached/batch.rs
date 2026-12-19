@@ -1,10 +1,11 @@
-//! Parse a bounded window with at most one temporary helper. Drain in
+//! Parse a bounded window with at most three temporary helpers. Drain in
 //! archive order so symbol IDs, error selection, and semantic batch boundaries
 //! do not depend on which file happened to finish first.
 use super::{Document, Location, Origin};
 use anyhow::Result;
 use rivo_core::Budget;
 use rivo_java::Source;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const FILES: usize = 12;
 const BYTES: usize = 384 << 10;
@@ -14,6 +15,7 @@ pub(super) struct Batch<'a, F> {
     sink: F,
     items: Vec<(Document, Origin)>,
     bytes: usize,
+    threads: usize,
 }
 
 impl<'a, F: FnMut(&Location, Origin, Source) -> Result<()>> Batch<'a, F> {
@@ -23,6 +25,7 @@ impl<'a, F: FnMut(&Location, Origin, Source) -> Result<()>> Batch<'a, F> {
             sink,
             items: Vec::new(),
             bytes: 0,
+            threads: std::thread::available_parallelism().map_or(1, |n| n.get().min(4)),
         }
     }
 
@@ -39,7 +42,7 @@ impl<'a, F: FnMut(&Location, Origin, Source) -> Result<()>> Batch<'a, F> {
     fn flush(&mut self) -> Result<()> {
         let budget = self.budget;
         budget.check()?;
-        if self.items.len() < 2 || self.bytes < 32 << 10 {
+        if self.threads == 1 || self.items.len() < 2 || self.bytes < 32 << 10 {
             for (doc, origin) in self.items.drain(..) {
                 (self.sink)(&doc.location, origin, doc.parse(budget)?)?;
             }
@@ -55,35 +58,50 @@ impl<'a, F: FnMut(&Location, Origin, Source) -> Result<()>> Batch<'a, F> {
     }
 
     fn parse_split(&self) -> Result<Vec<Result<Source>>> {
-        // Balance by source bytes. A single large SDK file can dwarf its
-        // neighbours, so splitting by file count often leaves one side idle.
-        let mut bytes = 0;
-        let at = (1..self.items.len())
-            .min_by_key(|&i| {
-                bytes += self.items[i - 1].0.text.len();
-                self.bytes.abs_diff(2 * bytes)
-            })
-            .expect("at least two documents");
-        let (left, right) = self.items.split_at(at);
+        // The largest compilation units can dwarf their neighbours. Start
+        // those first, then let each parser take the next unclaimed file.
+        let mut order: Vec<_> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, (d, _))| (i, d))
+            .collect();
+        order.sort_unstable_by_key(|(_, d)| std::cmp::Reverse(d.text.len()));
+        let threads = self
+            .threads
+            .min(order.len())
+            .min(self.bytes.div_ceil(80 << 10).max(2));
+        let next = AtomicUsize::new(0);
         let budget = self.budget;
-        let parse = |items: &[(Document, Origin)]| {
-            items
-                .iter()
-                .map(|(doc, _)| doc.parse(budget))
-                .collect::<Vec<_>>()
+        let parse = || {
+            let mut results = Vec::new();
+            while let Some(&(i, doc)) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
+                results.push((i, doc.parse(budget)));
+            }
+            results
         };
         std::thread::scope(|scope| {
-            let worker = std::thread::Builder::new()
-                .name("rivo-sdk-parse".into())
-                .spawn_scoped(scope, || parse(right));
-            let mut sources = parse(left);
-            sources.extend(match worker {
-                Ok(handle) => handle
-                    .join()
-                    .map_err(|_| anyhow::anyhow!("SDK parser failed"))?,
-                Err(_) => parse(right),
-            });
-            Ok(sources)
+            let mut workers = Vec::new();
+            for _ in 1..threads {
+                let Ok(worker) = std::thread::Builder::new()
+                    .name("rivo-sdk-parse".into())
+                    .spawn_scoped(scope, &parse)
+                else {
+                    // Existing workers and this thread drain the same queue.
+                    break;
+                };
+                workers.push(worker);
+            }
+            let mut sources = parse();
+            for worker in workers {
+                sources.extend(
+                    worker
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("SDK parser failed"))?,
+                );
+            }
+            sources.sort_unstable_by_key(|(index, _)| *index);
+            Ok(sources.into_iter().map(|(_, source)| source).collect())
         })
     }
 
