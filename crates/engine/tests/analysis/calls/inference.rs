@@ -239,6 +239,40 @@ async fn argument_inference_projects_onto_the_declared_supertype_before_binding_
 }
 
 #[tokio::test]
+async fn generic_ancestors_keep_distinct_arguments_and_follow_edits_in_another_file() -> Result<()>
+{
+    let (root, e) = project("typechains", "TypeChains.java")?;
+    let path = root.path().join("TypeChains.java");
+    let original = fs::read_to_string(&path)?;
+    fs::write(
+        root.path().join("User.java"),
+        r#"package check;
+import check.TypeChains.*;
+import static check.TypeChains.one;
+class User {
+    void through(Items<First> items){one(items).touch();}
+    void other(Items<Second> items){one(items).touch();}
+}"#,
+    )?;
+    for (parameter, owner) in [("I", "First"), ("Second", "Second"), ("I", "First")] {
+        fs::write(
+            &path,
+            original.replace("Iterable<I>", &format!("Iterable<{parameter}>")),
+        )?;
+        for (method, expected) in [("through", owner), ("other", "Second"), ("through", owner)] {
+            let query = format!("check.User.{method}");
+            let tree = calls(&e, &query, OUT, json!({"depth":1})).await?;
+            assert!(
+                tree.contains(&format!("TypeChains.{expected}.touch(")),
+                "{tree}"
+            );
+            assert_eq!(tree.matches(".touch(").count(), 1, "{tree}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn on_demand_imports_merge_the_same_type_but_keep_distinct_owners_ambiguous() -> Result<()> {
     let root = tempfile::tempdir()?;
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

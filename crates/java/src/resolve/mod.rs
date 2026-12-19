@@ -90,6 +90,7 @@ pub(crate) struct ResolutionCache {
     exceptions: exceptions::ExceptionCache,
     contracts: arity::ArityCache,
     names: types::qualification::Cache,
+    members: members::Cache,
 }
 
 pub struct Resolver<'a> {

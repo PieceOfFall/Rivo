@@ -4,14 +4,75 @@ use super::{
     specificity::Candidate,
 };
 use crate::SymbolId;
+use parking_lot::Mutex;
 use rivo_syntax::{Kind, Reference, UseKind};
+use std::{collections::HashMap, sync::Arc};
+
+type Hierarchy = Arc<[(SymbolId, Ty, u32)]>;
+
+/// Scoped to one immutable snapshot. The full receiver identifies the
+/// substituted hierarchy, including raw types, captures and enclosing types.
+#[derive(Default)]
+pub(super) struct Cache(Mutex<Entries>);
+
+#[derive(Default)]
+struct Entries {
+    chains: HashMap<Ty, Hierarchy>,
+    bytes: usize,
+}
+
+fn type_storage(ty: &Ty) -> usize {
+    size_of::<Ty>()
+        + ty.name.len()
+        + ty.enclosing.as_deref().map_or(0, type_storage)
+        + ty.args.iter().map(type_storage).sum::<usize>()
+}
 
 impl Resolver<'_> {
+    fn member_hierarchy(&self, receiver: &Ty) -> Hierarchy {
+        const MAX_CHAINS: usize = 1024;
+        const MAX_BYTES: usize = 2 << 20;
+        // A caller-specific catalog can change which imports are visible.
+        // Signature traversal also has distinct variable and Object rules.
+        if self.catalog.is_some() || receiver.dims > 0 || receiver.unknown() {
+            return self.lineage(receiver).into();
+        }
+        let cache = &self.db.resolution.members.0;
+        {
+            let entries = cache.lock();
+            if let Some(chain) = entries.chains.get(receiver) {
+                return chain.clone();
+            }
+        }
+        let chain: Hierarchy = self.lineage(receiver).into();
+        if chain.is_empty()
+            || chain
+                .iter()
+                .any(|(id, _, _)| self.db.symbol(*id).is_anonymous())
+        {
+            return chain;
+        }
+        let bytes = type_storage(receiver)
+            + chain
+                .iter()
+                .map(|(_, ty, _)| type_storage(ty) + size_of::<SymbolId>() + size_of::<u32>())
+                .sum::<usize>();
+        let mut entries = cache.lock();
+        if entries.chains.len() < MAX_CHAINS
+            && entries.bytes + bytes <= MAX_BYTES
+            && !entries.chains.contains_key(receiver)
+        {
+            entries.bytes += bytes;
+            entries.chains.insert(receiver.clone(), chain.clone());
+        }
+        chain
+    }
+
     pub(super) fn member(&self, file: u32, receiver: &Ty, r: &Reference, args: &[Ty]) -> Resolved {
         let mut candidates = Vec::new();
         let release = self.db.release(file);
         let mut synthetic = None;
-        let mut hierarchy = self.lineage(receiver);
+        let hierarchy = self.member_hierarchy(receiver);
         // Interfaces and the synthetic array class expose the public
         // instance methods of Object without an explicit superclass in
         // the source. Do not make Object a declared parent of an interface
@@ -25,23 +86,24 @@ impl Resolver<'_> {
             && !hierarchy.iter().any(|(c, _, _)| c == object)
         {
             let level = hierarchy.last().map_or(1, |(_, _, d)| d + 1);
-            hierarchy.push((*object, Ty::named("Object"), level));
-            Some(*object)
+            Some((*object, Ty::named("Object"), level))
         } else {
             None
         };
-        for (class, ty, level) in hierarchy {
+        let implicit_owner = implicit.as_ref().map(|(id, _, _)| *id);
+        for &(class, ref ty, level) in hierarchy.iter().chain(implicit.iter()) {
             if r.kind == UseKind::New && level != 0 {
                 break;
             }
             let unit = self.db.unit(class.file);
-            let inherited = self.member_params(class, &ty);
+            let inherited = self.member_params(class, ty);
             for (local, s) in unit.symbols.iter().enumerate() {
                 if s.owner != Some(class.local)
                     || s.kind == Kind::Local
                     || (s.kind.is_type() && unit.is_local_type(local as u32))
                     || (level > 0 && s.has_flag("private"))
-                    || (implicit == Some(class) && (!s.has_flag("public") || s.has_flag("static")))
+                    || (implicit_owner == Some(class)
+                        && (!s.has_flag("public") || s.has_flag("static")))
                 {
                     continue;
                 }
@@ -54,7 +116,7 @@ impl Resolver<'_> {
                     && matches!(r.kind, UseKind::Call | UseKind::MethodRef)
                     && (!s.annotations.is_empty() || !self.db.symbol(class).annotations.is_empty())
                 {
-                    synthetic = self.lombok_accessor(id, &ty, r, args, &inherited);
+                    synthetic = self.lombok_accessor(id, ty, r, args, &inherited);
                 }
                 if s.name != r.name {
                     continue;
