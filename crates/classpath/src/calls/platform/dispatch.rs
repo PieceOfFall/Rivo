@@ -2,7 +2,7 @@
 //! Outgoing SDK nodes expose overrides. Compiled bodies are searched only
 //! in reverse, in the same way as the IDE's reference index.
 mod receivers;
-use super::graph::{Graph, Method};
+use super::graph::{Graph, Lookup, LookupMode, Method};
 use anyhow::Result;
 use rivo_core::Budget;
 use rivo_java::Direction;
@@ -136,6 +136,44 @@ impl Graph {
         Ok(())
     }
 
+    fn handle_target(
+        &self,
+        site: &Lookup,
+        is_static: bool,
+        budget: &Budget,
+    ) -> Result<Option<Method>> {
+        let mut queue = VecDeque::from([site.owner]);
+        let mut visited = HashSet::from([site.owner]);
+        let mut unique = None;
+        let mut multiple = false;
+        while let Some(owner) = queue.pop_front() {
+            budget.check()?;
+            for &id in self.declared(owner, site.name) {
+                let method = self.methods[id as usize];
+                if (method.flags & 8 != 0) != is_static {
+                    continue;
+                }
+                if site.signature.is_none_or(|s| method.descriptor == s) {
+                    return Ok(Some(method));
+                }
+                multiple |= unique.replace(method).is_some();
+            }
+            if let Some(class) = self.class(owner) {
+                for &parent in &class.parents {
+                    if visited.insert(parent) {
+                        if visited.len() > 128 {
+                            return Ok(None);
+                        }
+                        queue.push_back(parent);
+                    }
+                }
+            }
+        }
+        // With one candidate the Java reference provider does not need to
+        // disambiguate via the method type, even for an invalid invocation.
+        Ok(if multiple { None } else { unique })
+    }
+
     pub(super) fn references(
         &self,
         target: Method,
@@ -149,10 +187,19 @@ impl Graph {
             if i % 256 == 0 {
                 budget.check()?;
             }
-            if site.owner == target.owner
-                && (site.declared || target.flags & 1 != 0)
-                && self.text(site.parameters) == parameters
-            {
+            let matches = match site.mode {
+                LookupMode::Handle { is_static } => self
+                    .handle_target(site, is_static, budget)?
+                    .is_some_and(|selected| {
+                        selected.owner == target.owner && selected.descriptor == target.descriptor
+                    }),
+                LookupMode::Public | LookupMode::Declared => {
+                    site.owner == target.owner
+                        && (matches!(site.mode, LookupMode::Declared) || target.flags & 1 != 0)
+                        && site.signature.is_some_and(|s| self.text(s) == parameters)
+                }
+            };
+            if matches {
                 add(site.caller)?;
             }
         }

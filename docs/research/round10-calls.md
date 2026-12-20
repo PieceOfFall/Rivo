@@ -54,4 +54,6 @@ Java 插件要求工厂属于 java.lang.invoke.MethodHandles.Lookup，方法名�
 
 ### SDK 端的验证
 
-Temurin 21.0.13.1 的 ObjectMethods.java 第 92 至 97 行对应类初始化器中三个 Lookup.findVirtual 调用。javap 核对常量池中的声明类型、方法名和 MethodType.methodType 的描述符。SDK 索引原有的反射引用只记录 Class.getMethod 和 getDeclaredMethod，无法产生这三个引用。另加公开引擎测试，检查覆盖 Object 方法能找到该类一次，无关重载不能找到它。保持查找方法和实际调用分开。
+Temurin 21.0.13.1 的 ObjectMethods.java 第 92 至 97 行对应类初始化器中三个 Lookup.findVirtual 调用。javap 核对常量池中的声明类型、方法名和 MethodType 工厂的描述符。SDK 索引原有的反射引用只记录 Class.getMethod 和 getDeclaredMethod，无法产生这三个引用。另加公开引擎测试，检查覆盖 Object 方法能找到该类一次，无关重载不能找到它。保持查找方法和实际调用分开。
+
+进一步逐条核对发现，两个 findVirtual 的第三个实参用 methodType，hashCode 的实参却是 fromMethodDescriptorString。初版跟踪中，前者可读，后者在偏移 179 返回空。JavaReflectionReferenceUtil 的 SIGNATURE_MAPPER 不会执行这个工厂或解释其字符串。新录的重载和非重载对照确认，不论描述符内容是否碰巧匹配某个重载，该表达式的签名都不可知，IDEA 保留第一项。解析 SDK 时只静态验证被调类、方法描述符、操作数及控制流，区分未识别签名和根本没有引用。SDK 索引版本同步更新。复测 SDK 的覆盖及同名重载成功，方法句柄、常规反射和重命名相关用例 10/10。

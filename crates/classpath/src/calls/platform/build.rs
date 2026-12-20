@@ -3,7 +3,7 @@
 //! to the overriding method actually invoked by the compiler's adapter.
 mod archives;
 mod lambdas;
-use super::graph::{Class, Graph, Invocation, Lookup, Method};
+use super::graph::{Class, Graph, Invocation, Lookup, LookupMode, Method};
 use super::words::Words;
 use crate::{
     classfile::{code::Instructions, reflection, view},
@@ -156,7 +156,7 @@ impl Builder {
                     && reflection::is_lookup(class, member, target)
                     && let Some(input) =
                         literals.get_or_insert_with(|| reflection::Literals::read(code))
-                    && let Some(lookup) = input.target(pc, header.name, &details)
+                    && let Some(lookup) = input.target(pc, header.name, member, &details)
                 {
                     ensure!(
                         self.graph.lookups.len() < 65_536,
@@ -166,8 +166,18 @@ impl Builder {
                         caller: caller as u32,
                         owner: self.words.intern(&lookup.owner)?,
                         name: self.words.intern(lookup.name)?,
-                        parameters: self.words.intern(&lookup.parameters)?,
-                        declared: member == "getDeclaredMethod",
+                        signature: lookup
+                            .signature
+                            .as_deref()
+                            .map(|sig| self.words.intern(sig))
+                            .transpose()?,
+                        mode: match member {
+                            "getDeclaredMethod" => LookupMode::Declared,
+                            "getMethod" => LookupMode::Public,
+                            _ => LookupMode::Handle {
+                                is_static: member == "findStatic",
+                            },
+                        },
                     });
                 }
                 self.graph.calls.push(Invocation::new(

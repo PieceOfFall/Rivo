@@ -62,14 +62,21 @@ impl Invocation {
 }
 
 /// A reflective lookup references a declaration without invoking it.
-/// Its parameter array specifies exact erased types and no return type.
+/// Class lookups specify a parameter list, handles a full JVM descriptor.
 #[derive(Serialize, Deserialize)]
 pub(super) struct Lookup {
     pub caller: u32,
     pub owner: u32,
     pub name: u32,
-    pub parameters: u32,
-    pub declared: bool,
+    pub signature: Option<u32>,
+    pub mode: LookupMode,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(super) enum LookupMode {
+    Public,
+    Declared,
+    Handle { is_static: bool },
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -125,10 +132,9 @@ impl Graph {
             && self.methods.len() <= 850_000
             && self.calls.len() <= 3_000_000
             && self.lookups.len() <= 65_536
-            && self
-                .lookups
-                .iter()
-                .all(|i| method(i.caller) && word(i.owner) && word(i.name) && word(i.parameters))
+            && self.lookups.iter().all(|i| {
+                method(i.caller) && word(i.owner) && word(i.name) && i.signature.is_none_or(word)
+            })
             && self.ordered.len() == self.words.len()
             && self.ordered.iter().all(|&i| word(i))
             && self.declarations.len() == self.methods.len()

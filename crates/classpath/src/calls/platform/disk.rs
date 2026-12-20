@@ -29,7 +29,7 @@ impl File {
         file.limit = 8 << 20;
         let mut hasher = blake3::Hasher::new();
         hasher.update(file.revision.as_bytes());
-        hasher.update(b"source-bindings-v12");
+        hasher.update(b"source-bindings-v13");
         // Library order can affect name visibility, even when all
         // navigable origins are in the SDK sources.
         for root in archives {
@@ -49,7 +49,7 @@ impl File {
             .join("sdk-calls-v1")
             .join(id.as_str());
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"class-attributes-v12");
+        hasher.update(b"class-attributes-v14");
         for root in roots {
             hasher.update(root.path.as_os_str().as_encoded_bytes());
             hasher.update(&[0]);

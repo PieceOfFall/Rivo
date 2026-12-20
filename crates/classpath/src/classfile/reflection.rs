@@ -1,4 +1,4 @@
-//! Recognize javac's literal Class.get[Declared]Method call sites without
+//! Recognize javac's literal Class and MethodHandles.Lookup references without
 //! evaluating user code, dynamic constants or computed strings.
 #[cfg(test)]
 mod tests;
@@ -10,15 +10,28 @@ const MAX_PARAMS: usize = 32;
 type Op = (u16, u8, u16);
 
 pub(crate) fn is_lookup(owner: &str, name: &str, descriptor: &str) -> bool {
-    owner == "java/lang/Class"
-        && matches!(name, "getMethod" | "getDeclaredMethod")
-        && descriptor == "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;"
+    match (owner, name) {
+        ("java/lang/Class", "getMethod" | "getDeclaredMethod") => {
+            descriptor == "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;"
+        }
+        ("java/lang/invoke/MethodHandles$Lookup", "findVirtual" | "findStatic") => {
+            descriptor
+                == "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;"
+        }
+        ("java/lang/invoke/MethodHandles$Lookup", "findSpecial") => {
+            descriptor
+                == "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/Class;)Ljava/lang/invoke/MethodHandle;"
+        }
+        _ => false,
+    }
 }
 
 pub(crate) struct Target<'a> {
     pub owner: String,
     pub name: &'a str,
-    pub parameters: String,
+    // A handle can refer to a named method even without a signature
+    // recognized by the Java reference provider.
+    pub signature: Option<String>,
 }
 
 /// Created only for methods containing a lookup. Validate instruction
@@ -48,7 +61,13 @@ impl Literals {
         Some(Self { ops, jumps })
     }
 
-    pub fn target<'a>(&self, pc: u16, owner: &str, pool: &Details<'a>) -> Option<Target<'a>> {
+    pub fn target<'a>(
+        &self,
+        pc: u16,
+        owner: &str,
+        operation: &str,
+        pool: &Details<'a>,
+    ) -> Option<Target<'a>> {
         let end = self.ops.binary_search_by_key(&pc, |op| op.0).ok()?;
         let mut input = Input {
             pool,
@@ -56,26 +75,15 @@ impl Literals {
             ops: &self.ops[..end],
             legacy: 0,
         };
-        let mut args = Vec::new();
-        // Walk backwards through dup, index, class literal, aastore.
-        while input.ops.last()?.1 == 0x53 {
-            if args.len() >= MAX_PARAMS {
-                return None;
+        let signature = match operation {
+            "getMethod" | "getDeclaredMethod" => Some(input.class_array()?),
+            "findVirtual" | "findStatic" => input.method_type()?,
+            "findSpecial" => {
+                input.class()?;
+                input.method_type()?
             }
-            input.take()?;
-            let ty = input.class()?;
-            let index = integer(input.take()?)?;
-            if input.take()?.1 != 0x59 {
-                return None;
-            }
-            args.push((index, ty));
-        }
-        let (_, 0xbd, array) = input.take()? else {
-            return None;
+            _ => return None,
         };
-        if pool.class(array)? != "java/lang/Class" || integer(input.take()?)? != args.len() {
-            return None;
-        }
         let (_, 0x12 | 0x13, literal) = input.take()? else {
             return None;
         };
@@ -89,17 +97,10 @@ impl Literals {
         if incoming != input.legacy * 2 {
             return None;
         }
-        let mut parameters = String::new();
-        for (expected, (slot, ty)) in args.into_iter().rev().enumerate() {
-            if expected != slot || parameters.len() + ty.len() > u16::MAX as usize {
-                return None;
-            }
-            parameters.push_str(&ty);
-        }
         Some(Target {
             owner: receiver.strip_prefix('L')?.strip_suffix(';')?.to_owned(),
             name,
-            parameters,
+            signature,
         })
     }
 }
@@ -124,6 +125,91 @@ impl Input<'_, '_> {
         let (&op, rest) = self.ops.split_last()?;
         self.ops = rest;
         Some(op)
+    }
+
+    fn class_array(&mut self) -> Option<String> {
+        let mut args = Vec::new();
+        // Walk backwards through dup, index, class literal, aastore.
+        while self.ops.last()?.1 == 0x53 {
+            if args.len() >= MAX_PARAMS {
+                return None;
+            }
+            self.take()?;
+            let ty = self.class()?;
+            let index = integer(self.take()?)?;
+            if self.take()?.1 != 0x59 {
+                return None;
+            }
+            args.push((index, ty));
+        }
+        let (_, 0xbd, array) = self.take()? else {
+            return None;
+        };
+        if self.pool.class(array)? != "java/lang/Class" || integer(self.take()?)? != args.len() {
+            return None;
+        }
+        let mut parameters = String::new();
+        for (expected, (slot, ty)) in args.into_iter().rev().enumerate() {
+            if expected != slot || parameters.len() + ty.len() > u16::MAX as usize {
+                return None;
+            }
+            parameters.push_str(&ty);
+        }
+        Some(parameters)
+    }
+
+    // The JVM descriptor of MethodType.methodType determines which
+    // operand(s) are the first parameter, trailing varargs or return type.
+    // Do not read through arbitrary invokestatic calls with a similar stack.
+    fn method_type(&mut self) -> Option<Option<String>> {
+        let (_, 0xb8, method) = self.take()? else {
+            return None;
+        };
+        let ("java/lang/invoke/MethodType", name, signature) = self.pool.method(method)? else {
+            return None;
+        };
+        if name == "fromMethodDescriptorString"
+            && signature
+                == "(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljava/lang/invoke/MethodType;"
+        {
+            // The name reference exists, but JavaReflectionReferenceUtil
+            // does not evaluate runtime descriptor strings. Prove that both
+            // operands can be skipped without crossing a control-flow join.
+            let (_, 0x01 | 0x19 | 0x2a..=0x2d, _) = self.take()? else {
+                return None;
+            };
+            let (_, 0x12 | 0x13, literal) = self.take()? else {
+                return None;
+            };
+            self.pool.string(literal)?;
+            return Some(None);
+        }
+        if name != "methodType" {
+            return None;
+        }
+        let parameters = match signature {
+            "(Ljava/lang/Class;)Ljava/lang/invoke/MethodType;" => String::new(),
+            "(Ljava/lang/Class;Ljava/lang/Class;)Ljava/lang/invoke/MethodType;" => self.class()?,
+            "(Ljava/lang/Class;[Ljava/lang/Class;)Ljava/lang/invoke/MethodType;" => {
+                self.class_array()?
+            }
+            "(Ljava/lang/Class;Ljava/lang/Class;[Ljava/lang/Class;)Ljava/lang/invoke/MethodType;" =>
+            {
+                let tail = self.class_array()?;
+                self.class()? + &tail
+            }
+            _ => return None,
+        };
+        let result = if let Some(&(_, 0xb2, index)) = self.ops.last()
+            && self.pool.field(index)? == ("java/lang/Void", "TYPE", CLASS)
+        {
+            self.take()?;
+            "V".to_owned()
+        } else {
+            self.class()?
+        };
+        let full = format!("({parameters}){result}");
+        (full.len() <= u16::MAX as usize).then_some(Some(full))
     }
 
     /// Trace a Class-valued receiver only within the same straight-line
