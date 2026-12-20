@@ -20,4 +20,10 @@ public abstract class Bitwise {
     int multiple(int x) { return x & -1 & 0; }
     int sub(int x) { return (x ^ 0) & -1; }
     int local(int x) { final int none = 0; return x | none; }
+    int repeated(int x, int y) { return x|0|y|0; }
+    int barrier(int x, int y) { return (x | 0) | y; }
+    int change(int x, int y) { return x << 0 >> y; }
+    int right(int x, int y) { return x | y & -1; }
+    int grouped(int x, int y) { return x | (0 | y); }
+    int distanceChain(int x) { return x<<0<<1; }
 }

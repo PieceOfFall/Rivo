@@ -223,6 +223,12 @@ async fn literal_identity_complement_and_side_effect_rules() -> Result<()> {
             (20, 34),
             (21, 29),
             (21, 30),
+            (23, 41),
+            (24, 41),
+            (25, 39),
+            (26, 42),
+            (27, 45),
+            (28, 39),
         ],
         "{rows:?}"
     );
@@ -232,6 +238,12 @@ async fn literal_identity_complement_and_side_effect_rules() -> Result<()> {
         (10, "'x | ~x' can be replaced with '-1L'"),
         (12, "'~~x' can be replaced with 'x'"),
         (13, "'~(x - 1)' can be replaced with '-x'"),
+        (23, "'x|0|y|0' can be replaced with 'x|y|0'"),
+        (24, "'x | 0' can be replaced with 'x'"),
+        (25, "'x << 0' can be replaced with 'x'"),
+        (26, "'y & -1' can be replaced with 'y'"),
+        (27, "'0 | y' can be replaced with 'y'"),
+        (28, "'x<<0<<1' can be replaced with 'x<<1'"),
     ] {
         assert!(
             rows.iter().any(|p| p["inspectionId"] == BITS
