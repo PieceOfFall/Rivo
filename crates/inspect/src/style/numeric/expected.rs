@@ -90,23 +90,41 @@ impl Context<'_, '_> {
 
     fn operation(&mut self, mut group: Node<'_>, current: Node<'_>) -> Option<bool> {
         let operator = group.child_by_field_name("operator")?.kind();
+        if matches!(operator, "==" | "!=" | "<" | ">" | "<=" | ">=") {
+            return self.comparison(group, matches!(operator, "==" | "!="));
+        }
         while let Some(parent) = group.parent().filter(|p| same_operation(group, *p)) {
             group = parent;
         }
         if group.has_error() {
             return None;
         }
-        let field = |name: &str| group.child_by_field_name(name);
         match operator {
             "<<" | ">>" | ">>>" => Some(self.promoted(current, None)? == "long"),
-            "==" | "!=" | "<" | ">" | "<=" | ">=" => {
-                let left = field("left")?;
-                let right = field("right")?;
-                Some(self.promoted(left, Some(right))? == "long")
-            }
             "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" => Some(self.ty(group)? == "long"),
             _ => None,
         }
+    }
+
+    fn comparison(&mut self, mut group: Node<'_>, equality: bool) -> Option<bool> {
+        let left = group.child_by_field_name("left")?;
+        let right = group.child_by_field_name("right")?;
+        // A later operand of a flat equality can only expect boolean. For
+        // relational operators ExpectedTypeUtils requires exactly two operands.
+        if group.has_error() || same_operation(left, group) {
+            return None;
+        }
+        // The direct parent of either of the first two operands is the
+        // innermost comparison. Keep that pair, but require types for the
+        // remaining operands before asking for numeric promotion.
+        while let Some(parent) = group.parent().filter(|p| same_operation(group, *p)) {
+            if !equality || parent.has_error() {
+                return None;
+            }
+            self.ty(parent.child_by_field_name("right")?)?;
+            group = parent;
+        }
+        Some(self.promoted(left, Some(right))? == "long")
     }
 
     fn return_value(&mut self, mut scope: Node<'_>) -> Option<bool> {
