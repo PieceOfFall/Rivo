@@ -154,6 +154,9 @@
 * [HTML 标签恢复](swing-recovery.md)以 JBR 的内容模型与标签栈核查缺标签、表格、列表、未知元素和注释。
 * [JavaDoc 工厂与正文分派](javadoc-generation.md)核对客户端设置、项目 JDK、容器信息、十二种目标、源码判断和内部后处理。
 * [文档链接和锚点](javadoc-links.md)区分成员引用、HTML 三套签名、片段回退、索引不可用和 HTML 清理。
+* [行内引用和片段所有者](javadoc-reference.md)跟到限定名、参数化签名、父方法过滤、片段缓存、短名和参数标签。
+* [外部 JavaDoc 根和路径](javadoc-roots.md)沿模块、SDK、库到文档 JAR 的双向路径映射、扩展顺序和失效。
+* [外部正文提取](javadoc-external.md)核对异步候选循环、读取方式、强制锚点、编码重读、段落顺序与链接改写。
 
 ## 复核顺序
 
