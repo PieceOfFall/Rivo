@@ -97,6 +97,17 @@ python3 benchmarks/diagnostics.py fixtures/spring-framework --files 9302
 | yangzongzhuan/RuoYi-Vue | e7e155063cfd8d6993625835b5bd3910260cc981 | Service → Mapper → MyBatis XML |
 | yangzongzhuan/RuoYi-Vue · springboot2 | 5c8810b500b1c236f0e79d298324e268089fa480 | JDK 8 多模块构建、Mapper 重构和字节码 |
 | spring-projects/spring-framework | 0f5917c1f22796e71dfaba6b81f2afd563e2c64c | 大型 Gradle 多模块、索引 |
+| FasterXML/jackson-databind | b9f9caa8a70a604667a27472725bf513471400f6 | Java 17 模块、泛型继承、依赖源码和成员检查 |
+| google/guava | 8868c096cfdabbe38170b6e395369c315cfb72a1 | Java 8 源码、JDK 21 调用层次、重载、文档和注解 |
+| apache/commons-lang | 578572c9d3563645fc76b41e8aba68a58c9ea42c | Java 8 主源码和测试源码可见性、链式调用与检查项复核 |
+
+### 新工程的严格模式回放
+
+按[第十轮复核条件](research/round10.md#复现盲测)准备独立工程、配置 SDK 和有序依赖。固定源码提交、语言级别、IDEA 构建号、模块及索引状态。把缓存与录制文件放到工程外。第一次只根据源码生成请求，先完成 IDEA 录制，再看 Rivo 的结果。用差异指导过的样本随后计作回归。
+
+每份清单含 120 次文件检查、60 次符号查询与 30 次调用查询。文件诊断先逐条按原序比较，再以保留重复次数的多重集区分顺序差异、漏报与多报。对调用树另存完整分页，以核对第一次分页后才出现的候选、重复次数和调用位置。遇到异步缩进或不同检查器之间的顺序波动，保留首次结果并另测稳定值。
+
+功能修改先在同一参考版本上确认行为，再用 REA 核对具体的入口、条件和数据流，并为反例和相邻路径补公共接口测试。性能修改使用 [strict_replay.py](../benchmarks/strict_replay.py) 在两个发布版之间逐请求校验整个 MCP 返回对象。任何未声明的工具错误、超时、未分析或被截断的诊断都应终止该轮测量。
 
 单个功能先增加失败用例，再实现和验证。优先公共接口观察，不用替身返回固定的成功结果。
 

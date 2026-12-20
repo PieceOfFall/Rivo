@@ -498,3 +498,12 @@ LocalRefUseInfo.visitReferenceElement 第 773 行起独立注册嵌套的类引�
 JavaResolveScopeProvider 第 63–68 行以当前模块及 includeTests 创建查找范围，ModuleWithDependenciesScope.RootCalculator 第 181–222 行对 ModuleSourceOrderEntry 和 ModuleOrderEntry 都取 SOURCES。ModuleScopeUtil.getOrderEnumeratorForOptions 第 48–70 行从当前模块的 orderEntries 开始，按选项限制 productionOnly。Rivo 的 IDEA 模型以当前模块为队首，其他构建模型使用的 ProjectModel.transitive 在返回前移除起点。应在构造编译范围时加入起点，保留通用依赖查询的原有含义。主源码和测试源码必须各自覆盖同模块、私有成员和缺失声明。
 
 补齐编译范围后新增的 Maven、Gradle、普通目录对照均通过。连同引出问题的两项旧测试及依赖层次与文档检查，40 项通过。新增实录中的 17 条误报全部消失，保留 6 条正确错误。14 组共 57 个文件的 587 条 JavadocReference 内容和次序相同，快速文档 17/17 完全一致。
+
+## API 签名中的类型可见性
+
+取两组相同源码，一组带模块声明，另一组移除声明。再取两组相同的带模块声明的源码，分别启用默认配置和指定检查包可见成员的配置。Java 17 编译通过。34 个文件共 68 次请求，按 lint_files 的真实 inspectionId 分离目标规则。四组分别报告 54、47、42、6 处。
+
+- ClassEscapesItsScopeInspection（fd11dec28f82）第 49–102、179–206 行。短名为 ClassEscapesItsScope，getID 为 ClassEscapesDefinedScope。getExportingMember 只从类型元素或引用列表出发，穿过泛型参数、类型上界等结构，要求直接到达方法或字段。检查每个绑定到类的引用，排除类型形参、私有成员及私有外层。类型声明的继承列表、局部变量和注解本身不属于暴露签名。
+- 第 259–293 行。普通可见性只比较成员、直接包含类及目标类型各自的修饰符，要求前两者都严格大于目标。包含类需要限定名。包可见类的公开成员也可暴露私有类型，包可见外层的公开嵌套类不因此改变自身修饰符。接口成员和嵌套类要考虑隐含的 public。
+- 第 329–387 行。Java 9 起仅对显式导出本包的模块启用模块检查，包括限定导出。检查成员及其每层外类，要求 public 或非 final 容器的 protected。只对同一模块源码中的非 API 类型报告未导出，命中后跳过普通规则。JavaPsiModuleUtil.findDescriptorByModule 按测试源与正式源分别查找模块描述符，沿用模块入口检查的源根判定。
+- ProblemDescriptorUtil.extractHighlightedText（7cbd299b605c）取引用全文前 100 个 UTF-16 单元，过长加省略号，再折叠空白。内部类型参数的引用先于包含它的外部引用上报。InspectionProfileEntry 由短名称取得配置，JavaInspectionSuppressor 使用抑制 ID，JavaSuppressionUtil 第 238 行起只在 PsiStatement 上查找前置行注释，再查变量和文档宿主的注解。声明前的行注释和声明上的注解在实录中行为不同。

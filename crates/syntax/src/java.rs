@@ -39,7 +39,12 @@ pub(crate) fn visit<'t>(
             patterns.visit(x, node, owner, ancestors);
         }
         "lambda_expression" => functional::visit(x, node, owner),
-        "module_declaration" => x.unit.module = Some(Box::default()),
+        "module_declaration" => {
+            x.unit.module = Some(Box::new(crate::JavaModule {
+                name: field(node, "name").map_or_else(String::new, |n| module_name(x, n)),
+                ..Default::default()
+            }));
+        }
         "exports_module_directive" => {
             if let Some(name) = field(node, "package") {
                 let package = module_name(x, name);

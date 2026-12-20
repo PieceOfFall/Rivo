@@ -410,6 +410,17 @@ impl Resolver<'_> {
         })
     }
 
+    /// Class denoted by a type reference in the declaration's lexical
+    /// context. A type parameter does not denote its first upper bound.
+    pub fn referenced_class(
+        &self,
+        file: u32,
+        context: Option<u32>,
+        text: &str,
+    ) -> Option<SymbolId> {
+        self.class(&self.ty(file, context, text, &Bindings::new()))
+    }
+
     pub(super) fn class(&self, t: &Ty) -> Option<SymbolId> {
         if t.dims > 0 || matches!(t.identity, Identity::Intersection | Identity::Variable(_)) {
             return None;

@@ -30,6 +30,7 @@ mod unused_signatures;
 mod usage_cost;
 mod usage_search;
 mod varargs;
+mod visibility;
 
 fn workspace(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, Arc<Engine>)> {
     let root = tempfile::tempdir()?;
