@@ -327,9 +327,21 @@ class 页面 {
     assert_eq!(first.stats.parsed, cases.len());
     assert_eq!(second.stats.loaded, cases.len());
     for (path, lang, text) in cases {
-        let original = rivo_syntax::parse(lang, text, &budget)?;
+        let mut original = rivo_syntax::parse_project(lang, text, &budget)?;
         assert!(original.diagnostics.is_empty());
+        assert_eq!(
+            !original.java_fragments.is_empty(),
+            lang == rivo_syntax::Lang::Java
+        );
         let encoded = postcard::to_allocvec(&original)?;
+        // Only project snapshots carry inspection fragments. Verify the
+        // complete source view independently of that additional payload.
+        original.java_fragments = Box::default();
+        let plain = rivo_syntax::parse(lang, text, &budget)?;
+        assert_eq!(
+            postcard::to_allocvec(&original)?,
+            postcard::to_allocvec(&plain)?
+        );
         for snapshot in [&first, &second] {
             let unit = snapshot.unit(snapshot.file(path)?);
             assert_eq!(postcard::to_allocvec(unit)?, encoded);
