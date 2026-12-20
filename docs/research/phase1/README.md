@@ -239,6 +239,8 @@
 * [资源绑定、关闭和逃逸](resource-escape.md)核对相邻语句、finally、调用参数、循环与契约返回位置。
 * [契约如何指回调用表达式](contract-return-place.md)补全失败条件、互斥、隐式限定符和可变参数的返回位置。
 * [AutoCloseableResource 独有判断](auto-closeable.md)追构造、调用、构造器引用、Files 流、契约、Lombok 和方法排除。
+* [Java 特性和语言级别](java-features.md)按同版 88 个特性、37 个语言级别追可用性、预览与退出条件。
+* [局部检查可用性](local-gates.md)2,252 条局部声明的文件入口、特性要求和会话钩子。
 
 ## 复核顺序
 
