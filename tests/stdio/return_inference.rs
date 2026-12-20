@@ -388,3 +388,172 @@ fn delegation_names_are_merged_before_nullability_is_published() -> Result<()> {
     }
     Ok(())
 }
+
+const DEFAULTS: &str = include_str!("../fixtures/navigation/returns/Defaults.java");
+const MARKED_PACKAGE: &str =
+    include_str!("../fixtures/navigation/returns/jspecify/package-info.java");
+
+fn jspecify_project() -> Result<tempfile::TempDir> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("src/org/jspecify/annotations");
+    fs::create_dir_all(&path)?;
+    fs::write(
+        path.join("Nullable.java"),
+        include_str!("../fixtures/inspections/type_use/org/jspecify/annotations/Nullable.java"),
+    )?;
+    fs::write(
+        path.join("NullMarked.java"),
+        include_str!("../fixtures/navigation/returns/jspecify/NullMarked.java"),
+    )?;
+    fs::write(
+        path.join("NullUnmarked.java"),
+        include_str!("../fixtures/navigation/returns/jspecify/NullUnmarked.java"),
+    )?;
+    fs::create_dir_all(dir.path().join("src/defaults"))?;
+    fs::write(dir.path().join("src/defaults/Defaults.java"), DEFAULTS)?;
+    Ok(dir)
+}
+
+#[test]
+fn container_defaults_filter_inferred_annotations_and_contracts() -> Result<()> {
+    let dir = jspecify_project()?;
+    let path = "src/defaults/Defaults.java";
+    fs::write(
+        dir.path().join("src/defaults/package-info.java"),
+        MARKED_PACKAGE,
+    )?;
+    let mut client = Client::new(dir.path(), &[])?;
+    let pure = &["Contract(pure = true)"][..];
+    let expected: &[(&str, &[&str])] = &[
+        ("fixed", pure),
+        ("len", pure),
+        ("array", &["Contract(value = \"_ -> new\", pure = true)"]),
+        ("generic", &["Contract(\"_ -> param1\")"]),
+        ("genericInput", &[]),
+        ("genericArray", pure),
+        ("mayNull", pure),
+        ("optOut", pure),
+        ("maybe", pure),
+        ("optIn", pure),
+        ("explicit", pure),
+        (
+            "testGuard",
+            &["Contract(value = \"!null -> param1\", pure = true)"],
+        ),
+        ("child", pure),
+    ];
+    for (i, &(name, expected)) in expected.iter().enumerate() {
+        let doc = method_info(&mut client, 2 + i as i32, path, DEFAULTS, name)?;
+        assert_eq!(annotations(&doc), expected, "{doc}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_package_info_only_edit_recomputes_container_defaults() -> Result<()> {
+    let dir = jspecify_project()?;
+    let path = "src/defaults/Defaults.java";
+    let package = dir.path().join("src/defaults/package-info.java");
+    let comment = "/** @NullMarked */ package defaults;";
+    fs::write(&package, comment)?;
+    let mut client = Client::new(dir.path(), &[])?;
+    for (i, (header, inferred)) in [(comment, true), (MARKED_PACKAGE, false), (comment, true)]
+        .into_iter()
+        .enumerate()
+    {
+        if i != 0 {
+            fs::write(&package, header)?;
+        }
+        let doc = method_info(&mut client, i as i32 + 2, path, DEFAULTS, "fixed")?;
+        assert_eq!(doc.contains("_@NotNull_"), inferred, "{doc}");
+    }
+    Ok(())
+}
+
+#[test]
+fn override_inspections_resolve_the_annotation_in_the_package_descriptors_scope() -> Result<()> {
+    let dir = jspecify_project()?;
+    for (name, header) in [
+        (
+            "marked",
+            "@NullMarked package marked; import org.jspecify.annotations.NullMarked;",
+        ),
+        (
+            "fully",
+            "@org.jspecify.annotations.NullMarked package fully;",
+        ),
+        ("comment", "/** @NullMarked */ package comment;"),
+        ("other", "@NullMarked package other;"),
+        ("parent.child", "package parent.child;"),
+        (
+            "both",
+            "@NullMarked @NullUnmarked package both; import org.jspecify.annotations.*;",
+        ),
+        (
+            "loose",
+            "@NullUnmarked package loose; import org.jspecify.annotations.*;",
+        ),
+    ] {
+        let base = dir.path().join("src").join(name.replace('.', "/"));
+        fs::create_dir_all(&base)?;
+        fs::write(base.join("package-info.java"), header)?;
+        fs::write(
+            base.join("Service.java"),
+            format!(
+                "package {name};\npublic interface Service {{\n    String map(String input);\n}}\n"
+            ),
+        )?;
+        let package = format!("use{}", name.split('.').next().unwrap());
+        let adapter = dir.path().join("src").join(&package);
+        fs::create_dir_all(&adapter)?;
+        fs::write(
+            adapter.join("Adapter.java"),
+            format!(
+                "package {package};\n\npublic final class Adapter implements {name}.Service {{\n    @Override\n    public String map(String input) {{\n        return input.trim();\n    }}\n}}\n"
+            ),
+        )?;
+    }
+    fs::write(
+        dir.path().join("src/other/NullMarked.java"),
+        "package other; public @interface NullMarked {}",
+    )?;
+    fs::write(
+        dir.path().join("src/parent/package-info.java"),
+        "@org.jspecify.annotations.NullMarked package parent;",
+    )?;
+    let mut client = Client::new(dir.path(), &[])?;
+    for (i, name) in [
+        "marked", "fully", "comment", "other", "parent", "both", "loose",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = format!("src/use{name}/Adapter.java");
+        let reply = client.call(
+            2 + i as i32,
+            "get_file_problems",
+            json!({"filePath":path, "errorsOnly":false, "timeout":90000}),
+        )?;
+        assert_ne!(reply["isError"], true, "{reply}");
+        let errors = reply["structuredContent"]["errors"]
+            .as_array()
+            .expect("errors");
+        let found = errors
+            .iter()
+            .filter(|e| e["description"].as_str().unwrap().contains("overrides"))
+            .collect::<Vec<_>>();
+        if matches!(name, "marked" | "fully") {
+            assert_eq!(
+                found,
+                [&json!({
+                    "severity":"WARNING", "description":"Not annotated method overrides method annotated with @NullMarked",
+                    "line":5, "column":19, "lineContent":"    public String map(String input) {"
+                })],
+                "{path} {reply}"
+            );
+        } else {
+            assert!(found.is_empty(), "{path} {reply}");
+        }
+    }
+    Ok(())
+}

@@ -51,3 +51,13 @@ Linux x86_64 下通过同一 stdio 客户端发送第一个方法的查询，修
 对照文档时只比较原始 MCP 结果，不归一化空白或推断注解。新实现对 18 个 Flow、24 个 Mutation、10 个 Delegates、11 个 Branches 共 63 个请求逐个一致。8 项 stdio 回归及原有的 57 项引擎文档测试全部通过。Java 与 classpath 两个 crate 通过全目标 Clippy。保留之前的 buildStream 断言。6 个真实项目的 293 项符号查询从 245 项完全一致提升至 255 项，新增 Guava 5、Commons Lang 4、MyBatis 1，未丢失已有匹配。
 
 当前限制包括源码委托深度保护、Java SE 外部注解的覆盖面及字节码证明范围。后者使用项目所选 SDK 的实际二进制，按声明参数类型及构造器描述符查询。每次证明有 24 个类、4 MiB 和 4,096 条指令的上限。未识别的副作用、复杂控制流中的接收者身份、无 Code 属性和缺少目标时不证明纯度。完整的静态效果方程求解和所有第三方库方法尚未覆盖。
+
+## 包、模块、类型和方法的默认空值约束
+
+IU-263.8311.190 使用 jspecify 1.0.0。通过 REA 提取同一安装的 NullableNotNullManager、NullableNotNullManagerImpl、JavaPsiAnnotationUtil 和 NullableStuffInspectionBase，核对下面的决策顺序。
+
+- [JSpecifyAnnotationSupport](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-impl/src/com/intellij/codeInsight/annoPackages/JSpecifyAnnotationSupport.java#L41-L74) 按注解限定名区分 NullMarked 和 NullUnmarked。同一位置两者抵消，单独的 NullUnmarked 表示明确的 UNKNOWN。父包、局部变量和类型参数引用有单独的适用范围。
+- NullableNotNullManager 的容器查找从声明向外。在同一模块中，JavaPsiAnnotationUtil.processPackageAnnotations 优先访问当前文件夹的 package-info.java，再考虑其他源根的对应包。模块默认值在包之后。NullableStuffInspectionBase.checkSupers 与 checkParameters 分开检查返回类型和参数。实现中的 input.trim() 已提供形参非空推断，示例中只报告方法。
+- [DefaultInferredAnnotationProvider](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/intellij/codeInsight/DefaultInferredAnnotationProvider.java#L163-L203) 在已有显式空值信息时隐藏额外推断的注解。[JavaSourceInference](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/intellij/codeInspection/dataFlow/inference/JavaSourceInference.java#L101-L130) 仍需把有效的约束用于契约过滤。
+
+47e4eeb 的两个符号回归用例失败，已有 8 项通过。另录 7 组各含 get_file_problems、lint_files 和 get_symbol_info 的独立用例，12/21 完全一致。注释和同名用户注解各多报一次 NullableProblems，全限定名漏报一次。原检查在整包文件文本内匹配短名称，文档推断只看声明本身。测试同时覆盖描述符单独修改、父包隔离、相反注解和方法覆盖。测试用的注解声明只保留有关的目标类型，IDEA 录制使用原始 JAR。
