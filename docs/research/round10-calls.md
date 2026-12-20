@@ -133,3 +133,5 @@ REA 核对 PsiManagerImpl.areElementsEquivalent、ClsMethodImpl.isEquivalentTo�
 7310d4c 的普通 lib 目录对照通过，但将 JAR 仅加入模块 TEST 依赖后，Commons 的 Fraction.hashCode 恢复为 137/140。三个缺口都来自项目生产源码。增加独立模块测试，两个类放在测试 JAR，仅一个也有生产源码。现场回放四个入向请求。IDEA 对同名类的方法同时返回生产和测试源码，对仅有编译类的普通方法只返回测试源码。两类的 hashCode 均列出两处通过 Object 调用的方法，专用接收者只计入对应类。
 
 REA 复核 CallerMethodsTreeStructure、JavaCallReferenceProcessor 和 MethodReferencesSearch.SearchParameters.getEffectiveSearchScope。所选声明与各最深父声明分别发起引用搜索，搜索范围与被搜索声明自己的使用范围取交集。原有模块校验只发生在按调用者合并之后，一律要求调用方能在编译路径找到根 JAR，丢失了合法的源码等价声明和父声明引用。检查实际绑定的声明应发生在按调用者汇总之前。不能对生产代码整体开放测试依赖。
+
+e1f3a52 按实际引用绑定的声明检验可见性，独立的四个 TEST 范围请求全部与 IDEA 相同。Commons 两个扩大分页的结果分别为 140 和 137 个调用方，类型、层次、位置和顺序均一致。六项目主录制的 Commons 第 189 项恢复一致，其他请求没有丢失。另一个改变普通归档和源码虚拟文件顺序的对照仍只有 8/24 项吻合，没有并入六项目主表，也没有按文件名或路径重排候选。

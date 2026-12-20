@@ -195,6 +195,10 @@ python3 benchmarks/strict_replay.py "$PROJECT" "$REQUESTS" --rounds 3 \
 
 第一组缩小未使用成员的候选搜索，复用调用方的语法树，提前筛选 SDK 类。第二组在解析时保留返回值使用上下文。第三组复用参数化成员继承链并调整 SDK 附加源码的解析调度。第三组的 Guava、Commons Lang 热总耗时略增，Guava 的峰值内存增加约 9 MiB。更多对照见[源码访问和内存边界](research/round10.md#sdk-源码与-5000-次访问限制)。
 
+## 六项目联合回放
+
+[六项目基准](../benchmarks/strict_six.py)保留 Jackson、Guava、Commons Lang 和 MyBatis，加入若依、PetClinic。固定每个工程的抽样范围、顺序、工具错误和请求摘要。每轮使用新的空缓存和进程，第二遍复用进程。带 `--compare-bin` 时轮换二进制执行次序，检查两侧每项完整响应的摘要。运行命令与首录分母见[六项目 Java 对照](research/round10-six.md)。
+
 ## 其他基准
 
 * [二进制依赖检查](../benchmarks/binary_checks.py)、[快速文档](../benchmarks/quick_documentation.py)、[受检异常](../crates/java/examples/checked_calls.rs)分别验证字节码、JDK 文档和调用筛选。
