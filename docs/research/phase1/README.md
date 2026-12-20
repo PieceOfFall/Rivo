@@ -235,6 +235,10 @@
 * [已有问题的来源](scope-problems.md)核对 problem 包作用域读取的两张表、Java 编译排除、11 个筛选器和后台复查。
 * [InspectionGadgets 访问器](gadgets-visitors.md)核实 642 条声明到第一个访问器、文件条件和报告方法的分派。
 * [InspectionGadgets 报告锚点](gadgets-reporting.md)核对公共访问器选取位置、生成修复与消息、传递范围和信息级判断。
+* [资源创建的八个专用检查](resource-creation.md)核实每项可接受的方法、限定符、类型、工厂关闭和共同报告条件。
+* [资源绑定、关闭和逃逸](resource-escape.md)核对相邻语句、finally、调用参数、循环与契约返回位置。
+* [契约如何指回调用表达式](contract-return-place.md)补全失败条件、互斥、隐式限定符和可变参数的返回位置。
+* [AutoCloseableResource 独有判断](auto-closeable.md)追构造、调用、构造器引用、Files 流、契约、Lombok 和方法排除。
 
 ## 复核顺序
 
