@@ -52,14 +52,18 @@ async fn recorded_mask_and_widened_literal() -> Result<()> {
                 Default::default(),
             )
             .await?;
-        assert_eq!(result["more"], false, "{result}");
-        assert_eq!(result["items"].as_array().unwrap().len(), 1);
-        let item = &result["items"][0];
-        assert!(item["notAnalyzedReason"].is_null(), "{item}");
-        assert_ne!(item["timedOut"], true, "{item}");
-        let problems = item["problems"].as_array().unwrap();
-        let actual: Vec<_> = problems
+        assert!(result.get("more").is_none(), "{result}");
+        // Strict lint_files drops clean items. A timed out or unanalyzed
+        // item is never evidence that no problems were found.
+        let items = result["items"].as_array().unwrap();
+        assert!(items.len() <= 1);
+        let actual: Vec<_> = items
             .iter()
+            .flat_map(|item| {
+                assert!(item["notAnalyzedReason"].is_null(), "{item}");
+                assert_ne!(item["timedOut"], true, "{item}");
+                item["problems"].as_array().unwrap()
+            })
             .filter(|p| p["inspectionId"] == BITS || p["inspectionId"] == HEX)
             .map(|p| {
                 assert_eq!(p["line"], 3);
@@ -78,7 +82,26 @@ async fn recorded_mask_and_widened_literal() -> Result<()> {
                 "'0xffffffff & src >> shift' can be replaced with 'src >> shift'",
             ),
         ];
-        assert_eq!(actual.as_slice(), &expected[..count], "{item}");
+        assert_eq!(actual.as_slice(), &expected[..count], "{result}");
+
+        let single = engine
+            .call(
+                "get_file_problems",
+                json!({"filePath":format!("src/check/{name}.java"),
+                       "errorsOnly":false,"timeout":90000}),
+                Default::default(),
+            )
+            .await?;
+        assert_ne!(single["timedOut"], true, "{single}");
+        let errors = single["errors"].as_array().unwrap();
+        assert!(!errors.iter().any(|p| p["severity"] == "ERROR"), "{single}");
+        let at_mask: Vec<_> = errors
+            .iter()
+            .filter(|p| p["line"] == 3 && p["column"] == 51)
+            .map(|p| p["description"].as_str().unwrap())
+            .collect();
+        let messages: Vec<_> = expected[..count].iter().map(|(_, msg)| *msg).collect();
+        assert_eq!(at_mask, messages, "{single}");
     }
     Ok(())
 }
@@ -119,10 +142,29 @@ async fn final_initializers_retain_literal_origin_across_edits() -> Result<()> {
     let input = source!("Masks.java");
     let (dir, engine) = workspace(&[("Use.java", source!("Use.java")), ("Masks.java", input)])?;
     let path = dir.path().join("src/tester/Masks.java");
-    let check = async || -> Result<_> {
-        let rows = findings(&engine, "Use", "warning").await?;
-        assert!(!rows.iter().any(|p| p["severity"] == "ERROR"), "{rows:?}");
-        Ok(at(&rows, HEX))
+    let check = async || -> Result<Vec<(u64, u64)>> {
+        // Select both revisions. A watcher event may not yet have reached
+        // the index on the first query immediately after writing the file.
+        let response = engine
+            .call(
+                "lint_files",
+                json!({"files":["src/tester/Use.java","src/tester/Masks.java"],
+                       "min_severity":"warning"}),
+                Default::default(),
+            )
+            .await?;
+        assert!(response.get("more").is_none(), "{response}");
+        let mut positions = Vec::new();
+        for item in response["items"].as_array().unwrap() {
+            assert!(item["notAnalyzedReason"].is_null(), "{item}");
+            assert_ne!(item["timedOut"], true, "{item}");
+            let rows = item["problems"].as_array().unwrap();
+            assert!(!rows.iter().any(|p| p["severity"] == "ERROR"), "{rows:?}");
+            if item["filePath"] == "src/tester/Use.java" {
+                positions.extend(at(rows, HEX));
+            }
+        }
+        Ok(positions)
     };
     assert_eq!(check().await?, [(3, 38)]);
     fs::write(&path, input.replace("0xffffffff", "-1"))?;
