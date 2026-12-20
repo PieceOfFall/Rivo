@@ -242,7 +242,14 @@ impl Libraries {
         pos: (usize, usize),
         budget: &Budget,
     ) -> Result<Option<Value>> {
-        let file = db.file(path)?;
+        // Non-Java documents may have a valid cursor and no source index.
+        // The caller already validated the path and document bounds.
+        let Ok(file) = db.file(path) else {
+            return Ok(None);
+        };
+        if db.unit(file).lang != Lang::Java {
+            return Ok(None);
+        }
         let index = self.index(p, budget)?;
         let scope = scope::Scope::new(self, p, db, file, budget);
         let library = links::Library::new(Some(&index), &self.sdk, budget).in_scope(&scope);
