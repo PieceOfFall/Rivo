@@ -27,6 +27,8 @@ REA 核对分发包 `plugins/java/lib/modules/intellij.java.analysis.impl.jar`�
 
 ```bash
 cargo test --locked -p rivo-engine --test analysis java_inspections::numeric
+cargo test --locked -p rivo-engine --test analysis java_inspections::discarded
+cargo test --locked -p rivo-java --test index final_literal_candidates
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
@@ -72,3 +74,41 @@ cargo build --release --bin rivo --locked
 [文件检查](../../crates/inspect/src/source.rs)现在只向直接左孩子传递位运算符。子节点与传入的运算符相同就不再启动一次位运算检查，但仍传递自己的运算符。右操作数、不同的运算符、括号都会形成独立分组。其他检查继续访问全部节点。[Bitwise.java](../../tests/fixtures/inspections/numeric/Bitwise.java) 同时检验位置、次数和替换文本。
 
 单独考虑 `x` 后接 2,048 个 ` | 0` 的左结合链。旧分组判定有 2,048 次父节点查询，仅二元祖先就需要经过 2,096,128 次。新分组判定在各节点读取一次左孩子，共 2,048 次，位运算检查入口仍为 1 个。独立模型按语法树比较了 252 份可直接解析的 Java 输入和 9,317 个生成的混合表达式，访问顺序和分组入口一致。该比较只覆盖分组判定。额外的栈字段、普通文件开销、实际耗时和最终响应还需原生回放。
+
+## 分开复测两处性能改动
+
+[数值检查基准](../../benchmarks/strict_numeric.py)调用[严格回放](../../benchmarks/strict_replay.py)。在 Linux 上每组创建独立的临时工程。每轮交替两个发布版的先后顺序，每个进程用独立缓存，同一进程依次执行冷、热两遍。每遍按文件单独调用 32 次 `lint_files`。首行记录输入内容的摘要和每份文件的预期数值诊断。计时在收到响应时结束。随后核对文件、错误、数值检查 ID、位置、级别、顺序和次数，还要比较前后版本完整响应的指纹。基准不接受空结果、超时、未分析或被截断的批次。
+
+| 对比提交 | 场景 | 含义 |
+|---|---|---|
+| `b36d738c` → `dfd2d90d` | sparse / dense | 两组都读取接口字段，另有同名参数作反例。dense 在目标文件以外增加 4,096 个有引用的字段 |
+| `f3d159e6` → `bbc87a03` | arithmetic / bitwise | 分别增加 256 个加法或按位或运算符。只有位运算组应额外报告一次无效位运算 |
+
+下面的命令在包含上述提交的分支根目录执行，要求已装 Rust stable、项目依赖及 Python 3。四个版本共享一个临时编译目录，保留各自的可执行文件。比较时都使用当前分支的基准脚本。
+
+```bash
+set -eu
+bench_dir=$(mktemp -d)
+for rev in b36d738c dfd2d90d f3d159e6 bbc87a03
+do
+  mkdir "$bench_dir/$rev"
+  git archive "$rev" | tar -xf - -C "$bench_dir/$rev"
+  cargo build --manifest-path "$bench_dir/$rev/Cargo.toml" --locked \
+    --release --bin rivo --target-dir "$bench_dir/target"
+  cp "$bench_dir/target/release/rivo" "$bench_dir/rivo-$rev"
+done
+for scenario in sparse dense
+do
+  python3 benchmarks/strict_numeric.py "$scenario" \
+    --compare-bin "$bench_dir/rivo-b36d738c" --bin "$bench_dir/rivo-dfd2d90d"
+done
+for scenario in arithmetic bitwise
+do
+  python3 benchmarks/strict_numeric.py "$scenario" \
+    --compare-bin "$bench_dir/rivo-f3d159e6" --bin "$bench_dir/rivo-bbc87a03"
+done
+```
+
+两组之间有相等比较的语义变更，不能将第一组基线与第二组结果当作纯性能对照。合成输入只用于隔离改动，真实工程仍按[第十轮测量方法](../PERFORMANCE.md#第十轮真实工程回放)另行回放。
+
+当前仅在离线模型中按脚本语法树展开输入和验证条件。四组默认配置共生成 196 份 Java 输入，均通过语法表检查。模型接受 128 份符合预期的模拟响应，拒绝 1,152 份含错位、遗漏、重复或其他错误的模拟响应。此处没有 Python 进程、Rust 编译或运行时测量结果。
