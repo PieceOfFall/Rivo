@@ -6,9 +6,7 @@
 //! worker stack. Cache by statement and declaration, so both arms of a ternary
 //! can read the old value without expanding the preceding chain twice.
 use super::Inference;
-use super::{
-    Doc, Nullability, first_non_comment_child, skip_parens_and_casts, stmt_requires_nonnull,
-};
+use super::{Doc, Nullability, first_non_comment_child, skip_parens_and_casts};
 use crate::SymbolId;
 use anyhow::Result;
 use std::collections::HashMap;
@@ -424,8 +422,7 @@ impl<'t> Flow<'_, '_, 't> {
                 Task::Value(Some(NotNull))
             }));
         }
-        let mut effect = self.effects(expr, local)?;
-        effect.dereference |= stmt_requires_nonnull(expr, local.name, self.text);
+        let effect = self.effects(expr, local)?;
         Ok(effect.evidence().map(|v| Task::Value(Some(v))))
     }
 

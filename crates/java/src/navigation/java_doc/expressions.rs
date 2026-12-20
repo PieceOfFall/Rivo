@@ -2,6 +2,7 @@
 //! (`JavaSourceInference`, `ParameterNullityInference`, `MethodReturnInferenceVisitor`,
 //! `ContractInferenceInterpreter`, `DelegationContract`) for quick documentation.
 mod calls;
+mod guards;
 mod mutation;
 mod returns;
 
@@ -322,6 +323,22 @@ impl Doc<'_> {
         parsed_tree: Option<&Tree>,
         visited: &mut Inference,
     ) -> Result<InferredAnnotations> {
+        let mut info = self.infer_source(id, text, parsed_tree, visited)?;
+        if let Some((contract, mutation)) = self.guard(id) {
+            info.contract = Some(contract);
+            info.mutation = mutation;
+            info.not_null_params.fill(false);
+        }
+        Ok(info)
+    }
+
+    fn infer_source(
+        &self,
+        id: SymbolId,
+        text: &str,
+        parsed_tree: Option<&Tree>,
+        visited: &mut Inference,
+    ) -> Result<InferredAnnotations> {
         let mode = self.inference_mode(id);
         let sym = self.db.symbol(id);
         let default = self
@@ -563,31 +580,17 @@ impl Doc<'_> {
             .map(|p| p.ty.trim() == "boolean")
             .collect();
 
-        // Single-statement `Objects.requireNonNull(param, ...)` in void methods -> `null -> fail`.
+        // ContractInferenceInterpreter.handleSingleStatement also delegates a
+        // lone call in statement position. Only failure can escape a void body.
         if statements.len() == 1
             && statements[0].kind() == "expression_statement"
-            && let Some(expr) = statements[0].named_child(0).map(skip_parens_and_casts)
-            && expr.kind() == "method_invocation"
-            && is_objects_require_non_null(text, expr)
-            && let Some(first_arg) = expr
-                .child_by_field_name("arguments")
-                .and_then(|a| named_children_vec(a).into_iter().next())
-                .map(skip_parens_and_casts)
-            && first_arg.kind() == "identifier"
-            && let Some(pidx) = params
-                .iter()
-                .position(|&p| p == &text[first_arg.byte_range()])
-            && !prim_params[pidx]
+            && let Some(expr) = first_non_comment_child(statements[0])
+            && let Some(mut mapped) =
+                self.try_delegation(id, text, tree, expr, false, &params, visited)?
         {
-            let mut constraints = vec![Constraint::Any; params.len()];
-            constraints[pidx] = Constraint::Null;
-            return Ok(vec![Contract {
-                constraints,
-                ret: RetVal::Fail,
-            }]);
+            mapped.retain(|clause| clause.ret == RetVal::Fail);
+            return Ok(mapped);
         }
-
-        // Single-statement delegation (`ContractInferenceInterpreter.handleSingleStatement`).
         if statements.len() == 1
             && statements[0].kind() == "return_statement"
             && let Some(returned) = statements[0].named_child(0)
@@ -678,10 +681,17 @@ impl Doc<'_> {
             .map(parse_contracts_str)
             .unwrap_or_default();
         let mut out = Vec::new();
-        for target in callee_contracts {
-            if let Some(mapped) =
-                convert_delegated_contract(text, caller_params, &call_args, &target, negated)
-            {
+        let receiver = expr.child_by_field_name("object");
+        for target in guards::disjoint(callee_contracts) {
+            if let Some(mapped) = convert_delegated_contract(
+                text,
+                caller_params,
+                receiver,
+                &call_args,
+                &target,
+                negated,
+                &|arg| visited.nonnull(id, arg),
+            ) {
                 out.push(mapped);
             }
         }
@@ -1585,9 +1595,11 @@ fn post_process_contracts(
 fn convert_delegated_contract(
     text: &str,
     caller_params: &[&str],
+    receiver: Option<Node<'_>>,
     call_args: &[Node<'_>],
     target: &Contract,
     negated: bool,
+    known_not_null: &dyn Fn(Node<'_>) -> bool,
 ) -> Option<Contract> {
     let mut answer = vec![Constraint::Any; caller_params.len()];
     for (i, &arg_constraint) in target.constraints.iter().enumerate() {
@@ -1604,22 +1616,29 @@ fn convert_delegated_contract(
             return None;
         }
     }
+    // DelegationContract.mapReturnValue substitutes both the actual
+    // arguments and the receiver. An implicit receiver has no expression.
+    let mapped = |expr: Option<Node<'_>>| {
+        let Some(arg) = expr.map(skip_parens) else {
+            return RetVal::Any;
+        };
+        if let Some(param) = resolve_param(text, caller_params, arg) {
+            return RetVal::Param(param);
+        }
+        if let Some(value) = literal_constraint(text, arg) {
+            return value.as_return();
+        }
+        match arg.kind() {
+            "this" => RetVal::This,
+            "object_creation_expression" | "array_creation_expression" => RetVal::New,
+            _ if known_not_null(arg) => RetVal::NotNull,
+            _ => RetVal::Any,
+        }
+    };
     let ret = match target.ret {
-        r if r.is_boolean() => {
-            if negated {
-                r.negate_bool()
-            } else {
-                r
-            }
-        }
-        RetVal::Param(idx) => {
-            let arg = *call_args.get(idx)?;
-            if let Some(p) = resolve_param(text, caller_params, arg) {
-                RetVal::Param(p)
-            } else {
-                literal_constraint(text, arg)?.as_return()
-            }
-        }
+        r if r.is_boolean() && negated => r.negate_bool(),
+        RetVal::Param(idx) => mapped(call_args.get(idx).copied()),
+        RetVal::This => mapped(receiver),
         other => other,
     };
     Some(Contract {
@@ -1663,32 +1682,6 @@ fn parse_contracts_str(s: &str) -> Vec<Contract> {
             Some(Contract { constraints, ret })
         })
         .collect()
-}
-
-fn is_objects_require_non_null(text: &str, call: Node<'_>) -> bool {
-    let Some(name) = call.child_by_field_name("name") else {
-        return false;
-    };
-    if &text[name.byte_range()] != "requireNonNull" {
-        return false;
-    }
-    match call.child_by_field_name("object") {
-        None => true,
-        Some(obj) => matches!(
-            text[obj.byte_range()].trim(),
-            "Objects" | "java.util.Objects"
-        ),
-    }
-}
-
-fn stmt_requires_nonnull(expr: Node<'_>, name: &str, text: &str) -> bool {
-    if expr.kind() != "method_invocation" || !is_objects_require_non_null(text, expr) {
-        return false;
-    }
-    expr.child_by_field_name("arguments")
-        .and_then(|a| named_children_vec(a).into_iter().next())
-        .map(skip_parens_and_casts)
-        .is_some_and(|arg| arg.kind() == "identifier" && &text[arg.byte_range()] == name)
 }
 
 fn is_jdk_nonnull_static_call(text: &str, call: Node<'_>) -> bool {

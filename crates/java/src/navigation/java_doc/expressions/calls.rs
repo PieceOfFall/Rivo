@@ -1,6 +1,6 @@
 //! A single declaration lookup feeds return, contract and mutation inference.
 //! The cache is scoped to rendering one method, including its delegates.
-use super::{Constraint, Contract, Doc, Mutation, RetVal};
+use super::{Doc, Mutation, guards};
 use crate::{ApiMethod, Resolver, SymbolId};
 use anyhow::Result;
 use rivo_syntax::Kind;
@@ -146,25 +146,14 @@ fn platform_info(api: &ApiMethod) -> CallInfo {
     }
     // HardcodedContracts.failIfNull: the supplier overload may run arbitrary
     // user code. All overloads have the same check and return their first argument.
-    if api.is_static
-        && api.owner == "java.util.Objects"
-        && api.name == "requireNonNull"
-        && !api.params.is_empty()
-    {
-        let mut constraints = vec![Constraint::Any; api.params.len()];
-        constraints[0] = Constraint::Null;
-        let fail = Contract {
-            constraints: constraints.clone(),
-            ret: RetVal::Fail,
-        }
-        .format();
-        constraints[0] = Constraint::NotNull;
-        let pass = Contract {
-            constraints,
-            ret: RetVal::Param(0),
-        }
-        .format();
-        info.contract = Some(format!("{fail}; {pass}"));
+    if let Some(contract) = guards::contract(
+        &api.owner,
+        &api.name,
+        api.is_static,
+        api.params.len(),
+        false,
+    ) {
+        info.contract = Some(contract);
         info.mutation = if api
             .params
             .get(1)
