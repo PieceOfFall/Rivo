@@ -41,6 +41,7 @@ public class Storage implements AutoCloseable {
     public int count(){return 3;}
     protected void configure(String name) {}
     public interface Reader {String get(String key);}
+    public static void consume(Reader reader) {}
     public interface Decoder {String decode(int n);}
     public static String decode(int n){return "";}
     public static String decode(String s){return s;}

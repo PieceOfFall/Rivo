@@ -22,6 +22,13 @@ class Client {
         ext.Storage.decode(2);
         new Object();
     }
+    Storage.Reader result(Storage a) { return a::fetch; }
+    void arg(Storage a) { Storage.consume(a::fetch); }
+    void assignment(Storage a) { Storage.Reader fn; fn = a::fetch; }
+    void cast(Storage a) { Object fn = (Storage.Reader) a::fetch; }
+    void nested(Storage a) { java.util.function.Supplier<Storage.Reader> fn = () -> a::fetch; }
+    void stat() { Storage.Decoder fn = Storage::decode; }
+    void unrelated(Storage a) { Object fn = a::fetch; }
 }
 "#;
 
@@ -90,6 +97,52 @@ async fn binary_overload_choices_display_parameter_names_and_signatures() -> Res
             && error.contains("symbolFqn: ext.Storage.fetch(int)"),
         "{error}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn target_typing_follows_the_context_of_a_compiled_method_reference() -> Result<()> {
+    let Some((_dir, e)) = project().await? else {
+        return Ok(());
+    };
+    for name in [
+        "result",
+        "arg",
+        "assignment",
+        "cast",
+        "nested",
+        "stat",
+        "unrelated",
+    ] {
+        let result = e
+            .call(
+                "analyze_calls",
+                json!({
+                    "symbolFqn": format!("client.Client.{name}"),
+                    "analysisKind": "OUTGOING_CALLS", "depth": 1
+                }),
+                Default::default(),
+            )
+            .await?;
+        let tree = result.as_str().unwrap();
+        let targets: Vec<_> = tree
+            .lines()
+            .skip(1)
+            .filter_map(|line| {
+                line.split_once("treePath=[\"")?
+                    .1
+                    .split_once("\"]")
+                    .map(|(t, _)| t)
+            })
+            .collect();
+        let expected: &[&str] = match name {
+            "arg" => &["ext.Storage.consume(Reader)", "ext.Storage.fetch(String)"],
+            "stat" => &["ext.Storage.decode(int)"],
+            "unrelated" => &[],
+            _ => &["ext.Storage.fetch(String)"],
+        };
+        assert_eq!(targets, expected, "{tree}");
+    }
     Ok(())
 }
 
