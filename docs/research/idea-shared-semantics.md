@@ -42,3 +42,20 @@ JavaDocumentationProvider.getHtmlMethodSignatures 依次尝试 JDK 10、8、5 �
 HtmlToMarkdownConverter.handleStartTag 在 TABLE 开始时依次调用 addNewLineIfNeeded 和 addNewLine。前者仅在已有内容且行末没有换行时补一行，后者无条件追加一行。convert 在整体转换结束时才 trim。Rivo 的正文与标签表由两个渲染器拼接，原先会把正文末尾的两个换行压缩，并对正文开头的引用和表格过早 trim。将同一 @since 接在十二种正文后，涵盖段落、单个和连续 br、列表、引用、预格式文本、嵌套表、无正文。原版 7/12，额外的首录差异见 Commons Lang 的 ExtendedMessageFormat。
 
 24190e6 发布版直接回放，文件范围和链接对照分别为 58/58 与 45/45，配套的两份单文件和两份批量检查响应为 4/4。六项目符号首录从 268/293 增至 270/293，另外三项完整响应与 021be6c 相同。其后修正表格间距，含十二种正文的 58 项文档集成测试通过。
+
+## 注入文件的标识符和重载表达式的类型
+
+同一 IU-263 运行中，以 ChainRecovery.java 录制 10 个 get_symbol_info 和 6 个 analyze_calls。24190e6 分别为 1/10 与 3/6。两个相互独立的分歧如下。
+
+* JavaDocInfoGenerator.generateJavaSnippetBody 遍历注入文件的 PsiIdentifier 叶节点，只给解析到片段外成员的标识符添加导航。宿主 import 参与解析，位置仍在宿主文件。Rivo 的 snippet_view 把两种导入合在一起，links 把宿主的字节位置也投回了片段，甚至在缺少声明的表达式中给一段任意文字加链接。保留作用域并区分位置来源。
+* PsiMethodCallExpressionImpl.TypeEvaluator.fun 对 multiResolveImpl 返回的每项调用 getResultType，应用替换与擦除。任一结果没有类型时停止。相同类型直接保留，类型不同则调用 GenericsUtil.getLeastUpperBound，包括共有父类和最小的共同接口。只有解析到唯一声明时才链接该方法，后续调用用表达式类型解析。Rivo 的 choose 在歧义时只保存候选标识，成员查找在适用性失败时也可能丢弃全部类型。文档入口对单一方法的回退无法为下一层表达式提供类型。调用树和文档共用此解析过程。必须分开验证重载链接、后继调用、找不到方法、不相关返回、共有基类、错误实参以及不存在唯一目标时的写入安全。
+
+普通 Java 源码的 29 个表达式同时查询上游声明和下游调用。24190e6 在 58 个符号响应中匹配 3 个，5 份调用树匹配 2 份，21 个 finish 调用只找到 1 个。JavaMethodsConflictResolver.resolveConflict 先按参数数目、签名、可见性及静态上下文筛选，唯一者提前返回。checkApplicability 保留最高层级，层级为 1（不可用）时 checkSpecifics 不会任意挑选。MethodCandidateInfo.getPertinentApplicabilityLevelInner 对需要推断实参的泛型方法通过 InferenceSession.initExpressionConstraints 检查。ExpressionCompatibilityConstraint.reduce 接受没有类型的非 poly 引用和未解析的类，poly 调用还需建立嵌套推断会话。无会话时约束失败。普通方法的参数检查不能用相同规则放行。JavaDocumentationProvider.getMethodCandidateInfo 对无法绑定的调用另取所有候选，过滤父声明，按候选替换显示签名。没有候选时同样给出文字提示。此显示路径与重构的唯一目标检查应分开。
+
+## 文档和调用树的注入生命周期
+
+JavaDocInfoGenerator.generateJavaSnippetBody 获取注入 PSI 会构造 JShell 根类和各语句的 holder 方法。PsiJShellRootClassImpl 与 PsiJShellHolderMethodImpl 分别在实例化时使用独立的静态计数器。调用树搜索按被查方法名过滤宿主注释，快速文档按打开的注释访问。原先 Rivo 只有调用树会触发编号。在同一构建的独立会话中，ChainRecovery 直接先查 finish 再查 complete 的后者编号为 9，在从上到下查看十条文档后查同一组调用的编号为 5。首次回放把先后两组拆成两个独立进程，输入历史不同。保留首录并增加直接、顺序和逆序会话，各自从空缓存对照，不替换编号。
+
+使用 8u514 真实 SDK 的追加对照发现，外部类的空候选、存在但参数错误的重载和构造器也有各自的展示路径。Integer.parseInt 四个实参时仍列出 Java 8 两个候选。项目源码索引不含 SDK 声明，不能利用源码候选为空推出 SDK 没有候选。此次将该路径限定在可追溯至源码类的接收者，外部类仍交给独立的编译类与目标版本 SDK 查询。保留原有高版本主机模拟 Java 8 的版本隔离测试。真实 JDK 的候选与本地变量展示需另作对齐。
+
+逆序查看相同的十条文档后，complete 的编号为 4。添加三个顺序的回归，包含每个方法的调用者和重复使用次数。五项新增测试及原有文档、重命名 95 项全部通过。初版同时报告 Java 8 SDK 的空候选导致原版本隔离用例失败，分离外部接收者后原测试未修改且通过。

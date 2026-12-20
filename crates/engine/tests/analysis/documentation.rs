@@ -1,4 +1,5 @@
 //! Strict Java quick documentation, checked at both sides of each binding.
+mod chains;
 mod declarations;
 mod inheritance;
 mod markup;
