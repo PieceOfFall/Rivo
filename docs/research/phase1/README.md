@@ -12,10 +12,10 @@
 |---|---|---|
 | get_file_problems | [请求和输出](lint-entry.md) → [主检查](main-passes.md) → [普通高亮](general-highlighting.md) → [Java 分派](java-dispatch.md)及[未使用导入](unused-imports.md) | 局部和外部检查执行、profile、抑制、注入、Java 各检查器的内部判断、控制流和数据流 |
 | lint_files | [批量选择、逐文件失败与合并](lint-entry.md) → 与单文件共用的[主检查](main-passes.md)和[注册来源](inspection-registry.md) | 主检查的内部依赖、跨文件取消及缓存、并发结果顺序、无 ID 和非首录检查的来源 |
-| get_symbol_info | [定位与文档目标](symbol-entry.md) → [引用](reference-resolution.md) → [重载选择](overload-order.md)与[泛型会话](inference-container.md) → [编译声明与源码](classfile-navigation.md) | 编辑器和注入位置、扩展拦截、类型替换与访问判断、目标生成、正文与标记转换、失效后的恢复 |
-| analyze_calls | [根、树和渲染](calls-entry.md) → [Java 入向与出向](calls-java.md) → [类成员](class-members.md)与[补充声明](generated-members.md) → [方法候选](method-candidates.md)及[方法引用](method-reference-search.md) | 索引候选、引用和覆写搜索扩展、可达作用域、继承与访问控制、合成身份和跨语言归属 |
+| get_symbol_info | [定位与文档目标](symbol-entry.md) → [引用](reference-resolution.md) → [重载选择](overload-order.md)与[泛型会话](inference-container.md) → [替换](type-substitution.md)与[访问判断](member-access.md) → [编译声明与源码](classfile-navigation.md) | 编辑器和注入位置、扩展拦截、文档目标生成、正文与标记转换、失效后的恢复 |
+| analyze_calls | [根、树和渲染](calls-entry.md) → [Java 入向与出向](calls-java.md) → [类成员](class-members.md)与[补充声明](generated-members.md) → [方法候选](method-candidates.md)及[方法引用](method-reference-search.md) → [继承签名](method-hierarchy.md)与[父方法](super-search.md) | 索引候选、引用和覆写搜索扩展、可达作用域、合成身份和跨语言归属 |
 
-共享层从[模块与根](module-order.md)、[上下文](context-selection.md)、[文件视图](file-views.md)分到[Java 源码](java-psi-creation.md)与[二进制](classfile-psi.md)。从[存根写入](stub-index-keys.md)、[声明查找](declaration-lookup.md)和[模块访问](java-module-access.md)可继续追到[方法查找](java-method-lookup.md)、[附加约束](inference-order.md)及[变量回填](inference-bounds.md)。还要逐层检查源码语法和恢复、索引的读写与有效性、SDK 选择、类型替换与转换、控制流与数据流。下面的条目用于复查具体方法，条目数量不能作为完成率。
+共享层从[模块与根](module-order.md)、[上下文](context-selection.md)、[文件视图](file-views.md)分到[Java 源码](java-psi-creation.md)与[二进制](classfile-psi.md)。从[存根写入](stub-index-keys.md)、[声明查找](declaration-lookup.md)和[模块访问](java-module-access.md)可继续追到[方法查找](java-method-lookup.md)、[附加约束](inference-order.md)及[变量回填](inference-bounds.md)。还要逐层检查源码语法和恢复、索引的读写与有效性、SDK 选择、类型转换、空性和契约的来源、控制流与数据流。下面的条目用于复查具体方法，条目数量不能作为完成率。
 
 ## 可追溯的证据
 
@@ -106,15 +106,28 @@
 * [通配符、捕获和类型空性](wildcard-capture.md)追到两遍替换、递归保护、等价性、上下文及空性来源的运算。
 * [类型替换器](type-substitution.md)区分缺键、raw、原始形参及捕获，核对形参顺序、空性传递和替换失败。
 * [父类投影与作用域纠正](supertype-projection.md)区分三条层级缓存、跨模块查名、成员捕获、替换组合和层级缺失。
+
+### 签名与继承
+
 * [方法签名和擦除](method-signatures.md)区分普通签名、层级签名、改名统一、相等、子签名、返回替代和重排的交集界。
 * [方法层级的构造](method-hierarchy.md)核对三种相等策略、父分支展开、返回竞争、强制合并、可访问边和缓存。
 * [父方法查询和扩展执行](super-search.md)跟到 JLS 参数、Groovy 的条件、最深父方法去重、读锁、取消、异常与排序。
+
+### 成员访问和调用结果
+
 * [成员访问控制](member-access.md)跟到目录、片段、私有和受保护访问、跨包继承、模块及匿名类上下文。
 * [调用表达式的类型](call-expression-type.md)定位多候选合并次序、getClass、raw 参数、重载期间的缓存绕行与空结果。
 * [返回类型的空性扩展](call-type-nullability.md)追到 Stream、AssertJ、实参与变长形式、lambda 谓词和纯方法契约。
+
+### 方法契约和副作用
+
 * [契约选择和语法](method-contracts.md)核对库缓存、显式与推断来源、内置契约优先级、参数计数和互斥化边界。
 * [内置方法契约](builtin-contracts.md)按指令偏移复核 40 处注册、分组顺序、第一次匹配与外层补充判断。
 * [纯度、副作用与泄漏](mutation-signatures.md)分开注解解析、内置方法、调用现场、默认构造器和参数逃逸判断。
+
+### 注解和空性
+
+* [声明、类型与继承注解](annotation-lookup.md)从契约调用方追到目标适用性、缓存所属声明、父声明顺序和各个查询入口的差别。
 
 ## 复核顺序
 
