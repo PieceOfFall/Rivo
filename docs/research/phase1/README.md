@@ -157,6 +157,8 @@
 * [行内引用和片段所有者](javadoc-reference.md)跟到限定名、参数化签名、父方法过滤、片段缓存、短名和参数标签。
 * [外部 JavaDoc 根和路径](javadoc-roots.md)沿模块、SDK、库到文档 JAR 的双向路径映射、扩展顺序和失效。
 * [外部正文提取](javadoc-external.md)核对异步候选循环、读取方式、强制锚点、编码重读、段落顺序与链接改写。
+* [方法注释和继承](javadoc-inheritance.md)从模板与导航元素追到委托、匿名类、父类和接口、Object、字段回退与继承行。
+* [JavaDoc 表格和标签取值](javadoc-sections.md)区分按前缀或全名取标签，核对参数、返回值、异常、另见和未知标签的来源与顺序。
 
 ## 复核顺序
 
