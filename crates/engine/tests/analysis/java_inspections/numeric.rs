@@ -197,3 +197,39 @@ async fn source_suppressions_and_profile_levels_remain_independent() -> Result<(
     assert!(rows.iter().all(|p| p["inspectionId"] != HEX || p["severity"] == "ERROR"));
     Ok(())
 }
+
+#[tokio::test]
+async fn bitwise_equivalence_needs_binding_and_side_effect_evidence() -> Result<()> {
+    let (_dir, engine) = workspace(&[("Equivalence.java", source!("Equivalence.java"))])?;
+    let rows = findings(&engine, "Equivalence", "warning").await?;
+    assert_eq!(
+        at(&rows, BITS),
+        [(6, 27), (8, 42), (9, 40), (10, 27), (12, 47), (15, 26), (16, 34)],
+        "{rows:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn optional_constant_evaluation_excludes_mutable_variables() -> Result<()> {
+    let (dir, engine) = workspace(&[("Options.java", source!("Options.java"))])?;
+    let rows = findings(&engine, "Options", "warning").await?;
+    assert_eq!(at(&rows, BITS), [(9, 33)]);
+    let profiles = dir.path().join(".idea/inspectionProfiles");
+    fs::create_dir_all(&profiles)?;
+    fs::write(
+        profiles.join("Project_Default.xml"),
+        format!(
+            r#"<component name="InspectionProjectProfileManager"><profile version="1.0">
+            <option name="myName" value="Project Default"/>
+            <inspection_tool class="{BITS}" enabled="true" level="WARNING" enabled_by_default="true">
+                <option name="m_ignoreExpressionsContainingConstants" value="false"/>
+            </inspection_tool>
+            </profile></component>"#
+        ),
+    )?;
+    let configured = Engine::new(&[dir.path().to_owned()], Config::default())?;
+    let rows = findings(&configured, "Options", "warning").await?;
+    assert_eq!(at(&rows, BITS), [(5, 30), (6, 32), (8, 32), (9, 33)]);
+    Ok(())
+}
