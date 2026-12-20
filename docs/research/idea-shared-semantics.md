@@ -24,3 +24,5 @@
 JavaResolveScopeProvider.getResolveScope 和 ResolveScopeManagerImpl 使用 TestSourcesFilter.isTestSources 与 moduleWithDependenciesAndLibrariesScope，随后叠加平台模块与语言级别。JavaDocUtil.findClassFromRef 先调用 resolveReferencedClass，失败时在 projectScope 找项目类，短名还会查当前目录的包。findClassOrPackage 的 findPackage 可看到项目和库包。JavaDocInfoGenerator.getElementForRelativeLink 则在原上下文的 resolveScope 查类，未采用上述项目类回退。检查入口中用于判断“不可访问”的扩展候选仍要保留。
 
 用已有依赖测试的 ext.Storage 和 extra.Target 构建生产、测试两个源码根，库仅以 TEST 引入。先查生产，再查测试，最后切回生产。58 次 get_symbol_info 中原版完全一致 22 次。生产源码里的 ext.Storage、fetch(String)、嵌套 Sender.send() 和 configure(String) 为普通文本，测试文件有链接。fetch(long) 始终无链接。两个源码根都能通过内联 link 导航到测试源码 extra.Target.use()，相对 HTML 链接则仅在测试根可达。两个根均能引用包 extra、ext 及 JDK。另取 45 项相对路径与真实第三方库对照，完整一致 32 项。首个分歧出在快速文档复用全库目录解析候选，既忽略了编译范围，也漏查了项目源码构成的包。
+
+首轮收窄路径后，成员链接正确，类名本身仍被当作包。JavaPsiFacadeImpl.findPackage 调用 finder，JavaFileManagerImpl.findPackage 通过 PackageIndex 查目录与包文件。Rivo 的类名索引把目录分隔符和嵌套分隔符都写成点。ext/Storage$Sender.class 只能证明包 ext 存在，不能证明 ext.Storage 存在。包查询还需要查看原始归档路径中的目录边界。诊断与文档共用这个判断。

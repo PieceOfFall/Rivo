@@ -1,6 +1,7 @@
 //! Resolve libraries in a temporary scope. The source snapshot used for
 //! refactoring and normal workspace queries never gains dependency files.
 mod links;
+mod scope;
 use crate::{Content, Libraries, catalog::Catalog};
 use anyhow::{Result, ensure};
 pub(super) use links::Library;
@@ -68,10 +69,14 @@ fn lookup(db: &Snapshot, path: &str, line: usize, column: usize) -> Option<Looku
 }
 
 pub(super) fn qualify(catalog: &Catalog, unit: &Unit, raw: &str) -> BTreeSet<String> {
+    qualify_in(unit, raw, |name| catalog.get(name).is_some())
+}
+
+fn qualify_in(unit: &Unit, raw: &str, visible: impl Fn(&str) -> bool) -> BTreeSet<String> {
     let name = raw.split(['<', '[', '?']).next().unwrap_or(raw).trim();
     let mut matches = BTreeSet::new();
     for class in [name.to_owned(), format!("{}.{name}", unit.package)] {
-        if catalog.get(&class).is_some() {
+        if visible(&class) {
             matches.insert(class);
             return matches;
         }
@@ -79,7 +84,7 @@ pub(super) fn qualify(catalog: &Catalog, unit: &Unit, raw: &str) -> BTreeSet<Str
     for import in &unit.imports {
         if let Some(package) = import.path.strip_suffix(".*") {
             let target = format!("{package}.{name}");
-            if catalog.get(&target).is_some() {
+            if visible(&target) {
                 matches.insert(target);
             }
         } else if import
@@ -87,13 +92,13 @@ pub(super) fn qualify(catalog: &Catalog, unit: &Unit, raw: &str) -> BTreeSet<Str
             .as_deref()
             .or_else(|| import.path.rsplit('.').next())
             == Some(name)
-            && catalog.get(&import.path).is_some()
+            && visible(&import.path)
         {
             return BTreeSet::from([import.path.clone()]);
         }
     }
     let auto = format!("java.lang.{name}");
-    if catalog.get(&auto).is_some() {
+    if visible(&auto) {
         matches.insert(auto);
     }
     matches
@@ -201,15 +206,14 @@ impl Libraries {
             None
         };
         let annotation_cache = std::cell::RefCell::new(std::collections::HashMap::new());
-        let file_scope_index: std::cell::RefCell<Option<Option<Arc<crate::checks::index::Index>>>> =
-            std::cell::RefCell::new(None);
-        let file_path = db.path(d.symbol.file).to_owned();
-        db.java_info(
+        let scope = scope::Scope::new(self, p, db, d.symbol.file, budget);
+        let library = links::Library::new(index.as_deref(), &self.sdk, budget).in_scope(&scope);
+        let result = db.java_info(
             p,
             d,
             include_declaration,
             budget,
-            &links::Library::new(index.as_deref(), &self.sdk, budget),
+            &library,
             &|fqn| {
                 if let Some(&cached) = annotation_cache.borrow().get(fqn) {
                     return cached;
@@ -221,21 +225,10 @@ impl Libraries {
                 annotation_cache.borrow_mut().insert(fqn.to_owned(), result);
                 result
             },
-            &|fqn| {
-                let mut slot = file_scope_index.borrow_mut();
-                if slot.is_none() {
-                    let resolved = self.check_classpath(p, budget).ok().and_then(|mut cc| {
-                        cc.for_path(p, std::path::Path::new(&file_path), budget)
-                            .ok()
-                            .flatten()
-                    });
-                    *slot = Some(resolved);
-                }
-                slot.as_ref()
-                    .and_then(|opt| opt.as_deref())
-                    .is_some_and(|idx| idx.locate(fqn).is_some())
-            },
-        )
+            &|fqn| scope.contains(fqn),
+        )?;
+        budget.check()?;
+        Ok(result)
     }
 
     pub async fn documentation(

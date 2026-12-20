@@ -1,7 +1,7 @@
 //! Read the declaration table of the exact binary paired with a source
 //! entry. This includes private members and the JVM declaration order.
 //! The cache belongs to a single quick-documentation request.
-use super::{Budget, Catalog, Result, Unit, decode_descriptor_params, qualify};
+use super::{Budget, Catalog, Result, Unit, decode_descriptor_params, qualify_in, scope::Scope};
 use crate::classfile;
 use anyhow::{Context, ensure};
 use rivo_java::documentation::{DeclarationComment, DocClass, DocLibrary, DocMethod};
@@ -29,6 +29,7 @@ pub(crate) struct Library<'a> {
     sdk: &'a crate::sdk_sources::Sources,
     budget: &'a Budget,
     cache: RefCell<Cache>,
+    scope: Option<&'a Scope<'a>>,
 }
 
 impl<'a> Library<'a> {
@@ -42,7 +43,19 @@ impl<'a> Library<'a> {
             sdk,
             budget,
             cache: RefCell::default(),
+            scope: None,
         }
+    }
+
+    pub(super) fn in_scope(mut self, scope: &'a Scope<'a>) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+
+    fn visible(&self, catalog: &Catalog, name: &str) -> bool {
+        catalog.get(name).is_some_and(|loc| {
+            catalog.archives.roots[loc.root].sdk() || self.scope.is_none_or(|s| s.contains(name))
+        })
     }
 
     fn read(&self, owner: &str, cache: &mut Cache) -> Result<Option<Arc<DocClass>>> {
@@ -59,13 +72,26 @@ impl<'a> Library<'a> {
             };
             top = outer;
         };
-        let Some(loc) = catalog
-            .indexed_binary(owner, source)
-            .or_else(|| (top == owner && source.binary()).then(|| source.clone()))
-        else {
-            return Ok(None);
+        // A second module can provide the same binary name. Read the
+        // first matching archive on this compile path, even if the global
+        // search catalog found a source attachment in another module.
+        let (archives, loc) = if let Some(scope) = self.scope
+            && !catalog.archives.roots[source.root].sdk()
+        {
+            let Some(index) = scope.index() else {
+                return Ok(None);
+            };
+            (&index.archives, index.locate(owner))
+        } else {
+            (
+                &catalog.archives,
+                catalog
+                    .indexed_binary(owner, source)
+                    .or_else(|| (top == owner && source.binary()).then(|| source.clone())),
+            )
         };
-        let Ok(bytes) = catalog.archives.content(&loc, self.budget) else {
+        let Some(loc) = loc else { return Ok(None) };
+        let Ok(bytes) = archives.content(&loc, self.budget) else {
             self.budget.check()?;
             return Ok(None);
         };
@@ -168,14 +194,14 @@ impl DocLibrary for Library<'_> {
 
     fn qualify(&self, unit: &Unit, name: &str) -> Option<String> {
         let catalog = self.catalog?;
-        let mut targets = qualify(catalog, unit, name);
+        let mut targets = qualify_in(unit, name, |n| self.visible(catalog, n));
         if targets.len() == 1 {
             return targets.pop_first();
         }
         // A modular SDK has one source file for a top-level class and
         // all its nested classes. Confirm the nested binary exists.
         let (outer, nested) = name.rsplit_once('.')?;
-        let mut owners = qualify(catalog, unit, outer);
+        let mut owners = qualify_in(unit, outer, |n| self.visible(catalog, n));
         if owners.len() != 1 {
             return None;
         }

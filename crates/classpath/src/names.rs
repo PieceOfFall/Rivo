@@ -68,9 +68,20 @@ impl Names {
         let i = self
             .entries
             .partition_point(|(n, _)| n.as_str() < prefix.as_str());
-        self.entries
-            .get(i)
-            .is_some_and(|(n, _)| n.starts_with(&prefix))
+        // The index uses dots for both '/' and '$'. Verify a directory
+        // boundary against the unmodified entry. The file stem has the
+        // same byte length after '$' is mapped to '.', while the directory
+        // may have a JMOD, BOOT-INF or SDK module prefix.
+        self.entries[i..]
+            .iter()
+            .take_while(|(n, _)| n.starts_with(&prefix))
+            .any(|(n, loc)| {
+                loc.entry
+                    .rsplit('/')
+                    .next()
+                    .and_then(|file| file.rsplit_once('.'))
+                    .is_some_and(|(stem, _)| n.len() >= prefix.len() + stem.len())
+            })
     }
     pub fn get(&self, name: &str) -> Option<&Location> {
         self.get_key_value(name).map(|(_, loc)| loc)
@@ -128,5 +139,41 @@ impl Names {
             cursor = index.offsets[next] as usize;
         }
         budget.check()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packages_come_from_archive_directories_not_nested_class_boundaries() {
+        let create = |entries: &[(&str, &str)]| {
+            Names::new(
+                entries
+                    .iter()
+                    .map(|&(n, path)| {
+                        (
+                            n.to_owned(),
+                            Location {
+                                root: 0,
+                                entry: path.to_owned(),
+                            },
+                        )
+                    })
+                    .collect(),
+            )
+        };
+        let nested = ("a.b.Outer.Inner", "classes/a/b/Outer$Inner.class");
+        let names = create(&[
+            nested,
+            ("java.lang.String", "java.base/java/lang/String.java"),
+        ]);
+        assert!(names.has_package("a"));
+        assert!(names.has_package("a.b"));
+        assert!(names.has_package("java.lang"));
+        assert!(!names.has_package("a.b.Outer"));
+        let split = create(&[nested, ("a.b.Outer.Other", "a/b/Outer/Other.class")]);
+        assert!(split.has_package("a.b.Outer"));
     }
 }

@@ -43,6 +43,31 @@ impl Target {
 }
 
 impl Doc<'_> {
+    fn doc_package(&self, name: &str) -> Result<bool> {
+        if name.is_empty() || name.ends_with('.') {
+            return Ok(false);
+        }
+        if self.library.package(name) {
+            return Ok(true);
+        }
+        // Package lookup includes subpackages of project source roots,
+        // even for declarations outside this file's compile classpath.
+        for (i, source) in self.db.files.iter().enumerate() {
+            if i % 256 == 0 {
+                self.budget.check()?;
+            }
+            if source
+                .unit
+                .package
+                .strip_prefix(name)
+                .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('.'))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn class_ref(&self, raw: &str) -> Option<String> {
         let raw = raw.rsplit_once('/').map_or(raw, |(_, name)| name);
         if self.is_type_param_in_scope(self.id, raw) {
@@ -120,14 +145,12 @@ impl Doc<'_> {
             .rsplit_once('/')
             .map_or(link.qualifier, |(_, ty)| ty);
         let Some(name) = link.member else {
+            if let Some(class) = self.class_ref(qualifier) {
+                return Ok(Some(Target::class(class)));
+            }
             return Ok(self
-                .class_ref(qualifier)
-                .or_else(|| {
-                    self.library
-                        .package(qualifier)
-                        .then(|| qualifier.to_owned())
-                })
-                .map(Target::class));
+                .doc_package(qualifier)?
+                .then(|| Target::class(qualifier.to_owned())));
         };
         let context = Some(self.id.local);
         let roots = if let Some(scope) = self.resolver.doc_class(self.id.file, context, qualifier) {
