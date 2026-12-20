@@ -287,7 +287,20 @@ async fn bitwise_equivalence_needs_binding_and_side_effect_evidence() -> Result<
     let rows = findings(&engine, "Equivalence", "warning").await?;
     assert_eq!(
         at(&rows, BITS),
-        [(6, 27), (8, 42), (9, 40), (10, 27), (12, 47), (15, 26), (16, 34)],
+        [
+            (6, 27),
+            (8, 42),
+            (9, 40),
+            (10, 27),
+            (12, 47),
+            (15, 26),
+            (16, 34),
+            (17, 44),
+            (20, 50),
+            (23, 49),
+            (25, 33),
+            (26, 27),
+        ],
         "{rows:?}"
     );
     Ok(())
