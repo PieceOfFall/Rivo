@@ -30,7 +30,7 @@ def digest(value):
     return sha256(data.encode()).hexdigest()
 
 
-def sample(server, project, requests, reference, expected_errors):
+def sample(server, project, requests, reference, expected_errors, validate=None):
     latencies = defaultdict(list)
     fingerprints = []
     for i, (tool, params) in enumerate(requests):
@@ -45,6 +45,8 @@ def sample(server, project, requests, reference, expected_errors):
                 or any(row.get("timedOut") or row.get("notAnalyzedReason")
                        for row in body.get("items", []))):
             raise RuntimeError(f"Incomplete response at request {i + 1} ({tool})")
+        if validate is not None:
+            validate(i, body)
         fingerprint = digest(raw)
         if reference is not None and reference[i] != fingerprint:
             raise RuntimeError(f"Response changed at request {i + 1} ({tool})")
@@ -60,21 +62,20 @@ def summary(values):
                 p95Ms=round(ordered[ceil(len(ordered) * .95) - 1], 3))
 
 
-def run(args):
-    requests = load(args.requests)
-    errors = set(args.expect_tool_error)
+def replay(root, requests, *, candidate, baseline=None, rounds=3, expected_errors=(), validate=None):
+    errors = set(expected_errors)
     if any(i < 1 or i > len(requests) for i in errors):
         raise ValueError("Expected tool error outside the request list")
     reference = None
-    versions = [("candidate", args.bin)]
-    if args.compare_bin:
-        versions.insert(0, ("baseline", args.compare_bin))
-    for turn in range(args.rounds):
+    versions = [("candidate", candidate)]
+    if baseline:
+        versions.insert(0, ("baseline", baseline))
+    for turn in range(rounds):
         for label, binary in (versions if turn % 2 == 0 else reversed(versions)):
             with TemporaryDirectory() as cache:
-                with Server(binary, args.root, cache, strict=True) as server:
+                with Server(binary, root, cache, strict=True) as server:
                     for phase in ("cold", "hot"):
-                        prints, times = sample(server, args.root, requests, reference, errors)
+                        prints, times = sample(server, root, requests, reference, errors, validate)
                         if reference is None:
                             reference = prints
                         print(json.dumps(dict(
@@ -85,6 +86,11 @@ def run(args):
                             totalMs=round(sum(map(sum, times.values())), 3),
                             tools={tool: summary(vals) for tool, vals in times.items()},
                         )), flush=True)
+
+
+def run(args):
+    replay(args.root, load(args.requests), candidate=args.bin, baseline=args.compare_bin,
+           rounds=args.rounds, expected_errors=args.expect_tool_error)
 
 
 if __name__ == "__main__":
