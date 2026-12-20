@@ -55,4 +55,52 @@ public abstract class Series {
     public abstract void inner();
     /** Hello<pre>{@code a &lt; b}</pre>! */
     public abstract void fenced();
+    /** text
+     * @since 2
+     */
+    public abstract void beforePlain();
+    /** <p>text</p>
+     * @since 2
+     */
+    public abstract void beforeParagraph();
+    /** text<br>
+     * @since 2
+     */
+    public abstract void beforeBreak();
+    /** text<br><br>
+     * @since 2
+     */
+    public abstract void beforeTwice();
+    /** <ul><li>item</li></ul>
+     * @since 2
+     */
+    public abstract void beforeList();
+    /** <ol><li>item</li></ol>
+     * @since 2
+     */
+    public abstract void beforeOrdered();
+    /** <blockquote>text</blockquote>
+     * @since 2
+     */
+    public abstract void beforeQuote();
+    /** <pre>text</pre>
+     * @since 2
+     */
+    public abstract void beforePre();
+    /** <pre>{@code value}</pre>
+     * @since 2
+     */
+    public abstract void beforeCode();
+    /** <table><tr><td>value</td></tr></table>
+     * @since 2
+     */
+    public abstract void beforeTable();
+    /** <ul><li>item</li></ul>after
+     * @since 2
+     */
+    public abstract void beforeTrailing();
+    /**
+     * @since 2
+     */
+    public abstract void beforeEmpty();
 }

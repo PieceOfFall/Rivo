@@ -462,3 +462,31 @@ async fn whitespace_and_entity_decoding_apply_at_html_boundaries_only() -> Resul
 }
 
 mod links;
+
+#[tokio::test]
+async fn the_first_section_preserves_block_endings_and_adds_the_table_line() -> Result<()> {
+    let (_root, engine) = setup()?;
+    for (name, between) in [
+        ("beforePlain", "\ntext\n\n"),
+        ("beforeParagraph", "\ntext\n\n"),
+        ("beforeBreak", "\ntext\n\n"),
+        ("beforeTwice", "\ntext\n\n\n"),
+        ("beforeList", "\n- item\n\n\n"),
+        ("beforeOrdered", "\n1. item\n\n\n"),
+        ("beforeQuote", "\n\n> text\n\n\n"),
+        ("beforePre", "\ntext\n\n"),
+        ("beforeCode", "\n```\nvalue\n```\n\n"),
+        ("beforeTable", "\n\n| value |\n| --- |\n\n"),
+        ("beforeTrailing", "\n- item\n\nafter\n\n"),
+        ("beforeEmpty", "\n\n"),
+    ] {
+        let text = at(&engine, name).await?;
+        assert!(
+            text.ends_with(&format!(
+                "{name}(){between}| \nSince:\n | \n2\n |\n| --- | --- |"
+            )),
+            "{name} {text:?}"
+        );
+    }
+    Ok(())
+}
