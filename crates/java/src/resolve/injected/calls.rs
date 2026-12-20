@@ -137,6 +137,26 @@ impl SnippetCalls {
         Ok(found)
     }
 
+    /// Appended declarations have no project-use postings. Inspect only
+    /// annotated source files already selected by the SDK name index.
+    pub fn attached(
+        &self,
+        db: &Snapshot,
+        file: u32,
+        target: SymbolId,
+        budget: &Budget,
+    ) -> Result<Vec<SnippetCaller>> {
+        let name = &db.symbol(target).name;
+        let mut found = Vec::new();
+        for link in &db.unit(file).doc_references {
+            budget.check()?;
+            if link.is_java_snippet && link.text.contains(name) {
+                self.collect(db, file, link, target, budget, &mut found)?;
+            }
+        }
+        Ok(found)
+    }
+
     fn collect(
         &self,
         db: &Snapshot,

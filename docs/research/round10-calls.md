@@ -113,3 +113,5 @@ REA 复核 JavadocInjector、JShellParser、JShellElementType、PsiJShellRootCla
 Commons 的 31 个根请求加四次换序，Fraction.hashCode 和 Range.hashCode 都指向编译文件，ConstantInitializer.hashCode 指向源码。前两者有同名字段。再建同名类分别在两侧、单侧或都不声明同名字段的对照，IDEA 在该工程中也会直接选中库类。另测两个不同包下各有同名类，普通短名保留歧义，能找到只在库或只在项目存在的方法。不能按是否有字段猜测类来源。
 
 REA 复核 JavaFullClassNameIndex、JavaFileManagerImpl、ProjectAndLibrariesScope.compare 和 JavaQualifiedNameProvider。第一步按全名索引取类，在该构建里源码与库之间的 scope 比较为零，保留索引先交付的类。取得类后同名字段优先。字段不能作为本次方法根，后续仍走 GotoSymbolModel2。DefaultMethodNavigationContributor 用按名称处理方法的索引，不会因项目里已有同名类删除全部库方法。DefaultChooseByNameItemProvider 对同名候选使用模型或位置比较器排序后，MCP 按身份保留首项。Rivo 原先在加载候选前就删除项目同名库类。无法从工程内容还原 IDEA 的 VFS 分配顺序，首次限定名查找暂保留项目先到的稳定次序。
+
+对照语句和字段索引共享解析与分派判定。JDK 源码沿用首次调用索引扫描，记录注释内的候选标识符和文件序号，在命中后才解析完整文件及示例，并剔除源宿主的普通执行引用。独立工程的公开断言中 MethodHandle 示例由 0/10 到 10/10，普通工程的六个示例请求及路径回读通过。

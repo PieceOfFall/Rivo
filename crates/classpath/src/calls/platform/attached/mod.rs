@@ -9,6 +9,8 @@ pub(super) mod fields;
 mod initializers;
 mod memo;
 mod scope;
+mod snippets;
+pub(super) use conditional::guards::Scan;
 
 use super::{Catalog, Session};
 use crate::{archive::Location, declarations::relative, roots::Kind};
@@ -54,6 +56,7 @@ struct Index {
     // catalog retires the source side even when only src.zip was replaced.
     catalog: Weak<Catalog>,
     documents: Vec<Document>,
+    source_entries: HashMap<usize, Location>,
     conditional: Vec<Location>,
     memo: memo::Memo,
     file: Option<super::disk::File>,
@@ -65,7 +68,7 @@ pub(super) fn build_with_guards<T>(
     sources: Option<&Catalog>,
     budget: &Budget,
     build: impl FnOnce() -> Result<T>,
-) -> Result<(T, Option<Vec<usize>>)> {
+) -> Result<(T, Option<Scan>)> {
     let Some(catalog) = sources else {
         return Ok((build()?, None));
     };

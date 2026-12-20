@@ -29,7 +29,7 @@ impl File {
         file.limit = 8 << 20;
         let mut hasher = blake3::Hasher::new();
         hasher.update(file.revision.as_bytes());
-        hasher.update(b"source-bindings-v16");
+        hasher.update(b"source-bindings-v17");
         // Library order can affect name visibility, even when all
         // navigable origins are in the SDK sources.
         for root in archives {
@@ -104,7 +104,7 @@ pub(super) fn load(
     roots: &[Root],
     sources: Option<&super::Catalog>,
     budget: &Budget,
-) -> Result<(Graph, Option<Vec<usize>>)> {
+) -> Result<(Graph, Option<super::attached::Scan>)> {
     let file = File::for_roots(roots);
     if let Some(graph) = file.as_ref().and_then(File::read::<Graph>)
         && graph.valid(roots.len())

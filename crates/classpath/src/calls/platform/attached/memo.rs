@@ -19,7 +19,7 @@ pub(super) struct Search {
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Memo {
-    guards: Vec<usize>,
+    pub scan: super::Scan,
     pub by_name: HashMap<u32, Vec<usize>>,
     pub matches: HashMap<Search, Arc<[Row]>>,
     pub qualifiers: super::contracts::Facts,
@@ -92,11 +92,7 @@ impl Index {
         let cached = file
             .as_ref()
             .and_then(disk::File::read::<Memo>)
-            .filter(|m| {
-                m.guards.len() <= super::MAX_FILES
-                    && m.guards.last().is_none_or(|i| *i < locations.len())
-                    && m.guards.windows(2).all(|w| w[0] < w[1])
-            });
+            .filter(|m| m.scan.valid(locations.len()));
         budget.check()?;
         let files = |ids: &[usize]| {
             let extra = ids
@@ -106,7 +102,7 @@ impl Index {
             conditional::files(session, extra, budget)
         };
         let loaded = if let Some(memo) = cached {
-            let compiled = files(&memo.guards)?;
+            let compiled = files(&memo.scan.guards)?;
             memo.checked(session, compiled.len(), documents.len())
                 .map(|m| (compiled, m))
         } else {
@@ -115,16 +111,16 @@ impl Index {
         let (conditional, memo) = if let Some(pair) = loaded {
             pair
         } else {
-            let guards = match &session.initial_guards {
+            let scan = match &session.initial_guards {
                 Some(hits) => hits.clone(),
                 None => conditional::guards::scan(&session.catalog, &locations, budget)?,
             };
-            let compiled = files(&guards)?;
+            let compiled = files(&scan.guards)?;
             let by_name = conditional::select(session, &compiled, budget)?;
             (
                 compiled,
                 Memo {
-                    guards,
+                    scan,
                     by_name,
                     ..Default::default()
                 },
@@ -133,6 +129,16 @@ impl Index {
         Ok(Self {
             catalog: Arc::downgrade(&session.catalog),
             documents,
+            source_entries: memo
+                .scan
+                .examples
+                .values()
+                .flatten()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .map(|i| (i, locations[i].clone()))
+                .collect(),
             conditional,
             memo,
             file,

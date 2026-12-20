@@ -39,7 +39,7 @@ impl Cache {
         &self,
         sources: Option<&super::Catalog>,
         budget: &Budget,
-    ) -> Result<(Arc<Data>, Option<Vec<usize>>)> {
+    ) -> Result<(Arc<Data>, Option<super::attached::Scan>)> {
         let roots = archives(budget)?;
         let mut slot = loop {
             budget.check()?;

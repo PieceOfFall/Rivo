@@ -55,6 +55,28 @@ impl<'a> Visibility<'a> {
         }
     }
 
+    fn push_snippet(
+        &mut self,
+        out: &mut Vec<ExternalCall>,
+        host: &str,
+        caller: rivo_java::SnippetCaller,
+    ) -> Result<()> {
+        if let Some(name) = Path::new(host).file_name() {
+            ensure!(
+                self.next_snippet < SNIPPET_KEYS.end,
+                "Too many snippet calls"
+            );
+            out.push(ExternalCall {
+                key: self.next_snippet,
+                signature: caller.signature,
+                file_path: relative(self.project.root(), &Path::new("/").join(name)),
+                usages: caller.usages,
+            });
+            self.next_snippet += 1;
+        }
+        Ok(())
+    }
+
     pub fn compiler(&mut self) -> Result<&mut CheckClasspath> {
         if self.compiler.is_none() {
             self.compiler = Some(self.libraries.check_classpath(self.project, self.budget)?);
@@ -267,20 +289,14 @@ impl rivo_java::CallProvider for Visibility<'_> {
                         local: 0,
                     },
                 )? {
-                    let path = Path::new(db.path(caller.file));
-                    if let Some(name) = path.file_name() {
-                        ensure!(
-                            self.next_snippet < SNIPPET_KEYS.end,
-                            "Too many snippet calls"
-                        );
-                        out.push(ExternalCall {
-                            key: self.next_snippet,
-                            signature: caller.signature,
-                            file_path: relative(self.project.root(), &Path::new("/").join(name)),
-                            usages: caller.usages,
-                        });
-                        self.next_snippet += 1;
-                    }
+                    self.push_snippet(&mut out, db.path(caller.file), caller)?;
+                }
+            }
+            if run_platform && let Some(session) = &self.platform {
+                let rows =
+                    session.snippet_callers(db, target, &self.libraries.snippets, self.budget)?;
+                for (path, caller) in rows {
+                    self.push_snippet(&mut out, &path, caller)?;
                 }
             }
         }

@@ -24,7 +24,7 @@ pub(super) enum Query {
 pub(super) struct Session {
     data: Arc<cache::Data>,
     catalog: Arc<Catalog>,
-    initial_guards: Option<Vec<usize>>,
+    initial_guards: Option<attached::Scan>,
     fields: parking_lot::Mutex<attached::fields::Slots>,
 }
 
