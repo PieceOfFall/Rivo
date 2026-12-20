@@ -129,6 +129,8 @@
 
 * [声明、类型与继承注解](annotation-lookup.md)从契约调用方追到目标适用性、缓存所属声明、父声明顺序和各个查询入口的差别。
 * [推断注解的分派](inferred-annotations.md)列出默认服务的两种选取顺序、Protobuf 条件、Lombok 写入点和方法可覆写性。
+* [源码方法的推断顺序](source-inference.md)追到模式、匿名类和局部类、递归保护、契约合并与装箱次序和返回值检查。
+* [源码推断索引](source-inference-index.md)核对方法序号、轻树和 PSI 的绑定、序列化、分离方法体与不一致时的处理。
 
 ## 复核顺序
 
