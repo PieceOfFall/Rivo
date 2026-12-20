@@ -1,0 +1,34 @@
+# Round 10 数值检查对照
+
+## 复现场景
+
+Apache Commons Lang 的 `Conversion.java` 第 1199 行出现两条 Rivo 缺失的检查。为隔离整数位宽，在同一 IDEA Ultimate 2026.3.1（IU-263.8311.190）会话使用独立的 Java 17 语言级别模块、Temurin 21、默认检查配置，分别在索引就绪后对 `src/check/Mask.java` 和 `src/check/Bits.java` 调用 `lint_files`，传入 `min_severity="warning"`、`timeout=90000`。[测试](../../crates/engine/tests/analysis/java_inspections/numeric.rs)保留两个实录输入和返回顺序。
+
+| 输入 | 行、列 | inspectionId | 描述 |
+|---|---|---|---|
+| [Mask.java](../../tests/fixtures/inspections/numeric/Mask.java) | 3, 51 | NegativeIntConstantInLongContext | Negative int hexadecimal constant in long context |
+| 同上 | 3, 51 | PointlessBitwiseExpression | '0xffffffff & src >> shift' can be replaced with 'src >> shift' |
+| [Bits.java](../../tests/fixtures/inspections/numeric/Bits.java) | — | 无 | 仅在字面量后添加 L |
+
+记录中两条检查都在同一位置开始。它们有不同的范围、检查配置和抑制 ID。检查[注册项](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-backend/resources/META-INF/InspectionGadgets.xml#L125-L132)均默认为 WARNING。对照前 Rivo 的检查入口没有注册这两个 ID。
+
+## 根因和实现依据
+
+REA 核对分发包 `plugins/java/lib/modules/intellij.java.analysis.impl.jar`（本地归档摘要前缀 `fd11dec28f82`）的 `com.siyeh.ig.bitwise` 下两个检查类。以下链接固定同一构建的社区版源码以便复核。
+
+* [负十六进制常量检查](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/bitwise/NegativeIntConstantInLongContextInspection.java#L36-L86)分开访问字面量和引用。引用需解析到 final 变量，再剥去初始化器外层括号检查原始字面量。数值折叠会把 `0xffffffff`、`-1` 和引用其他常量的别名混在一起。仅第一种是负的十六进制 int 字面量。作用域、隐式 final 和限定引用均影响结果。
+* [期望类型](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/ExpectedTypeUtils.java#L104-L120)跳过包裹待测表达式的括号。分别考察[声明、数组和运算提升](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/ExpectedTypeUtils.java#L167-L274)、[赋值、条件和返回值](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/ExpectedTypeUtils.java#L409-L468)及[已选重载的参数](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/ExpectedTypeUtils.java#L683-L701)。移位按每个操作数自己的一元提升判断。显式转换不会把外面的 long 期望传给其内部。若在 assertEquals 实参中，另有 int 类型实参时跳过。
+* [位运算检查](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/bitwise/PointlessBitwiseExpressionInspection.java#L243-L357)先收集同级操作数，再分别考虑零、全一、结构等价、按位取反、类型和副作用。默认配置下零要求直接字面量，全一使用[数值字面量规则](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/JavaPsiMathUtil.java#L170-L183)。因此 `0xffffffffL` 表示正的 4294967295，扩到 long 后高 32 位为零。无后缀的 int 值为 -1，扩到 long 后每一位都是 1。
+* [建议文本](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/bitwise/PointlessBitwiseExpressionInspection.java#L92-L212)从左到右选择第一次可化简的位置，保留未替换的操作数和标点，按结果类型选择常量后缀。原表达式按[问题描述器](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/platform/analysis-impl/src/com/intellij/codeInspection/ProblemDescriptorUtil.java#L68-L96)截断和压缩空白。IDEA 注册的是整个运算表达式。
+
+## 验证状态
+
+上述两个 Java 文件来自 IDEA 实录。其余输入是根据实现推导的回归用例，覆盖改动前后常量数值相同的跨文件编辑、遮蔽、括号、重载、变参、复合赋值、移位、等价、带副作用的表达式和独立抑制。它们尚未在该 IDEA 构建上单独回放。云端终端离线期间保留在独立候选分支。需要运行以下测试和工作区门禁，再比较真实项目增减的诊断及延迟。
+
+```bash
+cargo test --locked -p rivo-engine --test analysis java_inspections::numeric
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --release --bin rivo --locked
+```
