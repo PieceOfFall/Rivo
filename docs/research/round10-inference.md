@@ -29,3 +29,11 @@ Mutability.getMutability 按 Unmodifiable、UnmodifiableView 的次序查询。A
 ContractInferenceInterpreter 第 55–63、439–489 和 751–773 行记录每个代码块的声明初始化表达式。只有新加入的候选契约会包入 SideEffectFilter。默认返回值的推断发生在转换前，因副作用被过滤的契约不能触发第二次默认推断。第 27 和 28 项仅移动初始化语句，前者没有契约，后者保留了之前的失败条件。
 
 SideEffectFilter.toContracts 查询 SideEffectChecker.mayHaveSideEffects。赋值和自增可直接证明有副作用，无法解析的方法也会阻止契约。方法体、构造器和调用实参各自参与判断，lambda 与内部类声明的代码不会在创建时执行。可能抛出异常的前置检查即使标记为 pure 也需单独处理。单纯的字段自增语句和声明中的自增有不同的推断路径。集合的 size 由 SpecialField.COLLECTION_SIZE 对 Collection 或 Map 及其子类型的零参数实例方法识别。
+
+4edf9e0 的公开测试为 19/19，Flow 从 32/47 升至 39/47，没有改变前一组的 74/75。另有四个不同的匿名类构造例子仍与 IDEA 不同。
+
+## 匿名类的构造与执行时机
+
+InferenceVisitor.walkMethodBody 跳过 CLASS、FIELD、METHOD、ANNOTATION_METHOD 和 LAMBDA_EXPRESSION。匿名类本身和它的初始化块不在跳过集合中。对照 Flow 第 32–40 项中，字段初始化的写入与方法体写入不影响外层方法的推断，匿名类的实例初始化块写外层字段则会影响结果。新增 stdio 用例在 4edf9e0 上复现四处差异。
+
+PurityInferenceResult.fromCalls 调用 MutationSignature.fromCall。可解析的非默认构造器按调用处理。默认构造或找不到构造器时，只允许空参数表，按解析后的类和父类检查非静态字段、初始化块与实际构造器。SDK 的受保护构造器也会供子类使用。DataInterpreter.newOperation 将 NEW 记作 LocalDataValue，PuritySolver 在调用方代入被调方的效果时，接收者是新建局部对象的写入不向外传播。仍要证明被调构造器没有其他副作用。例如 JDK 21 的 TimerTask 无参构造器在 super() 后构造锁对象，第二次调用发生在新对象上，与 this 的父类初始化是不同的接收者。

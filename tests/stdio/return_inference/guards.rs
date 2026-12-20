@@ -318,3 +318,35 @@ fn local_initializer_side_effects_filter_only_dependent_contracts() -> Result<()
         ],
     )
 }
+
+#[test]
+fn anonymous_construction_visits_initializers_and_checks_the_base_constructor() -> Result<()> {
+    let pure = &[r#"Contract(value = " -> new", pure = true)"#, "NotNull"][..];
+    let list = &[r#"Contract(value = "_ -> new", pure = true)"#, "NotNull"][..];
+    query(
+        FLOW,
+        "Flow",
+        &[
+            ("testRunnable(", pure),
+            ("testInner(", pure),
+            ("testInnerInit(", pure),
+            (
+                "testInnerBlock(",
+                &[
+                    r#"Contract(value = " -> new", mutates = "this")"#,
+                    "NotNull",
+                ],
+            ),
+            ("testAnonImplements(", pure),
+            ("testAnonExtends(", pure),
+            ("testArrayList(", pure),
+            ("testAnonList(", list),
+            ("testPlainList(", list),
+        ],
+    )?;
+    query(
+        SHAPES,
+        "Shapes",
+        &[("testRunnable(", pure), ("testObject(", pure)],
+    )
+}
