@@ -10,8 +10,8 @@
 
 | 入口 | 已追到的调用链 | 仍需沿代码核对 |
 |---|---|---|
-| get_file_problems | [请求和输出](lint-entry.md) → [主检查](main-passes.md) → [普通高亮](general-highlighting.md) → [Java 分派](java-dispatch.md)、[未使用导入](unused-imports.md)及[注入高亮](injected-highlighting.md) | 局部和外部检查执行、profile、抑制、注入器的触发条件、Java 各检查器的内部判断、控制流和数据流 |
-| lint_files | [批量选择、逐文件失败与合并](lint-entry.md) → 与单文件共用的[主检查](main-passes.md)和[注册来源](inspection-registry.md) | 主检查的内部依赖、跨文件取消及缓存、并发结果顺序、无 ID 和非首录检查的来源 |
+| get_file_problems | [请求和输出](lint-entry.md) → [主检查](main-passes.md) → [普通高亮](general-highlighting.md) → [Java 分派](java-dispatch.md)、[未使用导入](unused-imports.md)、[注入高亮](injected-highlighting.md)、[局部检查](local-execution.md)与[诊断转换](local-highlight.md) | 外部检查执行、profile、抑制、注入器的触发条件、Java 各检查器的内部判断、控制流和数据流 |
+| lint_files | [批量选择、逐文件失败与合并](lint-entry.md) → 与单文件共用的[主检查](main-passes.md)、[注册来源](inspection-registry.md)及[局部问题输出](local-highlight.md) | 主检查的内部依赖、跨文件取消及缓存、并发结果顺序、无 ID 和非首录检查的来源 |
 | get_symbol_info | [定位与文档目标](symbol-entry.md) → [引用](reference-resolution.md) → [重载选择](overload-order.md)与[泛型会话](inference-container.md) → [替换](type-substitution.md)与[访问判断](member-access.md) → [编译声明与源码](classfile-navigation.md) → [文档分派](javadoc-generation.md)、[签名](javadoc-signatures.md)、[常量](constant-evaluation.md)、[标签](javadoc-sections.md)、[外部文档](javadoc-external.md)、[行内标签与片段](javadoc-inline.md)、[Markdown 转换](symbol-markdown.md)及[注入偏移](injection-offsets.md) | 编辑器、注入器选择、扩展拦截、目标指针、Markdown 解析与代码高亮、外部读取和失效后的恢复 |
 | analyze_calls | [根、树和渲染](calls-entry.md) → [Java 入向与出向](calls-java.md) → [类成员](class-members.md)与[补充声明](generated-members.md) → [方法候选](method-candidates.md)及[方法引用](method-reference-search.md) → [继承签名](method-hierarchy.md)与[父方法](super-search.md) | 索引候选、引用和覆写搜索扩展、可达作用域、合成身份和跨语言归属 |
 
@@ -205,6 +205,16 @@
 * [IntelliLang 的配置合并](injection-configuration.md)核实应用、项目与扩展提供的规则如何解析、去重、合并、序列化，以及卸载期间的延后导入。
 * [内置注入资源清单](injection-config-resources.md)按发行包资源摘要列出 26 份配置里的 176 条 Java 声明、478 个位置和两个明确禁用的位置。
 * [注入位置模式的执行](injection-patterns.md)从文本解析与延迟反射跟踪参数、名字、擦除类型和父类匹配，按发行配置核对每种条件的出现次数。
+
+### 局部检查的调度和结果
+
+* [局部检查的工具筛选](local-tools.md)核对工程类型、配置级别、全局工具转局部、两次文件抑制、索引状态、语言与方言过滤。
+* [检查会话与增量回调](local-execution.md)追踪访问器构造、主检查的索引状态、声明生命周期、每次新增的描述符和按完成时间追加的高亮结果。
+* [访问器类型与历史排序](local-visitors.md)核实反射停止边界、类型提示、按节点旧高亮排序，以及按各严重度首次报告时间调度工具。
+* [局部检查的并发与注入](local-injected.md)区分顺序与并行的启动时点、读权限失败、同窗去重、抑制和重建宿主高亮的条件。
+* [检查描述符的创建和定位](local-descriptor.md)核对元素、引用和区间各重载，拆开公共锚点、真实范围、行号与导航位置。
+* [诊断描述和提示模板](local-message.md)区分两次 HTML 判定、引用文本范围、截断与空白处理、提示和最终消息。
+* [局部高亮怎样进入 MCP](local-highlight.md)核对三种工具标识的用途、12 种高亮类型、快速修复、样式选择、过滤和写回。
 
 ## 复核顺序
 
