@@ -238,7 +238,11 @@ impl Libraries {
             walk.load_candidates(&mut names, &catalog, p, &query, budget)?;
         }
         for name in [Some(query.name()), query.owner()].into_iter().flatten() {
-            if project.types_named(name).is_empty()
+            // QualifiedNameProvider may find a field rather than a
+            // callable, or find no member on the project class. The
+            // independent symbol model still visits same-FQN library
+            // declarations. Leave identity merging to the call query.
+            if (project.types_named(name).is_empty() || (strict && query.owner() == Some(name)))
                 && (catalog.get(name).is_some() || query.owner() == Some(name))
             {
                 names.add(&catalog, p, name, strict.then_some(&query), budget)?;
