@@ -76,7 +76,7 @@ pub(super) fn links(
         result.insert(range.start, (range.end, rendered));
         Ok(())
     };
-    for import in &unit.imports {
+    for import in unit.imports.iter().skip(offsets.inherited_imports) {
         if let Some(range) = offsets.original(import.at.range())
             && let Some(label) = text.get(range.clone())
             && let Some(simple) = label.rsplit('.').next()

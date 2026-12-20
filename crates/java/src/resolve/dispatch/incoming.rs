@@ -328,8 +328,10 @@ impl Resolver<'_> {
             }
             let def = match db.reference(site).kind {
                 UseKind::Call | UseKind::MethodRef => match &shared {
-                    Some(rows) => rows[n].definition,
-                    None => self.definition(site),
+                    Some(rows) => rows[n]
+                        .definition
+                        .or_else(|| rows[n].recovered.map(Into::into)),
+                    None => self.resolve(site).navigation(),
                 },
                 UseKind::MethodLookup => self.lookup_method(site, true).def,
                 _ => continue,

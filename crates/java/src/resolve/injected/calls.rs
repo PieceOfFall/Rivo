@@ -91,11 +91,35 @@ fn entries(text: &str, budget: &Budget) -> Result<(Vec<Entry>, u64)> {
 }
 
 impl SnippetCalls {
-    fn ids(&self, db: &Snapshot, file: u32, start: u32, holders: u64) -> (u64, u64) {
+    fn key(db: &Snapshot, file: u32, start: u32) -> ([u8; 32], u32) {
         let mut hash = blake3::Hasher::new();
         hash.update(db.path(file).as_bytes());
         hash.update(&db.unit(file).hash);
-        let key = (*hash.finalize().as_bytes(), start);
+        (*hash.finalize().as_bytes(), start)
+    }
+
+    /// Generating quick documentation opens each Java injection attached
+    /// to this declaration, even before the first hierarchy search.
+    pub fn document(&self, db: &Snapshot, id: SymbolId, budget: &Budget) -> Result<()> {
+        let mut bytes = 0;
+        for link in &db.unit(id.file).doc_references {
+            if !link.is_java_snippet || link.context != Some(id.local) {
+                continue;
+            }
+            budget.check()?;
+            let key = Self::key(db, id.file, link.start);
+            if self.0.lock().assigned.contains_key(&key) {
+                continue;
+            }
+            bytes += link.text.len();
+            ensure!(bytes <= MAX_BYTES, "Java example search limit exceeded");
+            let (_, holders) = entries(&link.text, budget)?;
+            self.ids(key, holders);
+        }
+        Ok(())
+    }
+
+    fn ids(&self, key: ([u8; 32], u32), holders: u64) -> (u64, u64) {
         let mut state = self.0.lock();
         if let Some(&ids) = state.assigned.get(&key) {
             return ids;
@@ -176,7 +200,7 @@ impl SnippetCalls {
             return Ok(());
         };
         let (entries, holders) = entries(&link.text, budget)?;
-        let (root, first) = self.ids(db, file, link.start, holders);
+        let (root, first) = self.ids(Self::key(db, file, link.start), holders);
         let mut resolver = Resolver::new(&view);
         let mut search = if method.kind == Kind::Method
             && !method.has_flag("static")

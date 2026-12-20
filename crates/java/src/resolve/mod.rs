@@ -29,6 +29,7 @@ mod lookup;
 mod members;
 mod numeric;
 mod qualified;
+mod recovery;
 mod references;
 mod reflection;
 mod signatures;
@@ -65,10 +66,15 @@ impl From<SymbolId> for Definition {
 #[derive(Default, Clone, Debug)]
 struct Resolved {
     def: Option<Definition>,
+    /// Unique read-only PSI reference after failed applicability, never an edit target.
+    recovered: Option<SymbolId>,
     ty: Ty,
     ambiguous: Vec<SymbolId>,
 }
 impl Resolved {
+    fn navigation(&self) -> Option<Definition> {
+        self.def.or_else(|| self.recovered.map(Into::into))
+    }
     fn bound(id: impl Into<Definition>, ty: Ty) -> Self {
         Self {
             def: Some(id.into()),
@@ -123,6 +129,20 @@ impl<'a> Resolver<'a> {
     }
 
     pub fn at(&mut self, path: &str, line: usize, column: usize) -> Result<Definition> {
+        self.at_position(path, line, column, false)
+    }
+
+    pub fn navigation_at(&mut self, path: &str, line: usize, column: usize) -> Result<Definition> {
+        self.at_position(path, line, column, true)
+    }
+
+    fn at_position(
+        &mut self,
+        path: &str,
+        line: usize,
+        column: usize,
+        navigation: bool,
+    ) -> Result<Definition> {
         ensure!(line > 0 && column > 0, "Line and column are 1-based");
         let file = self.db.file(path)?;
         let unit = self.db.unit(file);
@@ -152,6 +172,9 @@ impl<'a> Resolver<'a> {
                 local: local as u32,
             };
             let result = self.resolve(id);
+            if navigation && let Some(d) = result.navigation() {
+                return Ok(d);
+            }
             if !result.ambiguous.is_empty() {
                 bail!(
                     "Ambiguous target: {}",

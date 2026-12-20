@@ -1,4 +1,5 @@
 //! Java declaration and documentation formatting for the IDEA wire view.
+mod candidates;
 mod comment;
 mod declarations;
 use declarations::{AnnotationSite, modifiers};

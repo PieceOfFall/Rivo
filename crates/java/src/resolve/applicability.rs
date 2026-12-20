@@ -31,6 +31,7 @@ pub(super) struct Applicable {
     pub score: u32,
     pub result: Ty,
     pub uncertain: bool,
+    pub missing_class: bool,
 }
 
 impl Resolver<'_> {
@@ -86,6 +87,18 @@ impl Resolver<'_> {
         release: Option<u16>,
         source: SourceArguments<'_>,
     ) -> Option<Applicable> {
+        self.applicable_with_bindings(id, args, class_params, release, source)
+            .map(|(call, _)| call)
+    }
+
+    pub(super) fn applicable_with_bindings(
+        &self,
+        id: SymbolId,
+        args: &[Ty],
+        class_params: &Bindings,
+        release: Option<u16>,
+        source: SourceArguments<'_>,
+    ) -> Option<(Applicable, Bindings)> {
         let params = &self.db.symbol(id).params;
         // A varargs declaration participates as a fixed array first.
         if args.len() == params.len()
@@ -107,7 +120,7 @@ impl Resolver<'_> {
         release: Option<u16>,
         source: SourceArguments<'_>,
         expand: bool,
-    ) -> Option<Applicable> {
+    ) -> Option<(Applicable, Bindings)> {
         let s = self.db.symbol(id);
         let params = &s.params;
         let mut phase = if expand {
@@ -131,6 +144,7 @@ impl Resolver<'_> {
             false
         };
         let mut uncertain = false;
+        let mut missing_class = false;
         for (i, actual) in args.iter().enumerate() {
             let formal = params.get(i).or_else(|| params.last())?;
             let text = if expand {
@@ -153,6 +167,23 @@ impl Resolver<'_> {
             }
             match self.conversion_at(actual, &target, release) {
                 Some(cost) => score += cost,
+                // ExpressionCompatibilityConstraint accepts a class type
+                // whose declaration cannot be resolved during inference.
+                None if !explicit
+                    && !s.type_params.is_empty()
+                    && source.site.is_some()
+                    && self.db.unit(source.file).lang == Lang::Java
+                    && matches!(source.expressions.get(i), Some(Expr::Typed(_)))
+                    && actual.dims == 0
+                    && !actual.primitive()
+                    && !actual.name.starts_with('<')
+                    && matches!(actual.identity, super::types::Identity::Named)
+                    && self.class(actual).is_none()
+                    && !rivo_java_se::is_platform_type(&actual.name)
+                    && self.catalog.is_none_or(|known| !known(&actual.name)) =>
+                {
+                    missing_class = true
+                }
                 None if self.undecided_platform(actual, &target, release) => uncertain = true,
                 None => return None,
             }
@@ -185,12 +216,16 @@ impl Resolver<'_> {
         if s.type_params.contains(&result.name) && !map.contains_key(&result.name) {
             result = Ty::default();
         }
-        Some(Applicable {
-            phase,
-            score,
-            result,
-            uncertain,
-        })
+        Some((
+            Applicable {
+                phase,
+                score,
+                result,
+                uncertain,
+                missing_class,
+            },
+            map,
+        ))
     }
     pub(super) fn infer_input(
         &self,

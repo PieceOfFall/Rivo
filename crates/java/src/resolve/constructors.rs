@@ -41,7 +41,7 @@ impl Resolver<'_> {
             return None;
         }
         Some(
-            self.choose(choices, file, target, args, UseKind::New)
+            self.choose(choices, file, target, args, UseKind::New, None)
                 .def?
                 .symbol,
         )

@@ -252,7 +252,7 @@ impl Doc<'_> {
         out
     }
 
-    fn method_target(&self, id: SymbolId, class: &str) -> String {
+    pub(super) fn method_target(&self, id: SymbolId, class: &str) -> String {
         let symbol = self.db.symbol(id);
         let types = self
             .resolver

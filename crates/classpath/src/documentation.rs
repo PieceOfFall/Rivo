@@ -205,6 +205,9 @@ impl Libraries {
         } else {
             None
         };
+        if d.parameter.is_none() && db.unit(d.symbol.file).lang == Lang::Java {
+            self.snippets.document(db, d.symbol, budget)?;
+        }
         let annotation_cache = std::cell::RefCell::new(std::collections::HashMap::new());
         let scope = scope::Scope::new(self, p, db, d.symbol.file, budget);
         let library = links::Library::new(index.as_deref(), &self.sdk, budget).in_scope(&scope);
@@ -229,6 +232,21 @@ impl Libraries {
         )?;
         budget.check()?;
         Ok(result)
+    }
+
+    pub fn unresolved_method_info(
+        &self,
+        p: &Project,
+        db: &Snapshot,
+        path: &str,
+        pos: (usize, usize),
+        budget: &Budget,
+    ) -> Result<Option<Value>> {
+        let file = db.file(path)?;
+        let index = self.index(p, budget)?;
+        let scope = scope::Scope::new(self, p, db, file, budget);
+        let library = links::Library::new(Some(&index), &self.sdk, budget).in_scope(&scope);
+        db.unresolved_method_info(p, file, pos, &library, budget)
     }
 
     pub async fn documentation(

@@ -119,10 +119,22 @@ impl Resolver<'_> {
             return None;
         }
         let result = match (statics.is_empty(), instances.is_empty()) {
-            (false, true) => self.choose(statics, id.file, receiver, &shape.inputs, UseKind::Call),
-            (true, false) => {
-                self.choose(instances, id.file, receiver, instance_args?, UseKind::Call)
-            }
+            (false, true) => self.choose(
+                statics,
+                id.file,
+                receiver,
+                &shape.inputs,
+                UseKind::Call,
+                None,
+            ),
+            (true, false) => self.choose(
+                instances,
+                id.file,
+                receiver,
+                instance_args?,
+                UseKind::Call,
+                None,
+            ),
             _ => Resolved {
                 ambiguous: overloads,
                 ..Default::default()

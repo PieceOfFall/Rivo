@@ -1,6 +1,7 @@
 mod generics;
 mod inference;
 mod inherited;
+mod lub;
 pub(super) mod qualification;
 use super::Resolver;
 use crate::SymbolId;

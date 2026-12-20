@@ -280,6 +280,7 @@ impl Resolver<'_> {
             if kind == Kind::Method && idea_compat {
                 // IDEA's name-only matches must never escape the read-only hierarchy.
                 incoming.retain(|&id| db.reference(id).kind != UseKind::MethodLookup);
+                let shared = self.common_bindings(&db.symbol(target).name, budget)?;
                 for (i, &id) in db
                     .references_named(&db.symbol(target).name)
                     .iter()
@@ -288,7 +289,15 @@ impl Resolver<'_> {
                     if i % 256 == 0 {
                         budget.check()?;
                     }
-                    if db.reference(id).kind == UseKind::MethodLookup
+                    if db.reference(id).kind == UseKind::Call {
+                        let recovered = match &shared {
+                            Some(bindings) => bindings[i].recovered,
+                            None => self.resolve(id).recovered,
+                        };
+                        if recovered == Some(target) {
+                            incoming.push(id);
+                        }
+                    } else if db.reference(id).kind == UseKind::MethodLookup
                         && self
                             .lookup_method(id, true)
                             .def
@@ -330,7 +339,13 @@ impl Resolver<'_> {
                     file: target.file,
                     local: n as u32,
                 };
-                if let Some(Definition { symbol, parameter }) = self.definition(reference) {
+                let binding = self.resolve(reference);
+                let definition = if idea_compat {
+                    binding.navigation()
+                } else {
+                    binding.def
+                };
+                if let Some(Definition { symbol, parameter }) = definition {
                     let k = db.symbol(symbol).kind;
                     if let Some(index) = parameter {
                         // The accessor resolves to the same component as

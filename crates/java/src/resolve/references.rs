@@ -21,6 +21,7 @@ struct Entries {
 }
 pub(super) struct Binding {
     pub definition: Option<Definition>,
+    pub recovered: Option<SymbolId>,
     pub ambiguous: Box<[SymbolId]>,
 }
 
@@ -59,6 +60,7 @@ impl Resolver<'_> {
             }
             bindings.push(Binding {
                 definition: r.def,
+                recovered: r.recovered,
                 ambiguous: r.ambiguous.into_boxed_slice(),
             });
         }

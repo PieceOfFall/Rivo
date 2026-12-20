@@ -70,6 +70,7 @@ impl Resolver<'_> {
 
     pub(super) fn member(&self, file: u32, receiver: &Ty, r: &Reference, args: &[Ty]) -> Resolved {
         let mut candidates = Vec::new();
+        let mut rejected = Vec::new();
         let release = self.db.release(file);
         let mut synthetic = None;
         let hierarchy = self.member_hierarchy(receiver);
@@ -141,6 +142,7 @@ impl Resolver<'_> {
                         score: 0,
                         result: self.ty(id.file, s.owner, &s.ty, &inherited),
                         uncertain: false,
+                        missing_class: false,
                     })
                 } else {
                     self.applicable(
@@ -153,6 +155,9 @@ impl Resolver<'_> {
                 };
                 if let Some(call) = choice {
                     candidates.push(Candidate { id, level, call });
+                } else if candidates.is_empty() && r.kind == UseKind::Call && rejected.len() <= 128
+                {
+                    rejected.push((id, ty));
                 }
             }
             // Named member types in binary libraries have their own
@@ -189,13 +194,16 @@ impl Resolver<'_> {
             }
         }
         if !candidates.is_empty() {
-            return self.choose(candidates, file, receiver, args, r.kind);
+            return self.choose(candidates, file, receiver, args, r.kind, Some(r));
         }
         if let Some(synthetic) = synthetic {
             return synthetic;
         }
         if let Some(generated) = self.lombok_build_call(receiver, r, args) {
             return generated;
+        }
+        if !rejected.is_empty() && self.db.unit(file).lang == rivo_syntax::Lang::Java {
+            return self.recover_call(file, r, &rejected);
         }
         // Generic projections for common Java collection calls when sources
         // for the standard library are not loaded. Never invent a declaration.

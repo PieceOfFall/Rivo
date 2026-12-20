@@ -6,7 +6,7 @@ use super::{
     applicability::{Applicable, Phase},
 };
 use crate::SymbolId;
-use rivo_syntax::{Lang, UseKind};
+use rivo_syntax::{Expr, Lang, Reference, UseKind};
 
 pub(super) struct Candidate {
     pub id: SymbolId,
@@ -15,18 +15,32 @@ pub(super) struct Candidate {
 }
 impl Candidate {
     fn resolved(self) -> Resolved {
-        Resolved::bound(self.id, self.call.result)
-    }
-}
-
-fn ambiguous(choices: Vec<Candidate>) -> Resolved {
-    Resolved {
-        ambiguous: choices.into_iter().map(|c| c.id).collect(),
-        ..Resolved::default()
+        if self.call.missing_class {
+            Resolved {
+                recovered: Some(self.id),
+                ty: self.call.result,
+                ..Resolved::default()
+            }
+        } else {
+            Resolved::bound(self.id, self.call.result)
+        }
     }
 }
 
 impl Resolver<'_> {
+    fn ambiguous(&self, choices: Vec<Candidate>, file: u32, kind: UseKind) -> Resolved {
+        let ty = if kind == UseKind::Call && self.db.unit(file).lang == Lang::Java {
+            self.call_result(file, choices.iter().map(|c| &c.call.result))
+        } else {
+            Ty::default()
+        };
+        Resolved {
+            ty,
+            ambiguous: choices.into_iter().map(|c| c.id).collect(),
+            ..Resolved::default()
+        }
+    }
+
     pub(super) fn choose(
         &self,
         mut choices: Vec<Candidate>,
@@ -34,12 +48,13 @@ impl Resolver<'_> {
         receiver: &Ty,
         args: &[Ty],
         kind: UseKind,
+        site: Option<&Reference>,
     ) -> Resolved {
         if choices.len() == 1 {
             return choices.remove(0).resolved();
         }
         if choices.iter().any(|c| c.call.uncertain) {
-            return ambiguous(choices);
+            return self.ambiguous(choices, file, kind);
         }
         if self.db.unit(file).lang != Lang::Java
             || choices
@@ -53,7 +68,7 @@ impl Resolver<'_> {
             return if choices.len() == 1 {
                 choices.remove(0).resolved()
             } else {
-                ambiguous(choices)
+                self.ambiguous(choices, file, kind)
             };
         }
         let earliest = choices
@@ -70,8 +85,37 @@ impl Resolver<'_> {
         // evidence for selecting a particular overload.
         let incomplete = kind == UseKind::MethodRef
             || args.iter().any(|ty| ty.unknown() || ty.name == "<lambda>");
+        // InferenceSession accepts a non-poly reference with no type.
+        // An unresolved nested call cannot supply the child session required
+        // by ExpressionCompatibilityConstraint. Neither implies a safe edit.
+        let inferred = incomplete
+            && kind == UseKind::Call
+            && site.is_some_and(|r| {
+                self.db
+                    .unit(file)
+                    .method_type_arguments(r.at.start)
+                    .is_empty()
+                    && choices
+                        .iter()
+                        .all(|c| !self.db.symbol(c.id).type_params.is_empty())
+                    && args.iter().zip(&r.args).all(|(ty, expr)| {
+                        if !ty.unknown() {
+                            return ty.name != "<lambda>";
+                        }
+                        let Expr::Ref(at) = expr else { return false };
+                        self.db.reference_at(file, *at).is_some_and(|id| {
+                            match self.db.reference(id).kind {
+                                UseKind::Value | UseKind::New => true,
+                                UseKind::Call => {
+                                    self.memo.get(&id).is_some_and(|v| v.def.is_some())
+                                }
+                                _ => false,
+                            }
+                        })
+                    })
+            });
         if choices.len().saturating_mul(arity.max(1)) > 8192 {
-            return ambiguous(choices);
+            return self.ambiguous(choices, file, kind);
         }
         let lineage = self.lineage(receiver);
         let formals = choices
@@ -115,7 +159,7 @@ impl Resolver<'_> {
                 }
                 return choices[i].level < choices[j].level;
             }
-            if incomplete || a.len() != b.len() {
+            if (incomplete && !inferred) || a.len() != b.len() {
                 return false;
             }
             let mut strict = false;
@@ -143,9 +187,17 @@ impl Resolver<'_> {
             }
         }
         if (0..choices.len()).all(|other| other == best || better(best, other)) {
+            if inferred || choices.iter().any(|c| c.call.missing_class) {
+                let chosen = choices[best].id;
+                let ty = choices[best].call.result.clone();
+                let mut multi = self.ambiguous(choices, file, kind);
+                multi.recovered = Some(chosen);
+                multi.ty = ty;
+                return multi;
+            }
             return choices.swap_remove(best).resolved();
         }
-        ambiguous(choices)
+        self.ambiguous(choices, file, kind)
     }
 
     fn specific_parameters(&self, c: &Candidate, arity: usize, mut bindings: Bindings) -> Vec<Ty> {

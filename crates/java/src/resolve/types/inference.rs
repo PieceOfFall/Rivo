@@ -90,11 +90,14 @@ impl Resolver<'_> {
                 return Ty::default();
             }
         }
+        self.intersection(bounds, self.db.release(id.file))
+    }
+
+    pub(super) fn intersection(&self, mut bounds: Vec<Ty>, release: Option<u16>) -> Ty {
         if bounds.len() > 1 {
             // PsiIntersectionType.flatten removes a conjunct when a
             // stronger one is assignable to it. Keep the declaration's
             // parameterization when doing that comparison (JLS 5.1.10).
-            let release = self.db.release(id.file);
             let mut reduced = Vec::new();
             for ty in bounds {
                 let subtype = |sub: &Ty, base: &Ty| {

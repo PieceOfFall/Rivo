@@ -151,7 +151,12 @@ async fn info(i: Invocation) -> Result<Value> {
                 .libraries
                 .source_info(&i.workspace.project, &db, d, snippet, &i.budget)
         };
-        match resolver.at(&path, line, column) {
+        let target = if enhanced {
+            resolver.at(&path, line, column)
+        } else {
+            resolver.navigation_at(&path, line, column)
+        };
+        match target {
             Ok(d) if !enhanced => {
                 let at = db.definition_span(d);
                 let on_definition = db.path(d.symbol.file) == path
@@ -212,6 +217,15 @@ async fn info(i: Invocation) -> Result<Value> {
                         db.documented_at(&i.workspace.project, &path, line, column)?
                     {
                         return Ok(Ok(source_info(documented, false)?));
+                    }
+                    if let Some(info) = i.workspace.libraries.unresolved_method_info(
+                        &i.workspace.project,
+                        &db,
+                        &path,
+                        (line, column),
+                        &i.budget,
+                    )? {
+                        return Ok(Ok(info));
                     }
                     if column > 1
                         && let Ok(prev) = resolver.at(&path, line, column - 1)

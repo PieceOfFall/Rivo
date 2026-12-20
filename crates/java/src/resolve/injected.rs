@@ -54,18 +54,32 @@ fn accepted_entry(entry: tree_sitter::Node<'_>, budget: &Budget) -> Result<bool>
 /// Disjoint source intervals. Imports precede the synthetic class in
 /// the parser, while documentation must use their original positions.
 #[derive(Default)]
-pub(crate) struct Offsets(Vec<(Range<usize>, usize)>);
+pub(crate) struct Offsets {
+    segments: Vec<(Range<usize>, usize)>,
+    /// Only declarations physically inside this fragment have a mappable span.
+    pub(crate) inherited_imports: usize,
+}
 
 impl Offsets {
+    fn contiguous(range: Range<usize>) -> Self {
+        Self {
+            segments: vec![(range, 0)],
+            ..Self::default()
+        }
+    }
+
     fn add(&mut self, start: usize, original: Range<usize>) {
         if !original.is_empty() {
-            self.0.push((start..start + original.len(), original.start));
+            self.segments
+                .push((start..start + original.len(), original.start));
         }
     }
 
     pub(crate) fn original(&self, at: Range<usize>) -> Option<Range<usize>> {
-        let i = self.0.partition_point(|(range, _)| range.end <= at.start);
-        let (segment, offset) = self.0.get(i)?;
+        let i = self
+            .segments
+            .partition_point(|(range, _)| range.end <= at.start);
+        let (segment, offset) = self.segments.get(i)?;
         if at.start < segment.start || at.end > segment.end {
             return None;
         }
@@ -83,7 +97,7 @@ fn shell_unit(text: &str, budget: &Budget) -> Result<(rivo_syntax::Unit, Offsets
         rivo_syntax::parse(Lang::Java, &source, budget)
     };
     let unit = wrap("", text)?;
-    let original = || Offsets(vec![(PREFIX.len()..PREFIX.len() + text.len(), 0)]);
+    let original = || Offsets::contiguous(PREFIX.len()..PREFIX.len() + text.len());
     if unit.diagnostics.is_empty() {
         return Ok((unit, original()));
     }
@@ -122,7 +136,7 @@ fn shell_unit(text: &str, budget: &Budget) -> Result<(rivo_syntax::Unit, Offsets
     body_offsets.add(statements.len(), start..end);
     statements.push_str(&text[start..end]);
     let prefix = imports.len() + PREFIX.len();
-    for (range, offset) in body_offsets.0 {
+    for (range, offset) in body_offsets.segments {
         offsets.add(prefix + range.start, offset..offset + range.len());
     }
     Ok((wrap(&imports, &statements)?, offsets))
@@ -165,14 +179,15 @@ impl Resolver<'_> {
         if external {
             let unit = rivo_syntax::parse(Lang::Java, text, budget)?;
             let (view, fragment) = self.db.with_injection(file, unit, budget)?;
-            return Ok(Some((view, fragment, Offsets(vec![(0..text.len(), 0)]))));
+            return Ok(Some((view, fragment, Offsets::contiguous(0..text.len()))));
         }
         let host = self.db.unit(file);
-        let (mut unit, offsets) = shell_unit(text, budget)?;
+        let (mut unit, mut offsets) = shell_unit(text, budget)?;
         if unit.symbols.first().is_none_or(|s| s.kind != Kind::Class) {
             return Ok(None);
         }
         unit.package = host.package.clone();
+        offsets.inherited_imports = host.imports.len();
         let mut imports = host.imports.clone();
         imports.append(&mut unit.imports);
         unit.imports = imports;
@@ -190,7 +205,7 @@ impl Resolver<'_> {
 
     pub(crate) fn snippet_definition(&mut self, site: RefId) -> Option<SymbolId> {
         let binding = self.resolve(site);
-        if let Some(def) = binding.def {
+        if let Some(def) = binding.navigation() {
             return Some(def.symbol);
         }
         if self.db.reference(site).kind == UseKind::Call && binding.ambiguous.is_empty() {
