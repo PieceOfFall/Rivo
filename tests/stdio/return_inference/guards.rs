@@ -173,3 +173,48 @@ fn passing_a_value_is_not_a_dereference_in_return_inference() -> Result<()> {
         )],
     )
 }
+
+#[test]
+fn collection_delegates_preserve_mutability_and_literal_contracts() -> Result<()> {
+    let view = &["Contract(pure = true)", "NotNull", "UnmodifiableView"][..];
+    let frozen = &["Contract(pure = true)", "NotNull", "Unmodifiable"][..];
+    query(
+        SHAPES,
+        "Shapes",
+        &[
+            ("testView(", view),
+            ("testViewList(", view),
+            ("testSnapshot(", frozen),
+            ("testEmpty(", frozen),
+            (
+                "testOf(",
+                &[
+                    r#"Contract(value = " -> new", pure = true)"#,
+                    "NotNull",
+                    "Unmodifiable",
+                ],
+            ),
+            (
+                "testMutable(",
+                &[r#"Contract(value = "_ -> new", pure = true)"#, "NotNull"],
+            ),
+            ("testDelegate(", frozen),
+            ("testMixed(", &[r#"Contract("_, _ -> !null")"#]),
+            (
+                "testMixedNew(",
+                &[r#"Contract("_, true -> new")"#, "NotNull"],
+            ),
+            (
+                "testMaybe(",
+                &[
+                    r#"Contract(value = "_, true -> null; _, false -> !null", pure = true)"#,
+                    "UnmodifiableView",
+                ],
+            ),
+            (
+                "testOwn(",
+                &[r#"Contract(value = "_ -> param1", pure = true)"#],
+            ),
+        ],
+    )
+}

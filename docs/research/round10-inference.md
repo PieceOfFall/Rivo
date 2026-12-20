@@ -11,3 +11,11 @@ DefaultInferredAnnotationProvider.findInferredAnnotation 先问 getHardcodedCont
 * StandardMethodContract.toNonIntersectingStandardContracts 在委托调用前把有序规则改写为不相交的条件。直接看方法时的默认分支仍为通配符。映射 returnParameter 和 returnThis 时，DelegationContract 读取调用处对应的实参和限定表达式。没有写出接收者时，不能把被调方法的 this 直接带到调用方。单独一条调用语句也能进入委托推断。
 
 MethodReturnInferenceVisitor.isDereferencedInside 只把局部引用用于限定另一个引用或访问数组视作直接解引用。先将一个参数传给 Objects.requireNonNull，再返回原参数，和直接返回调用结果属于两条不同路径。两个独立样例中，前者的快速文档没有方法级 NotNull。原有 Rust 返回值推断额外按调用文本识别 requireNonNull，会错误覆盖这一步。
+
+三项新增的 stdio 回归测试在 c3162f1 上全部失败。在 a93ddac 上，含原测试的 return_inference 16 项通过，独立 IDEA 完整响应从 38/75 提高到 67/75。其余七项为返回值可修改性与集合工厂契约，一项为匿名类构造。
+
+## 返回值可修改性与 SDK 外部契约
+
+使用同组 Shapes 的第 51–61 项作为对照。MethodReturnInferenceVisitor.getResult 根据返回表达式的形态、方法名和分支结果合并证据，MethodReturnInferenceResult.FromDelegate.getMutability 只在没有另一条直接非空结果时合并委托。直接返回 null 的分支不妨碍另一分支提供视图信息，直接 new 一个集合或不同名的两个委托会使推断失效。JavaSourceInference.findMutability 还会检查声明的返回类型本身是否不可变。
+
+Mutability.getMutability 按 Unmodifiable、UnmodifiableView 的次序查询。AnnotationUtil.isAnnotated 的标志 15 包含推断注解，它以返回值非空为准。DefaultInferredAnnotationProvider.findInferredAnnotation 第 92–95 行对这两种查询都返回实际推断的注解，不再逐个核对名字。于是 JDK 的外部 UnmodifiableView 返回给直接调用方时仍是视图，而再委托给这个源码方法时，第一个查询就成功。直接调用、源码再委托和普通可变集合分别设有断言。另一个分歧在 SDK 索引，Contract 的 value 和 mutates 属性以 Java 字符串字面量存放，消费契约前要先取得字符串值。List.of 的零参和有参重载有不同的契约，不能由工厂名决定。
