@@ -49,3 +49,9 @@ Java 类型转换已失败、且至少一侧有可识别声明时按上界不满
 Java 插件要求工厂属于 java.lang.invoke.MethodHandles.Lookup，方法名来自第二个实参。findVirtual 和 findSpecial 查实例方法，findStatic 查静态方法。按类及其继承成员查找同名候选后，只有多个候选时才尝试从 MethodType 还原包含返回类型的完整签名。有签名却没有匹配项时解析失败。签名不可知时保留候选顺序的第一项，这个行为必须限制在只读兼容查询里。静态信息不够时不能据此做改写。
 
 [独立工程](../../tests/fixtures/navigation/call-handles/handles/Samples.java) 的 10 项请求只有两个出向查询和一个私有成员的反例匹配。基础类和子类的入向查询都返回九个引用方。对子类的查询中，直接以子类为目标的查找同时被方法及其最深父声明命中，计作两次。字符串常量、静态性相反和返回类型不匹配的重载均无引用。
+
+第二轮把直接工厂调用、局部 Lookup、局部 Class、Class.forName、局部 MethodType、Class 数组、List.of、嵌套 methodType、重复引用和自定义同名工厂加入 [同一工程](../../tests/fixtures/navigation/call-handles/handles/Samples.java)。第二组原有 1/8，新增读写分离的签名解析后分别为 10/10 和 8/8。只读调用树复用编译上下文解析工厂所属类，未绑定签名不会作为重构依据。语法缓存的序列化布局随之更新。
+
+### SDK 端的验证
+
+Temurin 21.0.13.1 的 ObjectMethods.java 第 92 至 97 行对应类初始化器中三个 Lookup.findVirtual 调用。javap 核对常量池中的声明类型、方法名和 MethodType.methodType 的描述符。SDK 索引原有的反射引用只记录 Class.getMethod 和 getDeclaredMethod，无法产生这三个引用。另加公开引擎测试，检查覆盖 Object 方法能找到该类一次，无关重载不能找到它。保持查找方法和实际调用分开。

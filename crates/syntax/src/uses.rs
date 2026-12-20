@@ -208,6 +208,9 @@ pub fn record<'t>(
             name,
             "getMethod"
                 | "getDeclaredMethod"
+                | "findVirtual"
+                | "findStatic"
+                | "findSpecial"
                 | "forName"
                 | "invokeGetterMethod"
                 | "invokeSetterMethod"

@@ -12,10 +12,15 @@ async fn handle_factories_resolve_by_declaring_class_staticness_and_method_type(
     let read = &[
         "",
         ".absent()",
+        ".classForName()",
         ".direct()",
+        ".directLookup()",
+        ".localClass()",
+        ".localLookup()",
         ".mirror()",
         ".parameter(MethodType)",
         ".reference(Base)",
+        ".repeated()",
         ".returned()",
         ".special()",
         ".typed(Lookup)",
@@ -24,7 +29,17 @@ async fn handle_factories_resolve_by_declaring_class_staticness_and_method_type(
         ("Base.read", read),
         ("Child.read", read),
         ("Base.echo", &[".simple()"]),
-        ("Base.pick(int)", &[".numeric()", ".twisted()"]),
+        (
+            "Base.pick(int)",
+            &[
+                ".arrayType()",
+                ".listType()",
+                ".localType()",
+                ".numeric()",
+                ".twisted()",
+                ".typeType()",
+            ],
+        ),
         ("Base.pick(String)", &[".any(MethodType)", ".textual()"]),
         ("Base.wide", &[".stat()"]),
         ("Base.hidden", &[]),
@@ -36,11 +51,14 @@ async fn handle_factories_resolve_by_declaring_class_staticness_and_method_type(
             .skip(1)
             .map(|line| {
                 line.split_once("treePath=[\"handles.Samples")
-                    .and_then(|(_, s)| s.strip_suffix("\"]"))
+                    .and_then(|(_, s)| s.strip_suffix("\"]]"))
                     .unwrap_or(line)
             })
             .collect::<Vec<_>>();
         assert_eq!(paths, names, "{tree}");
+        if name.ends_with(".read") && !name.starts_with("Unrelated") {
+            assert!(tree.contains("repeated() [2 usages,"), "{tree}");
+        }
         assert_eq!(
             tree.contains("typed(Lookup) [2 usages"),
             name == "Child.read",

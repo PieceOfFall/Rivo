@@ -1,8 +1,9 @@
 //! A reflective name is a source reference, distinct from an invocation.
 //! Only the read-only compatibility tree permits a unique name fallback.
+mod handles;
 use super::{Resolved, Resolver, Ty};
 use crate::{RefId, SymbolId};
-use rivo_syntax::{Kind, LookupClass, LookupSite};
+use rivo_syntax::{Kind, LookupClass, LookupSite, MethodFactory};
 
 impl Resolver<'_> {
     pub fn lookup_may_reference(&mut self, site: RefId, method: SymbolId) -> bool {
@@ -86,13 +87,12 @@ impl Resolver<'_> {
             .then(|| Resolved::bound(id, Ty::named("String")))
     }
 
-    pub(super) fn lookup_method(&self, site: RefId, strict: bool) -> Resolved {
+    pub(super) fn lookup_method(&mut self, site: RefId, strict: bool) -> Resolved {
         let db = self.db;
         let r = db.reference(site);
         let Some(LookupSite::Method(lookup)) = db.unit(site.file).lookup_site(site.local) else {
             return Resolved::default();
         };
-        let declared = lookup.declared;
         let ty = match &lookup.class {
             LookupClass::Literal(raw) => self.ty_at(site.file, r.owner(), raw, r.at.start),
             LookupClass::ForName { owner, binary } => {
@@ -102,11 +102,20 @@ impl Resolver<'_> {
                 Ty::named(db.fqn(id))
             }
         };
+        let (declared, parameters) = match &lookup.factory {
+            MethodFactory::Class {
+                declared,
+                parameters,
+            } => (*declared, parameters),
+            MethodFactory::Handle { call, signature } => {
+                return self.handle_method(site, strict, &ty, *call, signature.as_ref());
+            }
+        };
         let parents = self.lineage(&ty);
         if parents.is_empty() {
             return Resolved::default();
         }
-        let args = lookup.parameters.as_ref().and_then(|args| {
+        let args = parameters.as_ref().and_then(|args| {
             args.iter()
                 .map(|p| self.lookup_parameter(site, p))
                 .collect::<Option<Vec<_>>>()

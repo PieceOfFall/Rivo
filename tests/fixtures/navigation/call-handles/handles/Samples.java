@@ -43,4 +43,22 @@ class Samples {
     void twisted() throws Exception { L.findVirtual(Child.class, "pick", methodType(String.class, int.class)); }
     void mirror() throws Exception { Base.class.getMethod("read"); }
     void reference(Base b) {b.read();}
+
+    void directLookup() throws Exception {MethodHandles.lookup().findVirtual(Base.class,"read",methodType(int.class));}
+    void localLookup() throws Exception {Lookup l=MethodHandles.publicLookup(); l.findVirtual(Base.class,"read",methodType(int.class));}
+    void localClass() throws Exception {Class<?> cls=Base.class; L.findVirtual(cls, "read", methodType(int.class));}
+    void classForName() throws Exception {L.findVirtual(Class.forName("handles.Base"), "read", methodType(int.class));}
+    void localType() throws Exception {MethodType type=methodType(String.class,int.class); L.findVirtual(Base.class,"pick",type);}
+    void arrayType() throws Exception {L.findVirtual(Base.class,"pick",methodType(String.class,new Class[]{int.class}));}
+    void listType() throws Exception {L.findVirtual(Base.class,"pick",methodType(String.class,java.util.List.of(int.class)));}
+    void typeType() throws Exception {L.findVirtual(Base.class,"pick",methodType(String.class,methodType(void.class,int.class)));}
+    void parameterType() throws Exception {L.findVirtual(Base.class,"pick",methodType(String.class,boolean.class));}
+    void repeated() throws Exception { L.findVirtual(Base.class,"read",methodType(int.class)); L.findVirtual(Base.class,"read",methodType(int.class)); }
+    void mistyped(Spoof l) {l.findVirtual(Base.class,"read",methodType(int.class));}
+    void fake() {new Spoof().findVirtual(Base.class,"read",methodType(int.class));}
+    void wrongStatic() throws Exception {L.findVirtual(Base.class, "wide", methodType(long.class,int.class));}
+    void wrongOther() throws Exception {L.findSpecial(Base.class, "wide", methodType(long.class,int.class),Base.class);}
+}
+class Spoof {
+    void findVirtual(Class<?> owner, String method, MethodType descriptor) {}
 }

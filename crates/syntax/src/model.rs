@@ -221,13 +221,31 @@ pub enum LookupSite {
     },
 }
 
-/// A statically named method looked up through java.lang.Class.
+/// A named reflective method reference. Only resolved Java factories qualify.
 /// An unknown parameter list cannot establish a runtime method binding.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct MethodLookup {
     pub class: LookupClass,
-    pub declared: bool,
-    pub parameters: Option<Box<[String]>>,
+    pub factory: MethodFactory,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub enum MethodFactory {
+    Class {
+        declared: bool,
+        parameters: Option<Box<[String]>>,
+    },
+    Handle {
+        call: u32,
+        signature: Option<HandleSignature>,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct HandleSignature {
+    pub factories: Box<[u32]>,
+    pub result: String,
+    pub parameters: Box<[String]>,
 }
 
 /// Java primitive value types. Arrays, wrappers and void are excluded.

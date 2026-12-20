@@ -2,8 +2,9 @@
 //! its body. Retain arguments only for statically known class literals.
 mod accessors;
 mod classes;
+mod handles;
 use crate::{
-    LookupClass, LookupSite, MethodLookup, Reference, UseKind,
+    LookupClass, LookupSite, MethodFactory, MethodLookup, Reference, UseKind,
     parse::{Extractor, child, field},
 };
 use tree_sitter::Node;
@@ -65,7 +66,7 @@ fn direct_target(x: &Extractor<'_>, node: Node<'_>) -> Option<LookupClass> {
 
 /// Only accept a preceding local declaration from this block. Stop at a
 /// possible assignment, a nested scope boundary or a long stretch of code.
-fn local_target(x: &Extractor<'_>, target: Node<'_>) -> Option<LookupClass> {
+fn local_value<'t>(x: &Extractor<'_>, target: Node<'t>) -> Option<Node<'t>> {
     let name = x.text(target);
     let mut statement = target;
     for _ in 0..24 {
@@ -109,7 +110,7 @@ fn local_target(x: &Extractor<'_>, target: Node<'_>) -> Option<LookupClass> {
                 if node.parent()? != statement || statement.kind() != "local_variable_declaration" {
                     return None;
                 }
-                return direct_target(x, field(node, "value")?);
+                return field(node, "value");
             }
             if node.named_child_count() > remaining {
                 return None;
@@ -125,20 +126,24 @@ fn lookup(
     x: &Extractor<'_>,
     call: Node<'_>,
     owner_id: u32,
-    declared: bool,
+    operation: &str,
 ) -> Option<(Reference, MethodLookup)> {
     if call.has_error() || call.end_byte() - call.start_byte() > 8192 {
         return None;
     }
-    let target = field(call, "object")?;
-    let class = if target.kind() == "identifier" {
-        local_target(x, target)?
-    } else {
-        direct_target(x, target)?
-    };
     let args = field(call, "arguments")?;
     let mut cursor = args.walk();
     let mut values = args.named_children(&mut cursor).filter(|v| !v.is_extra());
+    let handle = matches!(operation, "findVirtual" | "findSpecial" | "findStatic");
+    let mut target = if handle {
+        values.next()?
+    } else {
+        field(call, "object")?
+    };
+    if target.kind() == "identifier" {
+        target = local_value(x, target)?;
+    }
+    let class = direct_target(x, target)?;
     let name = values.next()?;
     if name.kind() != "string_literal" {
         return None;
@@ -159,14 +164,25 @@ fn lookup(
         receiver: Default::default(),
         args: Default::default(),
     };
-    Some((
-        reference,
-        MethodLookup {
-            class,
-            declared,
+    let factory = if handle {
+        let signature = handles::signature(x, values.next()?);
+        if operation == "findSpecial" {
+            values.next()?;
+        }
+        if values.next().is_some() {
+            return None;
+        }
+        MethodFactory::Handle {
+            call: field(call, "name")?.start_byte() as u32,
+            signature,
+        }
+    } else {
+        MethodFactory::Class {
+            declared: operation == "getDeclaredMethod",
             parameters: parameters(x, values),
-        },
-    ))
+        }
+    };
+    Some((reference, MethodLookup { class, factory }))
 }
 
 pub(crate) fn record(x: &mut Extractor<'_>, call: Node<'_>, owner_id: u32, operation: &str) {
@@ -174,9 +190,7 @@ pub(crate) fn record(x: &mut Extractor<'_>, call: Node<'_>, owner_id: u32, opera
         accessors::record(x, call, operation == "invokeSetterMethod");
     } else if operation == "forName" {
         classes::record(x, call, owner_id);
-    } else if let Some((reference, lookup)) =
-        lookup(x, call, owner_id, operation == "getDeclaredMethod")
-    {
+    } else if let Some((reference, lookup)) = lookup(x, call, owner_id, operation) {
         x.unit
             .lookups
             .push((x.unit.refs.len() as u32, LookupSite::Method(lookup)));
