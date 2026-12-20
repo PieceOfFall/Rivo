@@ -21,6 +21,8 @@ pub(super) const MAX_ENTRY: u64 = 2 << 20;
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum View {
     Binding,
+    /// Only for matching a compiled member to an SDK source range.
+    SdkMirror,
     /// Keep the same access boundary as Binding, with enough JVM
     /// information to find the matching navigation element afterwards.
     CallBinding,
@@ -107,7 +109,15 @@ impl Set {
         budget: &Budget,
     ) -> Result<Option<Declaration>> {
         budget.check()?;
-        let key = (loc.clone(), if loc.binary() { view } else { View::Binding });
+        let mirror = view == View::SdkMirror && !loc.binary() && self.roots[loc.root].sdk();
+        let key = (
+            loc.clone(),
+            if loc.binary() || mirror {
+                view
+            } else {
+                View::Binding
+            },
+        );
         let lock = || {
             self.declarations
                 .try_lock_for(budget.remaining())
@@ -123,6 +133,7 @@ impl Set {
         }
         let mut unit = if loc.binary() {
             match view {
+                View::SdkMirror => return Ok(None),
                 View::Binding | View::CallBinding | View::Documentation => {
                     binary::unit(name, &data, view, budget)?
                 }
@@ -132,7 +143,12 @@ impl Set {
             let Some(lang) = Lang::for_path(&loc.entry) else {
                 return Ok(None);
             };
-            parse_library(lang, std::str::from_utf8(&data)?, budget)?
+            let text = std::str::from_utf8(&data)?;
+            if mirror && lang == Lang::Java {
+                rivo_syntax::parse_java_mirror(text, budget)?
+            } else {
+                parse_library(lang, text, budget)?
+            }
         };
         budget.check()?;
         // A library's internal calls must never become project usages.

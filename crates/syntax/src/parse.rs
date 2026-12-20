@@ -155,6 +155,7 @@ impl<'s> Extractor<'s> {
 
 enum View {
     Project,
+    Mirror,
     Complete,
     Declarations,
     Callers,
@@ -176,11 +177,23 @@ pub fn parse_call_source(source: &str, budget: &Budget) -> Result<Unit> {
     extract_unit(Lang::Java, source, budget, View::Callers)
 }
 
+/// SDK search needs only nonlocal owners, erased signatures and spans.
+/// This view must not be used for resolving calls or binding a project.
+pub fn parse_java_mirror(source: &str, budget: &Budget) -> Result<Unit> {
+    budget.check()?;
+    if source.len() as u64 <= MAX_FILE_BYTES
+        && let Some(tree) = qualifiers::tree(source, None, budget)?
+    {
+        return extract_tree(Lang::Java, source, budget, View::Mirror, &tree);
+    }
+    extract_unit(Lang::Java, source, budget, View::Mirror)
+}
+
 /// Transient SDK qualifier view for a single method name.
 pub fn parse_qualifier_source(source: &str, name: &str, budget: &Budget) -> Result<Unit> {
     budget.check()?;
     if source.len() as u64 <= MAX_FILE_BYTES
-        && let Some(tree) = qualifiers::tree(source, name, budget)?
+        && let Some(tree) = qualifiers::tree(source, Some(name), budget)?
     {
         return extract_tree(Lang::Java, source, budget, View::Callers, &tree);
     }
@@ -206,7 +219,7 @@ fn extract_tree(
     view: View,
     tree: &Tree,
 ) -> Result<Unit> {
-    let references = !matches!(view, View::Declarations);
+    let references = !matches!(view, View::Declarations | View::Mirror);
     let unit = Unit {
         lang,
         hash: *blake3::hash(source.as_bytes()).as_bytes(),
@@ -224,7 +237,7 @@ fn extract_tree(
         result_contexts: Vec::new(),
         method_arguments: Vec::new(),
         java_text: Vec::new(),
-        owner_positions: if lang == Lang::Java && !matches!(view, View::Callers) {
+        owner_positions: if lang == Lang::Java && !matches!(view, View::Callers | View::Mirror) {
             crate::java::visits::index(tree.root_node(), source, budget)?
         } else {
             Box::default()
@@ -329,7 +342,11 @@ fn extract_tree(
         };
         // A Java field declaration can contain multiple declarators.
         // Each initializer belongs to its field, even on a shared line.
-        if cursor.goto_first_child() {
+        // Local declarations in executable blocks have no source mirror
+        // for named members. Keep nested type bodies and field declarations.
+        let skip_block =
+            matches!(view, View::Mirror) && matches!(node.kind(), "block" | "constructor_body");
+        if !skip_block && cursor.goto_first_child() {
             let fields = if lang == Lang::Java
                 && matches!(node.kind(), "field_declaration" | "constant_declaration")
             {

@@ -26,7 +26,8 @@ pub use java::duplicates::Fragment as JavaFragment;
 pub use java::visits::OWNER_VISIT_LIMIT;
 pub use model::*;
 pub use parse::{
-    parse, parse_call_source, parse_library, parse_project, parse_qualifier_source, syntax_tree,
+    parse, parse_call_source, parse_java_mirror, parse_library, parse_project,
+    parse_qualifier_source, syntax_tree,
 };
 mod kotlin;
 mod kotlin_recovery;

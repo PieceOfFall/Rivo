@@ -32,7 +32,7 @@ impl Body {
 
 // Only punctuation and a handful of ASCII keywords matter here. All
 // potential false positives (including enum constants) are checked below.
-fn candidates(text: &str, name: &str, budget: &Budget) -> Result<Vec<(usize, usize)>> {
+fn candidates(text: &str, name: Option<&str>, budget: &Budget) -> Result<Vec<(usize, usize)>> {
     let bytes = text.as_bytes();
     let mut ranges = vec![];
     let mut pos = 0;
@@ -112,7 +112,7 @@ fn candidates(text: &str, name: &str, budget: &Budget) -> Result<Vec<(usize, usi
                     && let Some(done) = body.take()
                     && !done.keep
                     && start - done.start > 8
-                    && !text[done.start..start].contains(name)
+                    && name.is_none_or(|n| !text[done.start..start].contains(n))
                 {
                     ranges.push((done.start, start));
                 }
@@ -136,8 +136,8 @@ fn candidates(text: &str, name: &str, budget: &Budget) -> Result<Vec<(usize, usi
     Ok(ranges)
 }
 
-pub(super) fn tree(text: &str, name: &str, budget: &Budget) -> Result<Option<Tree>> {
-    if name.is_empty() || text.contains("\\u") || text.contains("\"\"\"") {
+pub(super) fn tree(text: &str, name: Option<&str>, budget: &Budget) -> Result<Option<Tree>> {
+    if name.is_some_and(str::is_empty) || text.contains("\\u") || text.contains("\"\"\"") {
         return Ok(None);
     }
     let ranges = candidates(text, name, budget)?;

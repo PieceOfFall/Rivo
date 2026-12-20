@@ -99,3 +99,83 @@ fn uncertain_qualifier_ranges_fall_back_to_the_complete_caller_view() -> Result<
     }
     Ok(())
 }
+
+fn navigation_surface(unit: &rivo_syntax::Unit) -> Vec<String> {
+    let mut rows = vec![format!("{} {:?}", unit.package, unit.imports)];
+    for (i, symbol) in unit.symbols.iter().enumerate() {
+        // Locals in initializer blocks have a type owner, but have no
+        // member in the class file for Mirror::span to navigate from.
+        if symbol.kind == rivo_syntax::Kind::Local {
+            continue;
+        }
+        let mut index = Some(i as u32);
+        while let Some(id) = index {
+            let s = &unit.symbols[id as usize];
+            if unit.is_local_type(id) || s.is_anonymous() || (id as usize != i && !s.kind.is_type())
+            {
+                break;
+            }
+            index = s.owner;
+            if index.is_none() {
+                let bounds = symbol
+                    .type_params
+                    .iter()
+                    .map(|p| (p, unit.first_bound(symbol, p)))
+                    .collect::<Vec<_>>();
+                let parameters = symbol
+                    .params
+                    .iter()
+                    .map(|p| (&p.name, &p.ty))
+                    .collect::<Vec<_>>();
+                rows.push(format!(
+                    "{} {:?} {:?} {:?} {:?}",
+                    unit.fqn(i),
+                    symbol.kind,
+                    symbol.declaration,
+                    bounds,
+                    parameters
+                ));
+            }
+        }
+    }
+    rows
+}
+
+#[test]
+fn source_mirrors_preserve_owner_paths_erasure_and_exact_spans() -> Result<()> {
+    use rivo_syntax::{Lang, parse_java_mirror, parse_library};
+    let budget = Budget::seconds(15);
+    let fields = "int a=7; System.out.println(a);\n".repeat(300);
+    let text = format!(
+        r#"package demo;
+import java.util.List;
+class Parent<T extends Number> {{
+   /** A method before the target. */ void longBody() {{ {fields} }}
+   void local() {{ class Nested {{ void target() {{}} }} }}
+   Object anonymous() {{ return new Object(){{ void target() {{}} }}; }}
+   class Nested<K extends T> {{
+     /** Attached. */ @Deprecated <E extends K> void target(E e,List<String>... more) {{ String s="🌍"; /* ) }} */ }}
+     int target() {{return 42;}}
+   }}
+   interface Names {{ void target(int n); }}
+   static {{ int first = 1; System.out.println(first); }}
+   int first, second;
+}}
+class Other {{ Other() {{ this(2); }} Other(int x) {{}} }}
+"#
+    );
+    for input in [
+        text.clone(),
+        text.replace('\n', "\r\n"),
+        text.replace("42", r"\u0034\u0032"),
+        text.replace("🌍", "\"\"\""),
+    ] {
+        let complete = parse_library(Lang::Java, &input, &budget)?;
+        let mirror = parse_java_mirror(&input, &budget)?;
+        assert_eq!(navigation_surface(&mirror), navigation_surface(&complete));
+        assert_eq!(complete.hash, mirror.hash);
+        assert!(mirror.refs.is_empty());
+        assert!(mirror.java_fragments.is_empty());
+    }
+    Ok(())
+}

@@ -2,6 +2,7 @@
 //! top-level and nested types. Search and call navigation use the same
 //! owner and erasure checks before exposing a source position.
 use super::Signatures;
+use crate::declarations::View;
 use crate::{archive::Location, catalog::Catalog, classfile::Member};
 use anyhow::Result;
 use rivo_core::{Budget, Project};
@@ -45,6 +46,29 @@ impl Mirror {
         fqn: &str,
         budget: &Budget,
     ) -> Result<Option<Self>> {
+        Self::lookup_in(project, db, primary, version, fqn, budget, View::Binding)
+    }
+
+    pub fn search(
+        project: &Project,
+        db: &Catalog,
+        primary: Option<&str>,
+        version: Option<ClassVersion>,
+        fqn: &str,
+        budget: &Budget,
+    ) -> Result<Option<Self>> {
+        Self::lookup_in(project, db, primary, version, fqn, budget, View::SdkMirror)
+    }
+
+    fn lookup_in(
+        project: &Project,
+        db: &Catalog,
+        primary: Option<&str>,
+        version: Option<ClassVersion>,
+        fqn: &str,
+        budget: &Budget,
+        view: View,
+    ) -> Result<Option<Self>> {
         let Some(primary) = primary else {
             return Ok(None);
         };
@@ -53,7 +77,7 @@ impl Mirror {
         };
         let Some(file) = db
             .archives
-            .declaration(project, primary, loc.clone(), budget)?
+            .declaration_in(project, primary, loc.clone(), view, budget)?
         else {
             return Ok(None);
         };

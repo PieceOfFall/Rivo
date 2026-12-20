@@ -84,7 +84,7 @@ impl Lookup<'_> {
             if local {
                 Ok(None)
             } else {
-                Mirror::lookup(
+                Mirror::search(
                     self.project,
                     db,
                     header.source_class().as_deref(),
