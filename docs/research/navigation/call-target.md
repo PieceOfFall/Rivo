@@ -4,7 +4,7 @@
 
 ## 入口与请求
 
-`AnalysisToolset.analyze_calls` 进入 `CallHierarchyAnalysisSupportKt.analyzeCalls`。`symbolFqn` 去掉首尾空白，保留内部字符。`depth` 和 `childOffset` 非负，`maxChildren` 和 `maxNodes` 为正，空的 `treePath` 等价于空列表。校验数字后拒绝空白名称。`timeout` 以毫秒交给协程超时，测试中 0 产生超时错误。保留原始输入供报错。
+`AnalysisToolset.analyze_calls` 进入 `CallHierarchyAnalysisSupportKt.analyzeCalls`。`symbolFqn` 去掉首尾空白，保留内部字符。`depth` 和 `childOffset` 非负，`maxChildren` 和 `maxNodes` 为正，空的 `treePath` 等价于空列表。校验数字后拒绝空白名称。`timeout` 以毫秒交给协程。前置校验通过后，非正值使 withTimeoutOrNull 直接返回空，工具把修剪后的查询名写入普通超时文本。取消和参数校验另有分支，见[同版字节码复核](../phase1/calls-entry.md)。
 
 ## 首次去重按 PSI 元素进行
 
