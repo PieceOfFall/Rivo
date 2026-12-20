@@ -14,5 +14,6 @@ mod navigation;
 mod resolve;
 pub use resolve::{
     ApiMethod, CallKey, CallNode, CallOptions, CallProvider, CallQualifier, CallQuery, Definition,
-    Direction, ExternalCall, Resolver, Usages, display_call_parameters, display_call_type,
+    Direction, ExternalCall, Resolver, SnippetCaller, SnippetCalls, Usages,
+    display_call_parameters, display_call_type,
 };

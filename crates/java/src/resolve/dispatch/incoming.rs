@@ -125,7 +125,7 @@ impl Resolver<'_> {
     }
 }
 
-struct Search {
+pub(in crate::resolve) struct Search {
     target: SymbolId,
     owner: SymbolId,
     ancestors: HashMap<SymbolId, Ty>,
@@ -139,7 +139,17 @@ struct Matches {
 }
 
 impl Search {
-    fn new(
+    pub(in crate::resolve) fn reference_count(
+        &mut self,
+        resolver: &mut Resolver<'_>,
+        site: RefId,
+        resolved: SymbolId,
+    ) -> usize {
+        let hits = self.matches(resolver, resolved);
+        self.count(resolver, site, resolved, &hits)
+    }
+
+    pub(in crate::resolve) fn new(
         resolver: &Resolver<'_>,
         target: SymbolId,
         owner: SymbolId,

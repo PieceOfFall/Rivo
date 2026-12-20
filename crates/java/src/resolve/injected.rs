@@ -1,9 +1,11 @@
 //! Java snippets live in a separate PSI file. Bind them in an isolated
 //! source view with the package, imports and lexical class of their host.
 //! Do not publish example declarations or calls to the project index.
+mod calls;
 use super::Resolver;
 use crate::{RefId, Snapshot, SymbolId};
 use anyhow::Result;
+pub use calls::{SnippetCaller, SnippetCalls};
 use parking_lot::Mutex;
 use rivo_core::Budget;
 use rivo_syntax::{Expr, Kind, Lang, UseKind, javadoc::DocReference};

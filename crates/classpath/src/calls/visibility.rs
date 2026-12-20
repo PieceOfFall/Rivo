@@ -8,7 +8,12 @@ use rivo_project::BuildSystem;
 use rivo_syntax::Kind;
 use std::{collections::HashMap, path::Path, sync::Arc};
 
+// SDK method IDs are below 850,000. Source-only dependency keys start at
+// bit 28. Injected callers have no physical method body to follow.
+const SNIPPET_KEYS: std::ops::Range<u32> = 1 << 27..1 << 28;
+
 pub(super) struct Visibility<'a> {
+    next_snippet: u32,
     libraries: &'a Libraries,
     catalog: Option<Arc<super::Catalog>>,
     project: &'a Project,
@@ -37,6 +42,7 @@ impl<'a> Visibility<'a> {
             project,
             budget,
             files: db.files.len() as u32,
+            next_snippet: SNIPPET_KEYS.start,
             sdk: rivo_toolchain::jdk::java_home()
                 .map(|sdk| format!("{}/", relative(project.root(), &sdk))),
             compiler: None,
@@ -142,6 +148,9 @@ impl rivo_java::CallProvider for Visibility<'_> {
     ) -> Result<Vec<ExternalCall>> {
         use super::library_overrides::{self, LIB_KEY_BIT};
         use super::platform::Query;
+        if matches!(key, CallKey::External(id) if SNIPPET_KEYS.contains(&id)) {
+            return Ok(Vec::new());
+        }
         if direction == Direction::Outgoing
             && let CallKey::External(k) = key
             && k & (1 << 31 | 1 << 30) == 0
@@ -246,6 +255,35 @@ impl rivo_java::CallProvider for Visibility<'_> {
         } else {
             Vec::new()
         };
+        if direction == Direction::Incoming
+            && let CallKey::Symbol(target) = key
+        {
+            for caller in self.libraries.snippets.project(db, target, self.budget)? {
+                if self.visible(
+                    db,
+                    target,
+                    SymbolId {
+                        file: caller.file,
+                        local: 0,
+                    },
+                )? {
+                    let path = Path::new(db.path(caller.file));
+                    if let Some(name) = path.file_name() {
+                        ensure!(
+                            self.next_snippet < SNIPPET_KEYS.end,
+                            "Too many snippet calls"
+                        );
+                        out.push(ExternalCall {
+                            key: self.next_snippet,
+                            signature: caller.signature,
+                            file_path: relative(self.project.root(), &Path::new("/").join(name)),
+                            usages: caller.usages,
+                        });
+                        self.next_snippet += 1;
+                    }
+                }
+            }
+        }
         if run_sources {
             if self.sources.is_none() {
                 self.sources = Some(super::dependencies::Session::new(

@@ -196,6 +196,7 @@ pub struct Libraries {
     pub(super) cached: Arc<Mutex<Cached>>,
     pub platform: crate::Platform,
     pub(super) calls: Arc<crate::calls::CallCache>,
+    pub(super) snippets: Arc<rivo_java::SnippetCalls>,
     pub(super) sdk: Arc<crate::sdk_sources::Sources>,
 }
 
