@@ -28,3 +28,7 @@ Rivo 先前只有单文件的表达式和声明检查，没有项目级的 Java 
 首轮的两条漏报涉及 switch 语句。核对 intellij.java.syntax.jar（9cc2d0078c8e）的 StatementParser.parseSwitchLabelStatement 和 intellij.java.psi.impl.jar（894950f4c796）的 PsiCodeBlockImpl。冒号结束一个独立的 SWITCH_LABEL_STATEMENT。后续语句仍是 CODE_BLOCK 的直接孩子，各自有 3 分。箭头规则则包住右边的表达式语句、块或 throw。Tree-sitter 的 switch_block_statement_group 额外包住冒号分支的后续语句。首版按这个分组计算，导致低估。JavaDuplicateScope 不为 switch 语句的代码块建立子序列窗口，表达式另行处理。
 
 独立控制项目取 18 个文件，共 36 个请求。每个冒号分支只返回一个变量时，2 个 case 和 default 不报、3 个 case 开始报。箭头表达式从 5 个 case 开始报。单一冒号分支中重复式赋值从 3 句开始报。另测在 switch 前后各有语句的阈值。
+
+4a21b89 修复前后的独立 switch 对照由 0/18 提升到 18/18，另五组 82 条维持一致。单元工程首次套用默认 Java 8 导致箭头语法被拒，改回实录的 Java 17 后，5 个公共回归测试全部通过。原六项目的 get_file_problems 匹配 101/101 条该检查，逐项目分别为 Jackson 47、Guava 22、Commons 29、MyBatis 1、若依 2 和 PetClinic 0。lint_files 有效对照匹配 100/100，保留一个 IDEA 超时。两种工具均未观察到该检查额外提示。
+
+只覆盖 Java 默认索引设置。现有项目模型能识别测试根与 generated 路径，暂未完整建模 IDEA 的文件嵌套、由外部系统标记的生成文件以及自定义匿名化选项。语法树的分组与 IDEA 还有差别，片段键只在 Rivo 自己的同版本索引中使用。未在其他项目证明零误差。
