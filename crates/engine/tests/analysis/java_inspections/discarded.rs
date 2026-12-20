@@ -94,13 +94,19 @@ async fn java8_a_consumer_discards_the_result_while_a_function_returns_it() -> R
     }
     for body in [
         "java.util.function.Function<String,String> f=s->s.trim(); f.apply(args[0]);",
+        "java.util.function.Function<String,String> f=s->{return s.trim();}; f.apply(args[0]);",
         "java.util.function.Supplier<String> f=()->args[0].trim(); f.get();",
+        "java.util.function.Supplier<String> f=()->{return args[0].trim();}; f.get();",
         "String s=args[0].trim();System.out.print(s);",
         "String s=args[0];s=s.trim();System.out.print(s);",
     ] {
         let actual = inspect(body, "").await?;
         ensure!(actual.is_empty(), "{body}: {actual:?}");
     }
+    let body = "java.util.function.Function<String,String> f=\
+                s->{s.length();return s.trim();}; f.apply(args[0]);";
+    let actual = inspect(body, "").await?;
+    ensure!(actual == ["String.length"], "{body}: {actual:?}");
     Ok(())
 }
 
