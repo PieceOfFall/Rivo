@@ -125,6 +125,7 @@ impl Session {
             return Ok(out);
         }
         match target {
+            CallKey::RecordAccessor(..) => return Ok(out),
             CallKey::Symbol(id) => {
                 let name = &db.symbol(id).name;
                 let finder = Finder::new(name);

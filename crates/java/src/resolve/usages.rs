@@ -254,6 +254,17 @@ impl Resolver<'_> {
         idea_compat: bool,
         budget: &Budget,
     ) -> Result<BTreeMap<SymbolId, Vec<RefId>>> {
+        self.sites_with_accessors(target, direction, idea_compat, &mut BTreeMap::new(), budget)
+    }
+
+    pub(super) fn sites_with_accessors(
+        &mut self,
+        target: SymbolId,
+        direction: Direction,
+        idea_compat: bool,
+        accessors: &mut BTreeMap<(SymbolId, u32), usize>,
+        budget: &Budget,
+    ) -> Result<BTreeMap<SymbolId, Vec<RefId>>> {
         let db = self.db;
         let mut calls = BTreeMap::<SymbolId, Vec<RefId>>::new();
         let kind = db.symbol(target).kind;
@@ -319,12 +330,19 @@ impl Resolver<'_> {
                     file: target.file,
                     local: n as u32,
                 };
-                if let Some(Definition {
-                    symbol,
-                    parameter: None,
-                }) = self.definition(reference)
-                {
+                if let Some(Definition { symbol, parameter }) = self.definition(reference) {
                     let k = db.symbol(symbol).kind;
+                    if let Some(index) = parameter {
+                        // The accessor resolves to the same component as
+                        // the field, but is a callable light member in PSI.
+                        if idea_compat
+                            && k == Kind::Record
+                            && matches!(r.kind, UseKind::Call | UseKind::MethodRef)
+                        {
+                            *accessors.entry((symbol, index)).or_default() += 1;
+                        }
+                        continue;
+                    }
                     // Annotation attribute assignments (`@Ann(attr = ...)`) are incoming
                     // references to the annotation element, never outgoing method calls.
                     if matches!(r.receiver, rivo_syntax::Expr::Typed(_))

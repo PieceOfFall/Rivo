@@ -4,11 +4,13 @@ use super::{CallNode, CallOptions};
 use crate::{Direction, Resolver, Snapshot, SymbolId};
 use anyhow::{Context, Result, ensure};
 use rivo_core::Budget;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CallKey {
     Symbol(SymbolId),
+    /// A light PSI method has no body or indexed symbol of its own.
+    RecordAccessor(SymbolId, u32),
     External(u32),
 }
 
@@ -115,7 +117,13 @@ impl Resolver<'_> {
                 })
                 .collect()
         } else {
-            self.edges(target, Direction::Incoming, true, budget)?
+            self.edges(
+                target,
+                Direction::Incoming,
+                true,
+                &mut BTreeMap::new(),
+                budget,
+            )?
         };
         Ok(edges
             .into_iter()
@@ -199,10 +207,14 @@ impl Builder<'_, '_> {
         }
         let db = self.resolver.db;
         let mut steps = Vec::new();
+        if matches!(key, CallKey::RecordAccessor(_, _)) {
+            return Ok(steps);
+        }
         if let CallKey::Symbol(id) = key {
-            for (child, sites) in self
-                .resolver
-                .edges(id, self.direction, strict, self.budget)?
+            let mut accessors = BTreeMap::new();
+            for (child, sites) in
+                self.resolver
+                    .edges(id, self.direction, strict, &mut accessors, self.budget)?
             {
                 if self.provider.visible(db, id, child)? {
                     steps.push(if strict && self.direction == Direction::Incoming {
@@ -214,6 +226,17 @@ impl Builder<'_, '_> {
                         }
                     } else {
                         Step::symbol(db, child, sites, strict)
+                    });
+                }
+            }
+            for ((record, index), usages) in accessors {
+                if self.provider.visible(db, id, record)? {
+                    let param = &db.symbol(record).params[index as usize];
+                    steps.push(Step {
+                        key: CallKey::RecordAccessor(record, index),
+                        signature: format!("{}()", param.name),
+                        external_path: None,
+                        usages,
                     });
                 }
             }
@@ -263,10 +286,14 @@ impl Builder<'_, '_> {
         let db = self.resolver.db;
         let (mut file_path, line) = match step.key {
             CallKey::Symbol(id) => (db.path(id.file).to_owned(), db.symbol(id).at.line),
+            CallKey::RecordAccessor(record, index) => (
+                db.path(record.file).to_owned(),
+                db.symbol(record).params[index as usize].at.line,
+            ),
             CallKey::External(_) => (step.external_path.context("Missing library location")?, 0),
         };
         if self.options.idea_compat {
-            if let CallKey::Symbol(id) = step.key
+            if let CallKey::Symbol(id) | CallKey::RecordAccessor(id, _) = step.key
                 && let Some(path) = self.provider.navigation_path(db, id)?
             {
                 file_path = path;

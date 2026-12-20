@@ -16,6 +16,7 @@ impl Resolver<'_> {
         target: SymbolId,
         direction: Direction,
         idea_compat: bool,
+        accessors: &mut BTreeMap<(SymbolId, u32), usize>,
         budget: &Budget,
     ) -> Result<Vec<(SymbolId, usize)>> {
         let mut counts = BTreeMap::new();
@@ -37,7 +38,8 @@ impl Resolver<'_> {
         {
             return Ok(vec![]);
         }
-        let direct = self.call_sites(target, direction, idea_compat, budget)?;
+        let direct =
+            self.sites_with_accessors(target, direction, idea_compat, accessors, budget)?;
         for (&owner, sites) in &direct {
             counts.insert(owner, sites.len());
         }

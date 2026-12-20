@@ -164,6 +164,7 @@ impl Session {
             _ => None,
         };
         let keys: Vec<u32> = match query {
+            Query::Member(CallKey::RecordAccessor(..)) => vec![],
             Query::Member(CallKey::External(key)) => vec![key],
             Query::Member(CallKey::Symbol(id)) => graph.key(db, id).into_iter().collect(),
             Query::Contracts(_, contracts) => contracts
