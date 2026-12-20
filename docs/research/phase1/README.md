@@ -10,9 +10,9 @@
 
 | 入口 | 已追到的调用链 | 仍需沿代码核对 |
 |---|---|---|
-| get_file_problems | [请求和输出](lint-entry.md) → [主检查](main-passes.md) → [普通高亮](general-highlighting.md) → [Java 分派](java-dispatch.md)及[未使用导入](unused-imports.md) | 局部和外部检查执行、profile、抑制、注入、Java 各检查器的内部判断、控制流和数据流 |
+| get_file_problems | [请求和输出](lint-entry.md) → [主检查](main-passes.md) → [普通高亮](general-highlighting.md) → [Java 分派](java-dispatch.md)、[未使用导入](unused-imports.md)及[注入高亮](injected-highlighting.md) | 局部和外部检查执行、profile、抑制、注入器的触发条件、Java 各检查器的内部判断、控制流和数据流 |
 | lint_files | [批量选择、逐文件失败与合并](lint-entry.md) → 与单文件共用的[主检查](main-passes.md)和[注册来源](inspection-registry.md) | 主检查的内部依赖、跨文件取消及缓存、并发结果顺序、无 ID 和非首录检查的来源 |
-| get_symbol_info | [定位与文档目标](symbol-entry.md) → [引用](reference-resolution.md) → [重载选择](overload-order.md)与[泛型会话](inference-container.md) → [替换](type-substitution.md)与[访问判断](member-access.md) → [编译声明与源码](classfile-navigation.md) → [文档分派](javadoc-generation.md)、[签名](javadoc-signatures.md)、[常量](constant-evaluation.md)、[标签](javadoc-sections.md)、[外部文档](javadoc-external.md)及[Markdown 转换](symbol-markdown.md) | 编辑器和注入位置、扩展拦截、目标指针、注释正文与片段、高亮、外部读取和失效后的恢复 |
+| get_symbol_info | [定位与文档目标](symbol-entry.md) → [引用](reference-resolution.md) → [重载选择](overload-order.md)与[泛型会话](inference-container.md) → [替换](type-substitution.md)与[访问判断](member-access.md) → [编译声明与源码](classfile-navigation.md) → [文档分派](javadoc-generation.md)、[签名](javadoc-signatures.md)、[常量](constant-evaluation.md)、[标签](javadoc-sections.md)、[外部文档](javadoc-external.md)、[行内标签与片段](javadoc-inline.md)、[Markdown 转换](symbol-markdown.md)及[注入偏移](injection-offsets.md) | 编辑器、注入器选择、扩展拦截、目标指针、Markdown 解析与代码高亮、外部读取和失效后的恢复 |
 | analyze_calls | [根、树和渲染](calls-entry.md) → [Java 入向与出向](calls-java.md) → [类成员](class-members.md)与[补充声明](generated-members.md) → [方法候选](method-candidates.md)及[方法引用](method-reference-search.md) → [继承签名](method-hierarchy.md)与[父方法](super-search.md) | 索引候选、引用和覆写搜索扩展、可达作用域、合成身份和跨语言归属 |
 
 共享层从[模块与根](module-order.md)、[上下文](context-selection.md)、[文件视图](file-views.md)分到[Java 源码](java-psi-creation.md)与[二进制](classfile-psi.md)。从[存根写入](stub-index-keys.md)、[声明查找](declaration-lookup.md)和[模块访问](java-module-access.md)可继续追到[方法查找](java-method-lookup.md)、[附加约束](inference-order.md)及[变量回填](inference-bounds.md)。还要逐层检查源码语法和恢复、索引的读写与有效性、SDK 选择、类型转换、空性和契约的来源、控制流与数据流。下面的条目用于复查具体方法，条目数量不能作为完成率。
@@ -189,6 +189,10 @@
 * [注入的发现和缓存](injection-lookup.md)检查宿主身份、扩展顺序、父链上的空结果、未提交文档和光标边界。
 * [注入文件的创建与复用](injected-file-creation.md)反查注册、解码、虚拟窗口、树叶回写、范围重叠和文件合并的条件。
 * [宿主、窗口与解码坐标](injection-offsets.md)核对多段空隙、光标选边、区间裁剪、行号、冻结窗口和可编辑区域。
+* [注入器能处理的宿主类型](injector-host-types.md)核对 74 条 XML 声明、73 个实现的类型来源，含继承、延迟初始化、UAST 与旧接口。
+* [注入诊断回到宿主](injected-highlighting.md)区分宿主搜集与视图去重、访客和注解器两种范围来源、行末处理、修复映射、背景和语法的数值门槛。
+* [宿主提交与注入重解析](injection-reparse.md)从提交线程跟踪旧窗口选取、两次宿主定位、差量生成、指针替换和缓存发布时间。
+* [智能指针的事件重放](marker-updates.md)核对全量替换、严格行映射、贪心端点、零长范围、移动插入及差量失败后的坐标计算。
 
 ## 复核顺序
 
