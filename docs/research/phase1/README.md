@@ -109,6 +109,9 @@
 * [方法签名和擦除](method-signatures.md)区分普通签名、层级签名、改名统一、相等、子签名、返回替代和重排的交集界。
 * [方法层级的构造](method-hierarchy.md)核对三种相等策略、父分支展开、返回竞争、强制合并、可访问边和缓存。
 * [父方法查询和扩展执行](super-search.md)跟到 JLS 参数、Groovy 的条件、最深父方法去重、读锁、取消、异常与排序。
+* [成员访问控制](member-access.md)跟到目录、片段、私有和受保护访问、跨包继承、模块及匿名类上下文。
+* [调用表达式的类型](call-expression-type.md)定位多候选合并次序、getClass、raw 参数、重载期间的缓存绕行与空结果。
+* [返回类型的空性扩展](call-type-nullability.md)追到 Stream、AssertJ、实参与变长形式、lambda 谓词和纯方法契约。
 
 ## 复核顺序
 
