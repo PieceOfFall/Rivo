@@ -27,7 +27,7 @@ pub(crate) struct Index {
     pub sources: Arc<crate::sdk_sources::Sources>,
     pub archives: archive::Set,
     attached: parking_lot::Mutex<Option<Arc<archive::Set>>>,
-    directories: Vec<Arc<Directory>>,
+    pub(super) directories: Vec<Arc<Directory>>,
 }
 
 impl Index {

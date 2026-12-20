@@ -23,6 +23,7 @@ struct Entry {
 
 #[derive(Default)]
 pub(super) struct Directory {
+    pub(super) versions: std::sync::OnceLock<super::library::Versions>,
     raw: String,
     entries: Vec<Entry>,
     filter: Vec<u64>,

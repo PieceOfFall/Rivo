@@ -7,6 +7,7 @@ mod hierarchy;
 pub use hierarchy::MemberHierarchy;
 pub(super) mod index;
 pub(super) use index::Cache;
+mod library;
 mod paths;
 mod scope;
 
@@ -27,6 +28,7 @@ pub struct CheckClasspath {
     imported: Option<gradle::Model>,
     last: Option<Selection>,
     ancestors: hierarchy::Ancestors,
+    idea_artifacts: std::cell::OnceCell<std::collections::HashSet<String>>,
     doc_source: Option<Arc<Snapshot>>,
     nonnull_cache:
         std::cell::RefCell<std::collections::HashMap<(String, String, String, usize), bool>>,
@@ -47,6 +49,7 @@ impl Libraries {
             imported,
             last: None,
             ancestors: Default::default(),
+            idea_artifacts: Default::default(),
             doc_source: None,
             nonnull_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
         })
