@@ -1,7 +1,11 @@
 //! The canonical PSI comparison strips parentheses, compares bound
 //! declarations and checks receivers for instance members. Reusing a
 //! repeated operation additionally needs evidence that the read is safe.
-use super::{Context, numbers::literal, same_operation};
+use super::{
+    Context,
+    numbers::{integral_literal, literal},
+    same_operation,
+};
 use crate::{calls, source::unparen};
 use rivo_java::{Definition, RefId};
 use rivo_syntax::{Kind, Operator};
@@ -28,6 +32,43 @@ fn reference(node: Node<'_>) -> bool {
 
 fn field<'t>(node: Node<'t>, key: &str) -> Option<Node<'t>> {
     node.child_by_field_name(key)
+}
+
+fn extends_chain(left: Node<'_>, parent: Node<'_>) -> bool {
+    left.kind() == "binary_expression" && same_operation(left, parent)
+}
+
+// Exact matches require the same PSI class on both sides. The relative
+// order between different classes is immaterial as long as it is consistent.
+// Distinct literal spellings and qualified references share a class.
+fn expression_class(node: Node<'_>) -> &'static str {
+    if reference(node) {
+        "reference"
+    } else if integral_literal(node) {
+        "literal"
+    } else if node.kind() == "binary_expression"
+        && field(node, "left").is_some_and(|left| extends_chain(left, node))
+    {
+        "polyadic_expression"
+    } else {
+        node.kind()
+    }
+}
+
+fn ordered<'t>(left: Node<'t>, right: Node<'t>, text: &str) -> (Node<'t>, Node<'t>) {
+    let (left, right) = (unparen(left), unparen(right));
+    let order = expression_class(left)
+        .cmp(expression_class(right))
+        .then_with(|| {
+            text[left.byte_range()]
+                .encode_utf16()
+                .cmp(text[right.byte_range()].encode_utf16())
+        });
+    if order.is_gt() {
+        (right, left)
+    } else {
+        (left, right)
+    }
 }
 
 impl Context<'_, '_> {
@@ -72,29 +113,7 @@ impl Context<'_, '_> {
                     && Operator::for_node(a) == Operator::for_node(b)
                     && pair("operand", "operand")
             }
-            "binary_expression" => {
-                let (Some(op), Some(other)) = (field(a, "operator"), field(b, "operator")) else {
-                    return false;
-                };
-                if op.kind() != other.kind() {
-                    return false;
-                }
-                if pair("left", "left") && pair("right", "right") {
-                    return true;
-                }
-                // PSI only reorders binary operands. A longer chain keeps
-                // its original order even for a commutative operation.
-                if !matches!(op.kind(), "+" | "*" | "&" | "|" | "^" | "==" | "!=")
-                    || [a, b].into_iter().any(|group| {
-                        field(group, "left").is_some_and(|n| {
-                            n.kind() == "binary_expression" && same_operation(n, group)
-                        })
-                    })
-                {
-                    return false;
-                }
-                pair("left", "right") && pair("right", "left")
-            }
+            "binary_expression" => self.same_binary(a, b, depth, remaining),
             "cast_expression" => {
                 pair("value", "value") && self.ty(a).is_some_and(|ty| self.ty(b) == Some(ty))
             }
@@ -102,6 +121,57 @@ impl Context<'_, '_> {
             // Assignments, increments, allocations and calls of unknown
             // purity are not interchangeable with a single evaluation.
             _ => false,
+        }
+    }
+
+    fn same_binary(
+        &mut self,
+        mut a: Node<'_>,
+        mut b: Node<'_>,
+        depth: u8,
+        remaining: &mut u32,
+    ) -> bool {
+        let (Some(op), Some(other)) = (field(a, "operator"), field(b, "operator")) else {
+            return false;
+        };
+        if op.kind() != other.kind() {
+            return false;
+        }
+        // Compare a flat PSI sequence in lockstep, without treating its
+        // initial pair as an independent, possibly commutative expression.
+        let mut flat = false;
+        loop {
+            let (Some(al), Some(ar)) = (field(a, "left"), field(a, "right")) else {
+                return false;
+            };
+            let (Some(bl), Some(br)) = (field(b, "left"), field(b, "right")) else {
+                return false;
+            };
+            let more = extends_chain(al, a);
+            if more != extends_chain(bl, b) {
+                return false;
+            }
+            if more {
+                if !self.same_read(ar, br, depth + 1, remaining) {
+                    return false;
+                }
+                flat = true;
+                a = al;
+                b = bl;
+                continue;
+            }
+            let reorder = !flat
+                && matches!(op.kind(), "+" | "*" | "&" | "|" | "^" | "==" | "!=")
+                && self
+                    .ty(a)
+                    .is_some_and(|ty| !matches!(ty.as_str(), "String" | "java.lang.String"));
+            let ((al, ar), (bl, br)) = if reorder {
+                (ordered(al, ar, self.text), ordered(bl, br, self.text))
+            } else {
+                ((al, ar), (bl, br))
+            };
+            return self.same_read(al, bl, depth + 1, remaining)
+                && self.same_read(ar, br, depth + 1, remaining);
         }
     }
 
