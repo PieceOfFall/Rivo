@@ -12,7 +12,7 @@
 |---|---|---|
 | get_file_problems | [请求和输出](lint-entry.md) → [主检查](main-passes.md) → [普通高亮](general-highlighting.md) → [Java 分派](java-dispatch.md)及[未使用导入](unused-imports.md) | 局部和外部检查执行、profile、抑制、注入、Java 各检查器的内部判断、控制流和数据流 |
 | lint_files | [批量选择、逐文件失败与合并](lint-entry.md) → 与单文件共用的[主检查](main-passes.md)和[注册来源](inspection-registry.md) | 主检查的内部依赖、跨文件取消及缓存、并发结果顺序、无 ID 和非首录检查的来源 |
-| get_symbol_info | [定位与文档目标](symbol-entry.md) → [引用](reference-resolution.md) → [重载选择](overload-order.md)与[泛型会话](inference-container.md) → [替换](type-substitution.md)与[访问判断](member-access.md) → [编译声明与源码](classfile-navigation.md) | 编辑器和注入位置、扩展拦截、文档目标生成、正文与标记转换、失效后的恢复 |
+| get_symbol_info | [定位与文档目标](symbol-entry.md) → [引用](reference-resolution.md) → [重载选择](overload-order.md)与[泛型会话](inference-container.md) → [替换](type-substitution.md)与[访问判断](member-access.md) → [编译声明与源码](classfile-navigation.md) → [文档分派](javadoc-generation.md)、[链接](javadoc-links.md)及[Markdown 转换](symbol-markdown.md) | 编辑器和注入位置、扩展拦截、目标指针、每种声明和注释的正文生成、外部文档、失效后的恢复 |
 | analyze_calls | [根、树和渲染](calls-entry.md) → [Java 入向与出向](calls-java.md) → [类成员](class-members.md)与[补充声明](generated-members.md) → [方法候选](method-candidates.md)及[方法引用](method-reference-search.md) → [继承签名](method-hierarchy.md)与[父方法](super-search.md) | 索引候选、引用和覆写搜索扩展、可达作用域、合成身份和跨语言归属 |
 
 共享层从[模块与根](module-order.md)、[上下文](context-selection.md)、[文件视图](file-views.md)分到[Java 源码](java-psi-creation.md)与[二进制](classfile-psi.md)。从[存根写入](stub-index-keys.md)、[声明查找](declaration-lookup.md)和[模块访问](java-module-access.md)可继续追到[方法查找](java-method-lookup.md)、[附加约束](inference-order.md)及[变量回填](inference-bounds.md)。还要逐层检查源码语法和恢复、索引的读写与有效性、SDK 选择、类型转换、空性和契约的来源、控制流与数据流。下面的条目用于复查具体方法，条目数量不能作为完成率。
@@ -152,6 +152,8 @@
 * [符号文档的 Markdown 转换](symbol-markdown.md)从每个目标的 HTML 跟到 Swing 回调、空白、列表、引用、表格及样式栈。
 * [Swing 的文档、空白和实体](swing-html.md)从同版 JBR 模块镜像追到解析回调、数字和命名实体、属性与异常。
 * [HTML 标签恢复](swing-recovery.md)以 JBR 的内容模型与标签栈核查缺标签、表格、列表、未知元素和注释。
+* [JavaDoc 工厂与正文分派](javadoc-generation.md)核对客户端设置、项目 JDK、容器信息、十二种目标、源码判断和内部后处理。
+* [文档链接和锚点](javadoc-links.md)区分成员引用、HTML 三套签名、片段回退、索引不可用和 HTML 清理。
 
 ## 复核顺序
 
