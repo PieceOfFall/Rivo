@@ -13,3 +13,5 @@ REA 复核 junit.jar（SHA-256 前缀 f8a26ef748d8）的 JUnitEntryPoint、JUnit
 * isTestMethodOrConfig 仍校验方法。私有、静态的普通 Test 方法以及普通辅助方法没有获得豁免。组合注解可以标记测试类，同时仍触发独立的测试声明检查。
 
 原实现先对所有内部类执行静态限制，从而跳过了上述第二条路径。对照保留普通内部类、私有内部类里的测试方法和未标记的辅助方法。
+
+`junit_and_testng_apply_distinct_class_visibility_and_method_rules` 先在同样的 17 处位置失败。分离类的隐式使用和方法的测试入口后，8 处位置逐一匹配，原集中的 JUnit 4、JUnit 5、TestNG、模块和其他入口测试共 10 项通过。

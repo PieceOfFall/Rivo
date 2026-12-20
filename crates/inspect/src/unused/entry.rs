@@ -18,6 +18,7 @@ pub(super) struct Role {
     implicit: bool,
     can_ignore: bool,
     marked_override: bool,
+    jupiter_nested: bool,
 }
 
 impl Role {
@@ -64,6 +65,9 @@ impl Entries {
             let outer_can_ignore = s
                 .owner
                 .is_some_and(|owner| roles[owner as usize].can_ignore);
+            let nested_owner = s
+                .owner
+                .is_some_and(|owner| roles[owner as usize].jupiter_nested);
             let role = &mut roles[index];
             role.entry |= is_main(s, unit.lang, level) || is_deprecated_symbol(r, id);
             role.can_ignore = outer_can_ignore || results::can_ignore(r, id);
@@ -78,8 +82,18 @@ impl Entries {
                 for annotation in &s.annotations {
                     let name = qualified(r, id, annotation);
                     role.injected |= injected(report.profile, r, &name);
+                    if s.kind.is_type() && testing::nested(r, &name) {
+                        role.implicit = true;
+                        role.jupiter_nested = s.kind == Kind::Class
+                            && s.owner.is_some()
+                            && !s.has_flag("private")
+                            && !s.has_flag("static")
+                            && !s.is_anonymous();
+                        role.entry |= role.jupiter_nested;
+                    }
                     role.implicit |= provider(s, &name);
-                    role.entry |= junit_config(s, &name) || testing::test(r, id, &name);
+                    role.entry |=
+                        junit_config(s, &name) || testing::test(r, id, &name, nested_owner);
                 }
                 role.entry |= role.injected;
             }

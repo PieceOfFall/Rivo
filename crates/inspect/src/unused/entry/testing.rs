@@ -20,7 +20,14 @@ pub(super) fn lifecycle(s: &Symbol) -> bool {
         && matches!(s.name.as_str(), "suite" | "setUp" | "tearDown")
 }
 
-pub(super) fn test(r: &Resolver<'_>, id: SymbolId, annotation: &str) -> bool {
+/// JUnit5ImplicitUsageProvider checks the annotation independently of
+/// test discovery. Only non-private inner classes get the additional
+/// runnable-class path in JUnitUtil.isJUnit5TestClass.
+pub(super) fn nested(r: &Resolver<'_>, annotation: &str) -> bool {
+    super::meta_matches(r, annotation, |name| name == "org.junit.jupiter.api.Nested")
+}
+
+pub(super) fn test(r: &Resolver<'_>, id: SymbolId, annotation: &str, nested_owner: bool) -> bool {
     let s = r.db.symbol(id);
     if s.kind.is_type() {
         return annotation == "org.testng.annotations.Test" && runnable(s, true)
@@ -43,7 +50,7 @@ pub(super) fn test(r: &Resolver<'_>, id: SymbolId, annotation: &str) -> bool {
     if annotation == "org.junit.Test" {
         return s.has_flag("public") && runnable(class, true);
     }
-    if s.has_flag("abstract") || !runnable(class, false) {
+    if s.has_flag("abstract") || !(nested_owner || runnable(class, false)) {
         return false;
     }
     // JUnit 5 discovers user annotations and TestTemplate through
