@@ -356,6 +356,7 @@ async fn junit_and_testng_apply_distinct_class_visibility_and_method_rules() -> 
     let (root, engine) = workspace(&[
         ("J4.java", fixture!("J4")),
         ("J5.java", fixture!("J5")),
+        ("NestedHooks.java", fixture!("NestedHooks")),
         ("NG.java", fixture!("NG")),
         ("Tests.java", fixture!("Tests")),
         ("AnnotationOnly.java", fixture!("AnnotationOnly")),
@@ -374,6 +375,7 @@ async fn junit_and_testng_apply_distinct_class_visibility_and_method_rules() -> 
             "TestTemplate",
             "@org.junit.platform.commons.annotation.Testable ",
         ),
+        ("org.junit.jupiter.api", "Nested", ""),
         ("org.junit.jupiter.api", "BeforeEach", ""),
         ("org.junit.jupiter.api", "BeforeAll", ""),
         (
@@ -409,6 +411,19 @@ async fn junit_and_testng_apply_distinct_class_visibility_and_method_rules() -> 
         (
             "J5",
             vec![(5, 24), (6, 39), (8, 30), (9, 17), (14, 45), (15, 17)],
+        ),
+        (
+            "NestedHooks",
+            vec![
+                (9, 28),
+                (10, 27),
+                (11, 14),
+                (15, 14),
+                (17, 11),
+                (18, 20),
+                (21, 20),
+                (27, 14),
+            ],
         ),
         (
             "NG",
