@@ -1,0 +1,13 @@
+# 出向调用需要的类路径
+
+## 首个分歧
+
+复用 2026.3.1 IU-263.8311.190、Temurin 21.0.13.1 和 Java 17 源根。用 REA 和安装自带的反编译器核对 intellij.java.impl.jar 的 CalleeMethodsTreeStructure 及 intellij.java.psi.impl.jar 的 PsiMethodCallExpressionImpl、PsiReferenceExpressionImpl、MethodResolverProcessor 和 JavaResolveCache。归档 SHA-256 前缀分别为 decc532f5e71 和 894950f4c796，方法候选信息来自 intellij.java.psi.jar，前缀 7c83ea6712c7。
+
+collectCallees 递归访问方法体内的子元素。普通调用解析方法引用表达式，构造调用解析构造器，方法引用单独解析。只有绑定到声明的目标才会进入树。复合限定表达式先解析变量、类型或包，候选选择使用调用点的实参和语言级别。结果再按目标合并引用。导入顺序不能决定无关字段能否占用某个调用的接收者类型。
+
+对 ead1864 临时跟踪请求级解析视图，未改变输出。若依第 72 项，两个调用都已推导出 String 接收者和 java.lang.String 的 SDK 签名。加载完整编译单元的依赖用完 96 个类的预算，下一步需要的 String 声明没有名额，两个引用均未绑定。PetClinic 第 70、74、76 项也在接收者扩展前就用完了 96 个名额。第 70 项可以绑定 status()，也有其返回类型 StatusResultMatchers，但没有那个声明，isOk() 无法继续解析。
+
+## 独立复现
+
+[公开引擎用例](../../crates/engine/tests/analysis/calls/attachments.rs) 编译 [vendor](../../tests/fixtures/navigation/call-attachments/compiled/vendor) 到仅二进制的依赖，分析 [四个方法](../../tests/fixtures/navigation/call-attachments/local/Lean.java)。四种布局分别无额外导入、110 个无关类型放在实际依赖前、放在实际依赖后、94 个无关类型放在前面。每个类型用于独立的字段。IDEA 原始 16 个请求全部成功，同一方法四种布局的子节点、重载签名、计数和路径逐字一致。ead1864 仅 4/16 匹配，公开测试同样有 12 项失败。正反例包含 String 字面值、同名重载、带泛型返回值的链式引用、继承的可变参数方法、两次调用合并计数。

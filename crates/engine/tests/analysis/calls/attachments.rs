@@ -4,6 +4,7 @@ use super::{Arc, Config, Engine, IN, OUT, Result, calls, fs, json};
 use std::{path::Path, process::Command};
 
 enum Library {
+    Scoped,
     Collisions,
     Detached,
     Attached,
@@ -15,6 +16,7 @@ fn setup(home: &Path, library: Library) -> Result<(tempfile::TempDir, Arc<Engine
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/navigation/call-attachments");
     let (package, client, compiled, sources) = match library {
+        Library::Scoped => ("vendor", "Lean.java", fixture.join("compiled"), None),
         Library::Collisions => (
             "sample",
             "Collisions.java",
@@ -57,6 +59,46 @@ fn setup(home: &Path, library: Library) -> Result<(tempfile::TempDir, Arc<Engine
     compiler.args(["-proc:none", "-d"]).arg(classes.path());
     for entry in fs::read_dir(compiled.join(package))? {
         compiler.arg(entry?.path());
+    }
+    let noise = tempfile::tempdir()?;
+    if matches!(library, Library::Scoped) {
+        for i in 0..110 {
+            let file = noise.path().join(format!("Misc{i}.java"));
+            fs::write(&file, format!("package vendor; public class Misc{i} {{}}"))?;
+            compiler.arg(file);
+        }
+        // The same calls with unrelated field declarations. Reverse the
+        // relative import order so neither end of the file is privileged.
+        let source = fs::read_to_string(root.join("src/local/Lean.java"))?;
+        fs::create_dir_all(root.join("src/consumer"))?;
+        fs::rename(
+            root.join("src/local/Lean.java"),
+            root.join("src/consumer/Lean.java"),
+        )?;
+        for (name, count, first) in [
+            ("Many", 110, false),
+            ("First", 110, true),
+            ("Edge", 94, false),
+        ] {
+            let imports = (0..count)
+                .map(|i| format!("import vendor.Misc{i};\n"))
+                .collect::<String>();
+            let fields = (0..count)
+                .map(|i| format!("    Misc{i} other{i};\n"))
+                .collect::<String>();
+            let real = "import vendor.Factory;\n";
+            let all = if first {
+                format!("{real}{imports}")
+            } else {
+                format!("{imports}{real}")
+            };
+            fs::write(
+                root.join(format!("src/consumer/{name}.java")),
+                source
+                    .replace(real, &all)
+                    .replace("class Lean {\n", &format!("class {name} {{\n{fields}")),
+            )?;
+        }
     }
     let run = compiler.output()?;
     assert!(
@@ -399,5 +441,64 @@ async fn outgoing_calls_visit_named_local_class_bodies_and_keep_the_local_constr
             assert!(tree.contains(sig), "{tree}");
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unrelated_imports_cannot_displace_the_receivers_of_the_requested_method() -> Result<()> {
+    let Some(home) = rivo_toolchain::jdk::java_home() else {
+        return Ok(());
+    };
+    let (_project, engine) = setup(&home, Library::Scoped)?;
+    let mut failures = Vec::new();
+    for (method, targets) in [
+        (
+            "matches",
+            &["java.lang.String.equalsIgnoreCase(String)"][..],
+        ),
+        (
+            "implicit",
+            &["java.lang.String.length()", "java.lang.String.trim()"],
+        ),
+        (
+            "check",
+            &[
+                "vendor.Step.check(String)",
+                "vendor.Step.end()",
+                "vendor.Finish.ok()",
+                "vendor.Parent.param(String, String...)",
+                "vendor.Factory.start()",
+            ],
+        ),
+        (
+            "size",
+            &[
+                "vendor.Box.get()",
+                "java.lang.String.length()",
+                "vendor.Factory.of(String)",
+            ],
+        ),
+    ] {
+        for class in ["Lean", "First", "Many", "Edge"] {
+            let query = format!("consumer.{class}.{method}");
+            let tree = calls(&engine, &query, OUT, json!({"depth":1})).await?;
+            let actual: Vec<_> = tree
+                .lines()
+                .skip(1)
+                .filter_map(|line| {
+                    line.split_once("treePath=[\"")?
+                        .1
+                        .split_once("\"]")
+                        .map(|(s, _)| s)
+                })
+                .collect();
+            if actual != targets
+                || (matches!(method, "matches" | "check") && !tree.contains("[2 usages,"))
+            {
+                failures.push(format!("{query} {tree}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
     Ok(())
 }
