@@ -22,3 +22,9 @@ Rivo 先前只有单文件的表达式和声明检查，没有项目级的 Java 
 对四个模块的 17 个 Java 文件录制三套配置，改动仅在检查设置。默认 7 处，同模块及直接依赖可见。切换 EVERYWHERE 并设 minSize=20 后 13 处，增加传递依赖、无关联模块和四行小片段。指定 minimumOccurrences=3 后 3 处，仅三份同样的代码。三者都忽略测试源码和 generated 目录。ModuleManagerBridgeImpl.isModuleDependent 委托 ModuleRootComponentBridge.isDependsOn，后者只查当前模块的 ModuleOrderEntry。公开接口测试保留三个配置和两种依赖方向。
 
 116a094 的五个控制项目按完整 lint_files 诊断匹配分别为 36/36、23/23、7/7、13/13 和 3/3。六项目主请求 get_file_problems 有 101 条重复提示，命中 99 条，没有新增误报。另测的 lint_files 中 Jackson 首次请求在 IDEA 超时，少一条可核对的重复提示。在其余 564 个响应里命中 98/100。只剩 Guava 中的两个 switch。
+
+## switch 的语法边界
+
+首轮的两条漏报涉及 switch 语句。核对 intellij.java.syntax.jar（9cc2d0078c8e）的 StatementParser.parseSwitchLabelStatement 和 intellij.java.psi.impl.jar（894950f4c796）的 PsiCodeBlockImpl。冒号结束一个独立的 SWITCH_LABEL_STATEMENT。后续语句仍是 CODE_BLOCK 的直接孩子，各自有 3 分。箭头规则则包住右边的表达式语句、块或 throw。Tree-sitter 的 switch_block_statement_group 额外包住冒号分支的后续语句。首版按这个分组计算，导致低估。JavaDuplicateScope 不为 switch 语句的代码块建立子序列窗口，表达式另行处理。
+
+独立控制项目取 18 个文件，共 36 个请求。每个冒号分支只返回一个变量时，2 个 case 和 default 不报、3 个 case 开始报。箭头表达式从 5 个 case 开始报。单一冒号分支中重复式赋值从 3 句开始报。另测在 switch 前后各有语句的阈值。

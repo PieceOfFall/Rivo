@@ -272,3 +272,24 @@ async fn jps_dependencies_test_roots_and_profile_thresholds() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn switch_labels_are_statement_siblings_but_arrow_rules_keep_their_body() -> Result<()> {
+    let (_root, e) = workspace(&[
+        source!("Label2"),
+        source!("Label3"),
+        source!("Arrow4"),
+        source!("Arrow5"),
+        source!("Run2"),
+        source!("Run3"),
+        source!("Sibling1"),
+        source!("Sibling2"),
+    ])?;
+    for name in ["Label2", "Arrow4", "Run2", "Sibling1"] {
+        check(&e, name, &[]).await?;
+    }
+    check(&e, "Label3", &[(4, 9, 6), (12, 9, 6)]).await?;
+    check(&e, "Arrow5", &[(4, 9, 8), (14, 9, 8)]).await?;
+    check(&e, "Run3", &[(4, 9, 9), (15, 9, 9)]).await?;
+    check(&e, "Sibling2", &[(4, 9, 7), (13, 9, 7)]).await
+}
