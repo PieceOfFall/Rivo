@@ -5,6 +5,7 @@ use std::{path::Path, process::Command};
 
 enum Library {
     Scoped,
+    Bounds,
     Collisions,
     Detached,
     Attached,
@@ -16,6 +17,7 @@ fn setup(home: &Path, library: Library) -> Result<(tempfile::TempDir, Arc<Engine
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/navigation/call-attachments");
     let (package, client, compiled, sources) = match library {
+        Library::Bounds => ("types", "App.java", fixture.join("compiled"), None),
         Library::Scoped => ("vendor", "Lean.java", fixture.join("compiled"), None),
         Library::Collisions => (
             "sample",
@@ -39,7 +41,12 @@ fn setup(home: &Path, library: Library) -> Result<(tempfile::TempDir, Arc<Engine
     };
     let project = tempfile::tempdir()?;
     let root = project.path();
-    for path in [".idea", "src/local", "deps"] {
+    let client_dir = if matches!(library, Library::Scoped | Library::Bounds) {
+        "src/consumer"
+    } else {
+        "src/local"
+    };
+    for path in [".idea", client_dir, "deps"] {
         fs::create_dir_all(root.join(path))?;
     }
     fs::copy(fixture.join("modules.xml"), root.join(".idea/modules.xml"))?;
@@ -52,7 +59,7 @@ fn setup(home: &Path, library: Library) -> Result<(tempfile::TempDir, Arc<Engine
     fs::write(root.join("sample.iml"), module)?;
     fs::copy(
         fixture.join("local").join(client),
-        root.join("src/local").join(client),
+        root.join(client_dir).join(client),
     )?;
     let classes = tempfile::tempdir()?;
     let mut compiler = Command::new(home.join("bin/javac"));
@@ -69,12 +76,7 @@ fn setup(home: &Path, library: Library) -> Result<(tempfile::TempDir, Arc<Engine
         }
         // The same calls with unrelated field declarations. Reverse the
         // relative import order so neither end of the file is privileged.
-        let source = fs::read_to_string(root.join("src/local/Lean.java"))?;
-        fs::create_dir_all(root.join("src/consumer"))?;
-        fs::rename(
-            root.join("src/local/Lean.java"),
-            root.join("src/consumer/Lean.java"),
-        )?;
+        let source = fs::read_to_string(root.join(client_dir).join(client))?;
         for (name, count, first) in [
             ("Many", 110, false),
             ("First", 110, true),
@@ -497,6 +499,40 @@ async fn unrelated_imports_cannot_displace_the_receivers_of_the_requested_method
             {
                 failures.push(format!("{query} {tree}"));
             }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn applicable_generic_overloads_use_complete_sdk_and_dependency_bounds() -> Result<()> {
+    let Some(home) = rivo_toolchain::jdk::java_home() else {
+        return Ok(());
+    };
+    let (_project, engine) = setup(&home, Library::Bounds)?;
+    let mut failures = Vec::new();
+    for (name, owner, method, origin) in [
+        ("defaulted", "Box", "expect", Some("load")),
+        ("direct", "Box", "expect", None),
+        ("specific", "SpecialBox", "expect", Some("special")),
+        ("specificDirect", "SpecialBox", "expect", None),
+        ("userDefault", "Box", "user", None),
+        ("userBound", "SpecialBox", "user", None),
+        ("sdkDefault", "Box", "sdk", None),
+        ("sdkBound", "OrderedBox", "sdk", None),
+        ("failDefault", "Box", "fails", None),
+        ("failBound", "FailureBox", "fails", None),
+    ] {
+        let query = format!("consumer.App.{name}");
+        let tree = calls(&engine, &query, OUT, json!({"depth":1})).await?;
+        if !tree.contains(&format!(r#"treePath=["types.{owner}.equalTo(Object)"]"#))
+            || !tree.contains(&format!(r#"treePath=["types.Checks.{method}(T)"]"#))
+            || origin
+                .is_some_and(|m| !tree.contains(&format!(r#"treePath=["types.Origin.{m}()"]"#)))
+            || tree.lines().count() != 3 + usize::from(origin.is_some())
+        {
+            failures.push(format!("{query} {tree}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

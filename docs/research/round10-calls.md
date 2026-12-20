@@ -13,3 +13,11 @@ collectCallees 递归访问方法体内的子元素。普通调用解析方法�
 [公开引擎用例](../../crates/engine/tests/analysis/calls/attachments.rs) 编译 [vendor](../../tests/fixtures/navigation/call-attachments/compiled/vendor) 到仅二进制的依赖，分析 [四个方法](../../tests/fixtures/navigation/call-attachments/local/Lean.java)。四种布局分别无额外导入、110 个无关类型放在实际依赖前、放在实际依赖后、94 个无关类型放在前面。每个类型用于独立的字段。IDEA 原始 16 个请求全部成功，同一方法四种布局的子节点、重载签名、计数和路径逐字一致。ead1864 仅 4/16 匹配，公开测试同样有 12 项失败。正反例包含 String 字面值、同名重载、带泛型返回值的链式引用、继承的可变参数方法、两次调用合并计数。
 
 改为对出向目标的接收者和实参逐层解析。按调用者所属模块的编译路径查询，补入实际类型、静态导入的候选和父类型，按本次选中的返回类型继续。各层共用原有限额。其他工具的诊断视图保持独立。复测 16/16 完全一致，调用相关的 140 项引擎测试通过。6 个项目出向请求从 67/71 增至 70/71，含两端相同的两个错误。若依第 72 项、PetClinic 第 70 和 74 项恢复一致，第 76 项仍缺两个相连的调用。
+
+## 泛型调用的适用性
+
+再次追踪 PetClinic 第 76 项。按需加载后仅附加 12 个依赖声明，剩余 84 个名额。RestClient 相关目标全部恢复。此时 getStatusCode() 返回类型已正确绑定为 HttpStatusCode，assertThat 仍有 4 个候选。无界候选之外，分别要求 Throwable、Comparable<? super T>、AssertDelegateTarget 的候选在类型转换失败后全被保留为不确定，原因是只有实际类型在依赖视图中。
+
+REA 核对同版 JavaMethodsConflictResolver.checkApplicability、MethodCandidateInfo.getPertinentApplicabilityLevelInner、InferenceSession、TypeCompatibilityConstraint、GenericsUtil 和 TypeConversionUtil。候选先检查适用性，再比较特异性。类型实参需满足替换后的上界，判断依据是可赋值关系。TypeConversionUtil 中两个类型都已解析时查继承关系和类型实参。一个已解析、一个未解析时，除 Object 等先处理的情况，不能将这次失败当作适用。两个均未解析时才另有文本比较分支。SDK 类型是否可知取决于调用者 Java 版本的类型表，是否附加了 SDK 导航源码和这个判断无关。
+
+对照 [Checks](../../tests/fixtures/navigation/call-attachments/compiled/types/Checks.java) 的无界、接口、Comparable 和 Throwable 重载，16ab9d6 的公开测试 10 个方法中 7 个失败。附加 4 个移除中间父接口的请求、12 个含装箱与 SDK 类型的请求和 12 个移除上界声明的请求。包括缺失依赖的项目在内，IDEA 仍可选择唯一适用的方法，合计 38 项均有返回。Rivo 仅 3/38 与 IDEA 完全一致。
