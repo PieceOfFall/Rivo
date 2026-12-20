@@ -58,3 +58,5 @@ REA 复核 junit.jar（SHA-256 前缀 f8a26ef748d8）的 JUnitEntryPoint、JUnit
 在 PetClinic 的 CrashControllerIntegrationTests 中记录临时类路径的请求顺序，发现导入的 Assertions 中，assertThat 重载的参数和返回类型抢先占满了 96 个类的额度。直接导入的 SpringBootApplication 和 SpringBootTest 都在，但间接依赖的 Configuration、Component 和 BootstrapWith 没能加载。引入字段检查后出现 8 条新错误，因此该版本不作为已通过的结果发布。
 
 在 [LoadedHooks](../../tests/fixtures/inspections/entry_points/LoadedHooks.java) 中，含有组合注解的 JAR 只把静态导入的一个方法从 1 个额外重载改为 128 个。两组均有匹配 String 的声明。IDEA 对两组各两次都只报 3 条 unused。e9b0638 分别报 3 和 5 条，后者多报第 8、9 行。反编译 MetaAnnotationUtil.findAnnotationsByMeta、metaAnnotationCached（intellij.java.jar，ed520b01a271），IDEA 按被使用的注解声明追踪元注解，以已访问的声明去环，不需要先展开同文件其他成员的重载。对照目标为保留原有类、字节、符号和查找上限，在加载成员签名之前解析诊断所需的注解关系。
+
+75f2552 先遍历直接声明的注解关系，再在剩余预算内展开成员签名。五项公开测试通过。LoadedHooks 两种输入各四条完整响应均与录制一致，PetClinic 的 8 条新增误报消失。BootHooks 三种环境的 unused 位置与文案相符，每次仍缺一条 FieldMayBeFinal。BeanHooks 的 4.2.9、4.3.0、4.3.0 测试目录和真实依赖四组检查的诊断集合及重复次数吻合，完整响应仍有顺序差异。以 4.3.0 同一文件为例，两次 IDEA 的 lint_files 前三项分别来自第 32、39、21 行与第 39、32、21 行。未据此重排或放宽主表。
