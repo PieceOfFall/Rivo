@@ -357,16 +357,21 @@ impl Collector<'_> {
         let mut style = crate::style::Checks::new(self, text, level, r, classpath, file, tree);
         let level = level.filter(|&v| v < crate::language::LATEST_FEATURE);
         let console = crate::console::enabled(self) && text.contains("print");
-        let mut stack = vec![(root, None)];
+        let mut stack = vec![(root, None, None)];
         let mut steps = 0;
-        while let Some((node, mut method)) = stack.pop() {
+        while let Some((node, mut method, parent_op)) = stack.pop() {
             if steps % 512 == 0 {
                 self.budget.check()?;
             }
             steps += 1;
             let kind = node.kind();
+            let mut operation = None;
             if let Some(checks) = &mut style {
-                checks.visit(self, r, classpath, file, node, kind, text)?;
+                if kind == "binary_expression" {
+                    operation = checks.bitwise_operator(node);
+                }
+                let group = operation.filter(|op| Some(*op) != parent_op);
+                checks.visit(self, r, classpath, file, node, kind, text, group)?;
             }
             if let Some(v) = level {
                 self.feature(r.db, node, kind, text, v)?;
@@ -456,18 +461,23 @@ impl Collector<'_> {
                 }
                 _ => {}
             }
+            // Only a direct left child can extend this polyadic expression.
+            // Pass the operator down that edge instead of walking from the
+            // root for every binary node to rediscover its parent.
+            let left = operation.and_then(|_| node.child_by_field_name("left"));
+            let inherited = |child| operation.filter(|_| left == Some(child));
             // TreeCursor creation allocates a native traversal stack.
             // Most tokens have zero or one named child.
             match node.named_child_count() {
                 0 => {}
                 1 => {
                     if let Some(child) = node.named_child(0) {
-                        stack.push((child, method));
+                        stack.push((child, method, inherited(child)));
                     }
                 }
                 _ => stack.extend(
                     node.named_children(&mut node.walk())
-                        .map(|kid| (kid, method)),
+                        .map(|kid| (kid, method, inherited(kid))),
                 ),
             }
         }

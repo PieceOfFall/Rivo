@@ -31,6 +31,7 @@ use crate::{Collector, Severity, flow::children, source::unparen};
 use anyhow::Result;
 use rivo_classpath::CheckClasspath;
 use rivo_java::Resolver;
+use rivo_syntax::Operator;
 use tree_sitter::Node;
 
 const DUPLICATE: &str = "DuplicateCondition";
@@ -188,6 +189,23 @@ impl<'tree> Checks<'tree> {
         })
     }
 
+    pub(super) fn bitwise_operator(&self, node: Node<'_>) -> Option<Operator> {
+        if !self.bitwise {
+            return None;
+        }
+        let op = Operator::for_node(node)?;
+        matches!(
+            op,
+            Operator::And
+                | Operator::Or
+                | Operator::Xor
+                | Operator::Left
+                | Operator::Right
+                | Operator::UnsignedRight
+        )
+        .then_some(op)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn visit(
         &mut self,
@@ -198,6 +216,7 @@ impl<'tree> Checks<'tree> {
         node: Node<'_>,
         kind: &str,
         text: &str,
+        group: Option<Operator>,
     ) -> Result<()> {
         if report.problems.len() >= 1000 {
             return Ok(());
@@ -225,8 +244,16 @@ impl<'tree> Checks<'tree> {
             }
             "unary_expression" if self.bitwise => numeric::prefix(report, node, text),
             "binary_expression" => {
-                if self.bitwise {
-                    numeric::bitwise(report, resolver, classpath, file, node, text, self.tree)?;
+                if let Some(op) = group {
+                    numeric::bitwise(
+                        report,
+                        resolver,
+                        classpath,
+                        file,
+                        (node, op),
+                        text,
+                        self.tree,
+                    )?;
                 }
                 if self.sizes {
                     sizes::check(report, resolver, file, node, text)?;
