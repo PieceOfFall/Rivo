@@ -7,6 +7,7 @@ use rivo_syntax::{Annotation, Kind, Symbol, is_main};
 use std::collections::HashSet;
 mod module;
 mod results;
+mod spring;
 mod testing;
 
 #[derive(Clone, Copy, Default)]
@@ -19,6 +20,7 @@ pub(super) struct Role {
     can_ignore: bool,
     marked_override: bool,
     jupiter_nested: bool,
+    spring: spring::Hooks,
 }
 
 impl Role {
@@ -53,6 +55,7 @@ impl Entries {
         if !report.profile.ignore_module_entries && level.is_none_or(|level| level >= 9) {
             module::mark(r, classpath, file, &mut roles, report.budget)?;
         }
+        let spring = spring::Support::for_file(report, classpath)?;
         let mut parameters = HashSet::new();
         for (index, s) in unit.symbols.iter().enumerate() {
             if index.is_multiple_of(128) {
@@ -92,6 +95,7 @@ impl Entries {
                         role.entry |= role.jupiter_nested;
                     }
                     role.implicit |= provider(s, &name);
+                    spring.observe(r, s, &name, role);
                     role.entry |=
                         junit_config(s, &name) || testing::test(r, id, &name, nested_owner);
                 }
@@ -99,16 +103,21 @@ impl Entries {
             }
             for p in &s.params {
                 let annotations = unit.parameter_annotations(p);
-                if annotations.iter().any(|annotation| {
-                    if report.enhanced {
-                        return true;
-                    }
-                    let name = qualified(r, id, annotation);
-                    injected(report.profile, r, &name) || spring_mvc(&name)
-                }) {
+                if role.spring.pointcut
+                    || annotations.iter().any(|annotation| {
+                        if report.enhanced {
+                            return true;
+                        }
+                        let name = qualified(r, id, annotation);
+                        injected(report.profile, r, &name) || spring::mvc(r, &name)
+                    })
+                {
                     parameters.insert(p.at.start);
                 }
             }
+        }
+        if !report.enhanced {
+            spring::finish(r, file, &mut roles);
         }
         // LocalRefUseInfo's strict entry-point cache walks PsiMember
         // children of a class. The syntax index stores owners first.
@@ -211,16 +220,6 @@ fn meta_matches(r: &Resolver<'_>, name: &str, matches: impl Fn(&str) -> bool) ->
     false
 }
 
-fn spring_mvc(name: &str) -> bool {
-    matches!(
-        name,
-        "org.springframework.web.bind.annotation.RequestMapping"
-            | "org.springframework.web.bind.annotation.ModelAttribute"
-            | "org.springframework.web.bind.annotation.InitBinder"
-            | "org.springframework.web.bind.annotation.ExceptionHandler"
-    )
-}
-
 // The Java EE and microservices providers check methods, not every
 // declaration annotated with one of these names. An implicit write to a
 // field is different from an implicit use of it.
@@ -228,16 +227,14 @@ fn provider(s: &Symbol, name: &str) -> bool {
     if !s.kind.callable() {
         return false;
     }
-    spring_mvc(name)
-        || name
-            .strip_prefix("javax.annotation.")
-            .or_else(|| name.strip_prefix("jakarta.annotation."))
-            .is_some_and(|suffix| {
-                matches!(
-                    suffix,
-                    "Resource" | "Resources" | "PostConstruct" | "PreDestroy"
-                )
-            })
+    name.strip_prefix("javax.annotation.")
+        .or_else(|| name.strip_prefix("jakarta.annotation."))
+        .is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "Resource" | "Resources" | "PostConstruct" | "PreDestroy"
+            )
+        })
         || name
             .strip_prefix("com.fasterxml.jackson.annotation.")
             .is_some_and(|suffix| {

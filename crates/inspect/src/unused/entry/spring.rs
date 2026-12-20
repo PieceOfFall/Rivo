@@ -1,0 +1,156 @@
+//! ImplicitUsageProvider decisions. A lifecycle callback does not mark
+//! its owner as a general Java entry point or consume all its parameters.
+use super::{Collector, Resolver, Role, SymbolId, meta_matches};
+use anyhow::Result;
+use rivo_classpath::CheckClasspath;
+use rivo_syntax::{Kind, Symbol};
+
+const MAPPING: &str = "org.springframework.web.bind.annotation.RequestMapping";
+const COMPONENT: &str = "org.springframework.stereotype.Component";
+const EVENT: &str = "org.springframework.context.event.EventListener";
+
+#[derive(Default)]
+pub(super) struct Support {
+    module: bool,
+    mappings: bool,
+}
+
+fn annotation(r: &Resolver<'_>, name: &str) -> bool {
+    matches!(r.db.types_named(name), [id] if r.db.symbol(*id).kind == Kind::Annotation)
+}
+
+pub(super) fn mvc(r: &Resolver<'_>, name: &str) -> bool {
+    matches!(
+        name,
+        MAPPING
+            | "org.springframework.web.bind.annotation.ModelAttribute"
+            | "org.springframework.web.bind.annotation.InitBinder"
+            | "org.springframework.web.bind.annotation.ExceptionHandler"
+    ) && annotation(r, name)
+}
+
+impl Support {
+    pub fn for_file(report: &Collector<'_>, classpath: &CheckClasspath) -> Result<Self> {
+        if report.enhanced {
+            return Ok(Self::default());
+        }
+        let module = classpath.spring_version(report.budget)?.is_some_and(|v| {
+            v.split(['.', '-'])
+                .next()
+                .and_then(|s| s.parse::<u32>().ok())
+                .is_some_and(|major| major >= 1)
+        });
+        let mappings = module
+            && classpath.has_project_library(
+                report.project,
+                &["spring-web", "spring-webmvc", "spring-webflux"],
+                report.budget,
+            )?;
+        Ok(Self { module, mappings })
+    }
+
+    pub fn observe(&self, r: &Resolver<'_>, s: &Symbol, name: &str, role: &mut Role) {
+        if !matches!(
+            s.kind,
+            Kind::Class | Kind::Record | Kind::Enum | Kind::Method | Kind::Constructor
+        ) || !annotation(r, name)
+        {
+            return;
+        }
+        if s.kind.is_type() {
+            role.implicit |= name == "org.aspectj.lang.annotation.Aspect";
+            role.spring.regular |=
+                matches!(name, COMPONENT | "org.springframework.stereotype.Service");
+            role.spring.stereotype |=
+                self.module && meta_matches(r, name, |n| n == COMPONENT && annotation(r, n));
+            return;
+        }
+
+        let pointcut = name == "org.aspectj.lang.annotation.Pointcut";
+        role.spring.pointcut |= pointcut;
+        role.implicit |= pointcut
+            || matches!(
+                name,
+                "org.aspectj.lang.annotation.Before"
+                    | "org.aspectj.lang.annotation.After"
+                    | "org.aspectj.lang.annotation.Around"
+                    | "org.aspectj.lang.annotation.AfterReturning"
+                    | "org.aspectj.lang.annotation.AfterThrowing"
+            )
+            || mvc(r, name)
+            || s.has_flag("static")
+                && name == "org.springframework.test.context.DynamicPropertySource";
+
+        if !s.has_flag("abstract")
+            && (matches!(
+                name,
+                "org.springframework.context.annotation.Bean"
+                    | "org.springframework.jmx.export.annotation.ManagedOperation"
+                    | "org.springframework.jmx.export.annotation.ManagedAttribute"
+                    | "org.springframework.scheduling.annotation.Scheduled"
+                    | "org.springframework.scheduling.annotation.Schedules"
+                    | "javax.annotation.PostConstruct"
+                    | "jakarta.annotation.PostConstruct"
+                    | "javax.annotation.PreDestroy"
+                    | "jakarta.annotation.PreDestroy"
+            ) || meta_matches(r, name, |n| n == EVENT && annotation(r, n)))
+        {
+            role.spring.lifecycle = true;
+            role.implicit = true;
+        }
+        if self.mappings && !role.implicit && s.kind == Kind::Method && !s.has_flag("static") {
+            role.implicit = meta_matches(r, name, |n| n == MAPPING && annotation(r, n));
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Hooks {
+    regular: bool,
+    stereotype: bool,
+    lifecycle: bool,
+    pub pointcut: bool,
+}
+
+pub(super) fn finish(r: &Resolver<'_>, file: u32, roles: &mut [Role]) {
+    let unit = r.db.unit(file);
+    // Members appear after their owner. A later factory can also make an
+    // earlier constructor used, so aggregate before visiting constructors.
+    for (index, s) in unit.symbols.iter().enumerate().rev() {
+        let hooks = roles[index].spring;
+        if hooks.lifecycle
+            && s.kind == Kind::Method
+            && let Some(owner) = s.owner
+        {
+            roles[owner as usize].spring.lifecycle = true;
+        }
+        if !hooks.regular && !hooks.stereotype {
+            continue;
+        }
+        let id = SymbolId {
+            file,
+            local: index as u32,
+        };
+        if s.is_anonymous() || unit.is_local_type(id.local) {
+            continue;
+        }
+        let mapped = if hooks.regular {
+            hooks.lifecycle
+                || r.direct_super_types(id).iter().any(|(name, parent)| {
+                    !matches!(name.as_str(), "java.lang.Object" | "java.lang.Record")
+                        && (parent.is_some() || r.platform_parent(name, file))
+                })
+        } else {
+            hooks.stereotype
+        };
+        roles[index].implicit |= mapped;
+        roles[index].spring.stereotype |= mapped;
+    }
+    for (index, s) in unit.symbols.iter().enumerate() {
+        if s.kind == Kind::Constructor
+            && let Some(owner) = s.owner
+        {
+            roles[index].implicit |= roles[owner as usize].spring.stereotype;
+        }
+    }
+}

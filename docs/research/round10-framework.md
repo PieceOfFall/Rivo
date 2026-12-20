@@ -38,3 +38,5 @@ REA 复核 junit.jar（SHA-256 前缀 f8a26ef748d8）的 JUnitEntryPoint、JUnit
 3. SpringMVCSemContributor.isAvailable（intellij.spring.mvc.impl.jar，496813048753）检查项目里是否有 spring-web、spring-webmvc 或 spring-webflux。SpringControllerUtils.isJamRequestHandler 要求非静态且非构造器。SpringSemContributorUtil.createFunction（intellij.spring.jar，8295c2e647d2）在为组合注解建立模型前又分别检查项目与所属模块的 Spring 核心库，随后才按元注解声明查找 RequestMapping。这个条件解释了单独去掉核心库时的 20 条。
 
 [BeanHooks](../../tests/fixtures/inspections/entry_points/BeanHooks.java) 补充了直接 Service、带接口的 Service、有 Bean 工厂方法的类、组合 EventListener、普通类里的静态映射、切面和写入字段。仅注解声明时 IDEA 报 19 条 unused，e1f3a52 报 27 条。真实 Spring 和 AspectJ Weaver 1.9.25.1 下 IDEA 报 16 条，其中五条字段提示是已赋值但没有读取。保留原来的字段告警和未使用的普通事件参数。反编译 SpringAopImplicitUsageProvider（fd85e8e676d9）只能解释 Aspect 和五种通知。Pointcut 来自独立的 AopImplicitUsageProvider（aopCommon.jar，54d775928529），包括切点方法参数。不能把所有通知、所有参数都视为被调用。
+
+再将九个注解编进单个 JAR，单独添加一个没有类的 spring-webmvc-7.0.11.jar。依次将注解包作为 api.jar、没有版本清单的 spring-core 和带版本清单的 spring-core。IDEA 对 MappedHooks 两次分别为 20、20、11 条。公开入口回归覆盖缺失、源码、无版本、仅核心、仅 Web 和两者齐全的六个组合。先前六组固定报 22 条，分离这几种提供者后全部逐一匹配位置，BeanHooks 的源码对照也从 27 处回到相同的 19 处。模块版本按已验证的编译类路径读取并随归档版本缓存。没有对 JPS facet、外部构建系统的自定义坐标或任意动态 Bean 注册作等价声明。
