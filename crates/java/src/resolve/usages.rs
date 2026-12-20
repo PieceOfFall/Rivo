@@ -276,6 +276,11 @@ impl Resolver<'_> {
             "Expected a callable or type"
         );
         if direction == Direction::Incoming {
+            let target = if idea_compat {
+                self.source_equivalent(target, budget)?.unwrap_or(target)
+            } else {
+                target
+            };
             let mut incoming = self.usages(target.into(), budget)?.references;
             if kind == Kind::Method && idea_compat {
                 // IDEA's name-only matches must never escape the read-only hierarchy.

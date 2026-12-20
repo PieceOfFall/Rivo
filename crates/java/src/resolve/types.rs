@@ -38,7 +38,9 @@ impl<'a> Expansion<'a> {
 pub(super) enum Identity {
     #[default]
     Named,
-    Local(SymbolId),
+    /// Pin a declaration when a spelling cannot identify it uniquely,
+    /// e.g. a local class or a compiled class shadowed in source.
+    Declared(SymbolId),
     /// A source variable is identified by its declaring class or method
     /// together with its name. Its upper bound is used for member lookup.
     Variable(SymbolId),
@@ -361,7 +363,7 @@ impl Resolver<'_> {
                 name: self.db.fqn(id),
                 args,
                 dims,
-                identity: Identity::Local(id),
+                identity: Identity::Declared(id),
                 variance: Variance::Exact,
                 enclosing,
             });
@@ -421,6 +423,25 @@ impl Resolver<'_> {
         self.class(&self.ty(file, context, text, &Bindings::new()))
     }
 
+    /// A navigation snapshot can contain a selected binary in addition
+    /// to the Java source defining the same class. Source references use
+    /// the source declaration. Two source declarations stay ambiguous.
+    fn source_of_pair(&self, a: SymbolId, b: SymbolId) -> Option<SymbolId> {
+        let source = match (
+            self.db.unit(a.file).binary_version,
+            self.db.unit(b.file).binary_version,
+        ) {
+            (Some(_), None) => b,
+            (None, Some(_)) => a,
+            _ => return None,
+        };
+        let unit = self.db.unit(source.file);
+        (unit.lang == Lang::Java
+            && !unit.is_local_type(source.local)
+            && self.db.has_callable_name(source))
+        .then_some(source)
+    }
+
     pub(super) fn class(&self, t: &Ty) -> Option<SymbolId> {
         if t.dims > 0 || matches!(t.identity, Identity::Intersection | Identity::Variable(_)) {
             return None;
@@ -428,11 +449,12 @@ impl Resolver<'_> {
         if t.identity == Identity::Capture {
             return self.class(&t.args[0]);
         }
-        if let Identity::Local(id) = t.identity {
+        if let Identity::Declared(id) = t.identity {
             return Some(id);
         }
         match self.db.types_named(&t.name) {
             [id] => Some(*id),
+            [a, b] => self.source_of_pair(*a, *b),
             [] if !t.name.contains('.') => {
                 match self.db.types_named(&format!("java.lang.{}", t.name)) {
                     [id] => Some(*id),

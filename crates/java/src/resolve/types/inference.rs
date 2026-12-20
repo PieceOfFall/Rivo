@@ -103,8 +103,8 @@ impl Resolver<'_> {
                     }
                     if sub.dims != 0
                         || base.dims != 0
-                        || !matches!(sub.identity, Identity::Named | Identity::Local(_))
-                        || !matches!(base.identity, Identity::Named | Identity::Local(_))
+                        || !matches!(sub.identity, Identity::Named | Identity::Declared(_))
+                        || !matches!(base.identity, Identity::Named | Identity::Declared(_))
                     {
                         return false;
                     }

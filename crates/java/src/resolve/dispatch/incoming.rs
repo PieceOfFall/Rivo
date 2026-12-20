@@ -189,6 +189,19 @@ impl Search {
                 roots.push(method);
             }
         }
+        // Traverse the selected class's own supers. The direct search,
+        // qualifier checks and override checks use equivalent source IDs.
+        let mut target = target;
+        let mut owner = owner;
+        if let Some(source) = resolver.source_equivalent(target, budget)?
+            && let Some(class) = db.owner_type(source)
+        {
+            if let Some(view) = ancestors.get(&owner).cloned() {
+                ancestors.insert(class, view);
+            }
+            target = source;
+            owner = class;
+        }
         Ok(Self {
             target,
             owner,

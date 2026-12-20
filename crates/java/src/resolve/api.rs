@@ -156,7 +156,7 @@ impl Resolver<'_> {
         // the body declares a competing source method with this name.
         if r.kind == UseKind::Call
             && receiver.dims == 0
-            && let super::types::Identity::Local(class) = receiver.identity
+            && let super::types::Identity::Declared(class) = receiver.identity
             && self.db.symbol(class).is_anonymous()
         {
             if self.db.unit(class.file).symbols.iter().any(|member| {

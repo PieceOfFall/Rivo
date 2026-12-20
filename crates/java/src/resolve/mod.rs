@@ -23,6 +23,7 @@ pub use call_target::{CallQuery, display_call_parameters, display_type as displa
 pub use hierarchy::{CallKey, CallNode, CallOptions, CallProvider, ExternalCall};
 pub use injected::{SnippetCaller, SnippetCalls};
 mod enclosing;
+mod equivalence;
 mod lombok;
 mod lookup;
 mod members;
@@ -278,7 +279,7 @@ impl<'a> Resolver<'a> {
                 if let Some(local) = self.db.unit(file).anonymous_at(*start) {
                     let id = SymbolId { file, local };
                     let mut ty = Ty::named(self.db.fqn(id));
-                    ty.identity = types::Identity::Local(id);
+                    ty.identity = types::Identity::Declared(id);
                     ty
                 } else if let Some(id) = self.db.reference_at(file, *start) {
                     self.resolve(id).ty

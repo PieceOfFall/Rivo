@@ -40,8 +40,10 @@ impl Resolver<'_> {
                 })
                 .collect();
         }
-        if unit.is_local_type(class.local) {
-            ty.identity = super::Identity::Local(class);
+        if unit.is_local_type(class.local)
+            || (unit.binary_version.is_some() && self.db.types_named(&ty.name).len() > 1)
+        {
+            ty.identity = super::Identity::Declared(class);
         }
         ty
     }
