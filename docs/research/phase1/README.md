@@ -10,7 +10,7 @@
 
 | 入口 | 已追到的调用链 | 仍需沿代码核对 |
 |---|---|---|
-| get_file_problems | [请求和输出](lint-entry.md) → [主检查](main-passes.md) → [普通高亮](general-highlighting.md) → [Java 分派](java-dispatch.md)、[未使用导入](unused-imports.md)、[注入高亮](injected-highlighting.md)、[局部检查](local-execution.md)与[诊断转换](local-highlight.md) | 外部检查执行、profile、抑制、注入器的触发条件、Java 各检查器的内部判断、控制流和数据流 |
+| get_file_problems | [请求和输出](lint-entry.md) → [主检查](main-passes.md) → [普通高亮](general-highlighting.md) → [Java 分派](java-dispatch.md)、[未使用导入](unused-imports.md)、[注入高亮](injected-highlighting.md)、[局部检查](local-execution.md)、[检查方案](profile-selection.md)与[诊断转换](local-highlight.md) | 外部检查执行、检查器注册与作用域、抑制、注入器的触发条件、Java 各检查器的内部判断、控制流和数据流 |
 | lint_files | [批量选择、逐文件失败与合并](lint-entry.md) → 与单文件共用的[主检查](main-passes.md)、[注册来源](inspection-registry.md)及[局部问题输出](local-highlight.md) | 主检查的内部依赖、跨文件取消及缓存、并发结果顺序、无 ID 和非首录检查的来源 |
 | get_symbol_info | [定位与文档目标](symbol-entry.md) → [引用](reference-resolution.md) → [重载选择](overload-order.md)与[泛型会话](inference-container.md) → [替换](type-substitution.md)与[访问判断](member-access.md) → [编译声明与源码](classfile-navigation.md) → [文档分派](javadoc-generation.md)、[签名](javadoc-signatures.md)、[常量](constant-evaluation.md)、[标签](javadoc-sections.md)、[外部文档](javadoc-external.md)、[行内标签与片段](javadoc-inline.md)、[Markdown 转换](symbol-markdown.md)及[注入偏移](injection-offsets.md) | 编辑器、注入器选择、扩展拦截、目标指针、Markdown 解析与代码高亮、外部读取和失效后的恢复 |
 | analyze_calls | [根、树和渲染](calls-entry.md) → [Java 入向与出向](calls-java.md) → [类成员](class-members.md)与[补充声明](generated-members.md) → [方法候选](method-candidates.md)及[方法引用](method-reference-search.md) → [继承签名](method-hierarchy.md)与[父方法](super-search.md) | 索引候选、引用和覆写搜索扩展、可达作用域、合成身份和跨语言归属 |
@@ -216,6 +216,10 @@
 * [诊断描述和提示模板](local-message.md)区分两次 HTML 判定、引用文本范围、截断与空白处理、提示和最终消息。
 * [局部高亮怎样进入 MCP](local-highlight.md)核对三种工具标识的用途、12 种高亮类型、快速修复、样式选择、过滤和写回。
 * [检查级别的来源和顺序](severity-registry.md)追到标准级别、五个扩展、自定义序列化、热卸载恢复和 MCP 数值阈值。
+* [外部检查配置](profile-script.md)核对配置插件的覆盖入口、可信项目条件、YAML 文件优先级、名单应用和缓存失效。
+* [MCP 和当前检查方案](profile-selection.md)说明一次批量读取与逐文件管理器的关系，追到项目、应用和旧版配置的回退。
+* [检查方案列表和重名处理](profile-load.md)核对目录与 IPR 输入、XML 名称、冲突、延迟读取和整批替换。
+* [检查配置变更后的生效顺序](profile-reload.md)核对 VFS 事件、延迟合并、删除与更新排序、active 指针以及应用批次。
 
 ## 复核顺序
 

@@ -2,7 +2,7 @@
 
 IU-263.8311.190。get_file_problems 和 lint_files 经[主检查工厂](main-passes.md)使用 LocalInspectionsPassFactory.createMainHighlightingPass。ID 7，限制范围取文件的 PSI 文本范围，优先范围为 EMPTY_RANGE，忽略被抑制的项、检查注入 PSI，使用 HighlightInfoUpdater.EMPTY。没有调用编辑器路径的 FileStatusMap 或 visibleRange。工厂和 pass 的 isDumbAware 读 ide.dumb.aware.inspections，intellij.platform.ide.core.impl.xml 缺省 true。具体工具还有独立的可用性判断。
 
-## 先从 profile 取候选
+## 先从 [当前方案](profile-selection.md) 取候选
 
 LocalInspectionsPass 构造断言物理文件，取 ProjectInspectionProfileManager.getInstance(project).getCurrentProfile()。InspectionProfileWrapper.getCustomInspectionProfileWrapper 从当前 PSI 文件的 CUSTOMIZATION_KEY 读函数，有则对该 profile 应用，否则直接包装。getInspectionTools 先调用包装器内部 profile.getInspectionTools(file)。调试日志打开才检查重复工具，checkInspectionsDuplicates 用 runDuplicateCheck 与 alreadyChecked 控制，碰到重复记录错误，未对返回列表执行 distinct。
 
