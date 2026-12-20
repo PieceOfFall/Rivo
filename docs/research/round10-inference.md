@@ -21,3 +21,11 @@ MethodReturnInferenceVisitor.isDereferencedInside 只把局部引用用于限定
 Mutability.getMutability 按 Unmodifiable、UnmodifiableView 的次序查询。AnnotationUtil.isAnnotated 的标志 15 包含推断注解，它以返回值非空为准。DefaultInferredAnnotationProvider.findInferredAnnotation 第 92–95 行对这两种查询都返回实际推断的注解，不再逐个核对名字。于是 JDK 的外部 UnmodifiableView 返回给直接调用方时仍是视图，而再委托给这个源码方法时，第一个查询就成功。直接调用、源码再委托和普通可变集合分别设有断言。另一个分歧在 SDK 索引，Contract 的 value 和 mutates 属性以 Java 字符串字面量存放，消费契约前要先取得字符串值。List.of 的零参和有参重载有不同的契约，不能由工厂名决定。
 
 另录 Flow 的 47 个请求，a93ddac 命中 20/47。返回字符串的同一委托在声明类型 Object 上有 Unmodifiable，在 String 上没有。两个同名调用可以合并，两个不同名的调用不能。局部变量间接返回的委托也参与这个判断。核查 ClassUtils.isImmutable(type, false) 与 FromDelegate.getDelegateMutability 后再处理这两种情况。
+
+## 先收集契约，再检查前面的局部变量初始化
+
+在 7ccbe8f 上，Shapes 所在的首组达到 74/75，Flow 为 32/47。Flow 的第 21–31 项中有七项契约误报，另四项用作阴性对照。新增公开测试先复现这七项。若依和 Guava 分别有嵌套调用和条件表达式作为局部初始化。
+
+ContractInferenceInterpreter 第 55–63、439–489 和 751–773 行记录每个代码块的声明初始化表达式。只有新加入的候选契约会包入 SideEffectFilter。默认返回值的推断发生在转换前，因副作用被过滤的契约不能触发第二次默认推断。第 27 和 28 项仅移动初始化语句，前者没有契约，后者保留了之前的失败条件。
+
+SideEffectFilter.toContracts 查询 SideEffectChecker.mayHaveSideEffects。赋值和自增可直接证明有副作用，无法解析的方法也会阻止契约。方法体、构造器和调用实参各自参与判断，lambda 与内部类声明的代码不会在创建时执行。可能抛出异常的前置检查即使标记为 pure 也需单独处理。单纯的字段自增语句和声明中的自增有不同的推断路径。集合的 size 由 SpecialField.COLLECTION_SIZE 对 Collection 或 Map 及其子类型的零参数实例方法识别。

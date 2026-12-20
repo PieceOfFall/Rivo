@@ -261,3 +261,60 @@ fn return_type_and_return_value_have_independent_mutability() -> Result<()> {
         ],
     )
 }
+
+#[test]
+fn local_initializer_side_effects_filter_only_dependent_contracts() -> Result<()> {
+    let fresh = &[r#"Contract(" -> new")"#, "NotNull"][..];
+    query(
+        FLOW,
+        "Flow",
+        &[
+            ("testSide(", &["NotNull"]),
+            ("testNoSide(", fresh),
+            ("testField(", &[r#"Contract(mutates = "this")"#, "NotNull"]),
+            ("testAllocation(", fresh),
+            ("testUnresolved(", &["NotNull"]),
+            (
+                "testMutated(",
+                &[
+                    r#"Contract(value = " -> new", mutates = "this")"#,
+                    "NotNull",
+                ],
+            ),
+            ("testInitBeforeIf(", &["NotNull"]),
+            (
+                "testInitAfterIf(",
+                &[r#"Contract("false -> fail")"#, "NotNull"],
+            ),
+            ("testPure(", &[r#"Contract("_, _ -> new")"#, "NotNull"]),
+            ("testImpure(", &["NotNull"]),
+            ("testUnrelated(", &["NotNull"]),
+        ],
+    )?;
+    query(
+        SHAPES,
+        "Shapes",
+        &[
+            (
+                "testAfter(",
+                &[r#"Contract("_ -> new")"#, "NotNull", "NotNull"],
+            ),
+            (
+                "testAfterConst(",
+                &[r#"Contract(value = "_ -> new", pure = true)"#, "NotNull"],
+            ),
+            (
+                "testAfterLocal(",
+                &[r#"Contract(value = "_ -> new", pure = true)"#, "NotNull"],
+            ),
+            (
+                "testConditional(",
+                &[r#"Contract("_, _ -> new")"#, "NotNull"],
+            ),
+            (
+                "testAfterCall(",
+                &[r#"Contract("_ -> new")"#, "NotNull", "NotNull"],
+            ),
+        ],
+    )
+}
