@@ -107,3 +107,9 @@ REA 复核 JavadocInjector、JShellParser、JShellElementType、PsiJShellRootCla
 [两个示例](../../tests/fixtures/navigation/call-snippet/Examples.java) 用同名重载、派生类、lambda、单独语句及两个反例核对。首个请求有 7 个调用节点，其中 6 个为示例，重复调用合并到 combined 字段。其他三个方法各出现一次。text 示例和普通 code 标签均不参与。六个请求原先均不一致。
 
 在 MethodHandle 的两段 Java 示例中，以 MethodHandle.invoke 返回值为接收者的十次 toString 分别进入十个语句节点。StringWriter 的三次调用通过具体类型解析，不出现在本次 Object 重写搜索中。初始 Rivo 完整树只有 620 个调用者，十个 JShell 节点均未出现。SDK 中的注释不会生成调用指令，必须在源码扫描环节保留候选并进行同样的语义解析。
+
+## 同一限定名下的源码与库方法
+
+Commons 的 31 个根请求加四次换序，Fraction.hashCode 和 Range.hashCode 都指向编译文件，ConstantInitializer.hashCode 指向源码。前两者有同名字段。再建同名类分别在两侧、单侧或都不声明同名字段的对照，IDEA 在该工程中也会直接选中库类。另测两个不同包下各有同名类，普通短名保留歧义，能找到只在库或只在项目存在的方法。不能按是否有字段猜测类来源。
+
+REA 复核 JavaFullClassNameIndex、JavaFileManagerImpl、ProjectAndLibrariesScope.compare 和 JavaQualifiedNameProvider。第一步按全名索引取类，在该构建里源码与库之间的 scope 比较为零，保留索引先交付的类。取得类后同名字段优先。字段不能作为本次方法根，后续仍走 GotoSymbolModel2。DefaultMethodNavigationContributor 用按名称处理方法的索引，不会因项目里已有同名类删除全部库方法。DefaultChooseByNameItemProvider 对同名候选使用模型或位置比较器排序后，MCP 按身份保留首项。Rivo 原先在加载候选前就删除项目同名库类。无法从工程内容还原 IDEA 的 VFS 分配顺序，首次限定名查找暂保留项目先到的稳定次序。

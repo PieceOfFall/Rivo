@@ -490,3 +490,52 @@ public class Twin {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn navigation_collects_library_methods_even_when_the_project_declares_the_owner() -> Result<()>
+{
+    let Some(home) = java_home() else {
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    compile_library(
+        &home,
+        dir.path(),
+        r#"package ledger;
+final class Totals {
+    private int amount;
+    public int amount() {return amount;}
+    public long number(long n) {return n;}
+    public int libraryOnly() {return 1;}
+}"#,
+        "Totals",
+    )?;
+    fs::write(
+        dir.path().join("Totals.java"),
+        r#"package ledger;
+final class Totals {
+    private int amount;
+    private long number;
+    public int amount() {return amount;}
+    public long number(long n) {return n;}
+    public int localOnly() {return 2;}
+}"#,
+    )?;
+    let e = Engine::new(&[dir.path().to_owned()], Config::default())?;
+    for member in ["amount", "amount()", "number", "libraryOnly", "localOnly"] {
+        let tree = calls(
+            &e,
+            &format!("ledger.Totals.{member}"),
+            OUT,
+            json!({"depth":0}),
+        )
+        .await?;
+        let path = if member == "localOnly" {
+            "Totals.java"
+        } else {
+            "lib/report.jar!/ledger/Totals.class"
+        };
+        assert!(tree.contains(path), "{member} {tree}");
+    }
+    Ok(())
+}
