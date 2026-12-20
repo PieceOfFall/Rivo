@@ -135,3 +135,9 @@ REA 核对 PsiManagerImpl.areElementsEquivalent、ClsMethodImpl.isEquivalentTo�
 REA 复核 CallerMethodsTreeStructure、JavaCallReferenceProcessor 和 MethodReferencesSearch.SearchParameters.getEffectiveSearchScope。所选声明与各最深父声明分别发起引用搜索，搜索范围与被搜索声明自己的使用范围取交集。原有模块校验只发生在按调用者合并之后，一律要求调用方能在编译路径找到根 JAR，丢失了合法的源码等价声明和父声明引用。检查实际绑定的声明应发生在按调用者汇总之前。不能对生产代码整体开放测试依赖。
 
 e1f3a52 按实际引用绑定的声明检验可见性，独立的四个 TEST 范围请求全部与 IDEA 相同。Commons 两个扩大分页的结果分别为 140 和 137 个调用方，类型、层次、位置和顺序均一致。六项目主录制的 Commons 第 189 项恢复一致，其他请求没有丢失。另一个改变普通归档和源码虚拟文件顺序的对照仍只有 8/24 项吻合，没有并入六项目主表，也没有按文件名或路径重排候选。
+
+## 仅为名称搜索读取 SDK 附件
+
+在 4edf9e0 的工作区回归中，sdk_calls::parents::qualified_calls_keep_the_full_hit_and_filter_overrides_from_the_short_name 触发了 search_symbol 的 partialResultReason，额外一次冷缓存仍有同样问题。独占重测通过。将同样的 16 个请求和 6 个源文件固定下来，调试构建采样 4,047 个 CPU 样本，parse_library 占 37.1%，members::disk::build 占 34.0%。前者有 10.6 个百分点来自 owner 扫描位置。未截断的 toString 查询为 395 项，涉及 231 个路径。
+
+[源码镜像](navigation/index-and-mirrors.md)中 ClsClassImpl.getSourceMirrorClass 从顶级类、再从直接嵌套类匹配，ClsMethodImpl.calcSourceMirrorMethod 再比较名称和形式参数。此阶段不消费方法体中局部声明、引用边、合约或 FindSymbol 的遍历序号。保留源码包、导入、父作用域、类型参数首界和完整声明范围。对 SDK 的搜索视图单独缓存，不允许查询其他工具时复用不完整的视图。用现有 JavaLightStubBuilder 省略条件及真实 Java 语法节点对候选范围二次验证，特殊词法和无法确认的范围保留。内容过滤不可以影响成员是否匹配、层次、位置、排序和错误状态。
