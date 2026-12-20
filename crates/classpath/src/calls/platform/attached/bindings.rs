@@ -221,6 +221,18 @@ impl Declarations<'_> {
         types: Option<&HashSet<u32>>,
         pending: &mut BTreeSet<u32>,
     ) {
+        // An expression can already have the canonical name of a nested
+        // class. src.zip indexes its source file under the top-level owner
+        // only. Resolve the full name against the runtime before looking
+        // for additional, unqualified declarations in the source catalog.
+        let raw = name.split(['<', '[', '?']).next().unwrap_or(name).trim();
+        let graph = &self.session.data.graph;
+        if let Some(owner) = graph.owner_id(raw.to_owned()) {
+            if !self.owners.contains(&owner) && types.is_none_or(|types| types.contains(&owner)) {
+                pending.insert(owner);
+            }
+            return;
+        }
         for name in qualify(&self.session.catalog, db.unit(file), name) {
             if let Some(owner) = self.session.data.graph.owner_id(name)
                 && !self.owners.contains(&owner)
