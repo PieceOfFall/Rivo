@@ -59,3 +59,7 @@ JavaDocInfoGenerator.generateJavaSnippetBody 获取注入 PSI 会构造 JShell �
 使用 8u514 真实 SDK 的追加对照发现，外部类的空候选、存在但参数错误的重载和构造器也有各自的展示路径。Integer.parseInt 四个实参时仍列出 Java 8 两个候选。项目源码索引不含 SDK 声明，不能利用源码候选为空推出 SDK 没有候选。此次将该路径限定在可追溯至源码类的接收者，外部类仍交给独立的编译类与目标版本 SDK 查询。保留原有高版本主机模拟 Java 8 的版本隔离测试。真实 JDK 的候选与本地变量展示需另作对齐。
 
 逆序查看相同的十条文档后，complete 的编号为 4。添加三个顺序的回归，包含每个方法的调用者和重复使用次数。五项新增测试及原有文档、重命名 95 项全部通过。初版同时报告 Java 8 SDK 的空候选导致原版本隔离用例失败，分离外部接收者后原测试未修改且通过。
+
+## 有效参数与层次导航的独立反例
+
+全量测试中的 Legacy.java 另加原测试的 Invalid 两个方法，直接对同一源文件运行 IDEA 的 analyze_calls。Bounded.write(T) 和 write(String) 都不适用时，wrong 的出站调用为空。对 Store<Token>.append(Marker)，IDEA 却返回唯一的 sample.Store.append(E)，即使该调用的实参类型不合法。新增的普通 single(Token) 传入数字也会返回 single(Token)。这与 JavaMethodsConflictResolver 中唯一候选在适用性前返回一致。保留原测试的两个反例在增强模式检查，严格模式另外逐项断言 IDEA 的空树和唯一目标。恢复的目标不能成为写操作或方法适用性证明。

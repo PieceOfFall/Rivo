@@ -50,6 +50,23 @@ class Invalid {{
         ),
     )?;
     let engine = Engine::new(&[dir.path().to_owned()], Config::default())?;
+    // With no applicable overload, IDEA keeps a sole declaration for
+    // navigation. Multiple inapplicable candidates still have no target.
+    let wrong = calls(&engine, "sample.Invalid.wrong", OUT, json!({"depth":1})).await?;
+    assert_eq!(wrong.lines().count(), 1, "{wrong}");
+    let typed = calls(&engine, "sample.Invalid.typed", OUT, json!({"depth":1})).await?;
+    assert_eq!(typed.lines().count(), 2, "{typed}");
+    assert!(
+        typed.contains(r#"treePath=["sample.Store.append(E)"]"#),
+        "{typed}"
+    );
+    let engine = Engine::new(
+        &[dir.path().to_owned()],
+        Config {
+            enhanced: true,
+            ..Default::default()
+        },
+    )?;
     for method in ["wrong", "typed"] {
         let tree = calls(
             &engine,
