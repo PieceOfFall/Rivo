@@ -67,6 +67,8 @@
 * [Lambda 目标和返回兼容](lambda-compatibility.md)区分候选共识、潜在兼容、实际接受与推断约束，记录控制流取消路径。
 * [受检异常约束](inference-exceptions.md)区分接口 throws 的已知和待推断部分、异常来源、合并与资源关闭。
 * [异常处理位置与精确重抛](exception-handling.md)核对 catch、finally、初始化器、SAM、Lombok 和三种异常收集入口。
+* [方法引用的成员和两次搜索](method-reference-search.md)追到精确性缓存、限定符、无构造器、数组和零或一偏移的冲突判断。
+* [方法引用的泛型推断](method-reference-inference.md)区分搜索期间的候选推断、作为实参的化简，以及最终返回兼容检查。
 
 ## 复核顺序
 
