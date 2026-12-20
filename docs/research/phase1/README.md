@@ -53,6 +53,7 @@
 * [短名、全名与声明等价](declaration-lookup.md)区分相同类名的遮蔽、方法和字段的去重、有限收集与三个语言扩展的合并顺序。
 * [Java 模块名查找](java-module-lookup.md)区分显式模块、两类自动模块、JPS 回退、描述符版本和 SDK 候选。
 * [描述符归属与可读图](java-module-graph.md)核对生产和测试来源、库根、依赖方向、传递性、导出、服务发现与环。
+* [JPMS 引用和访问判断](java-module-access.md)按代码区分未命名模块、读权限、定向导出、SDK 根和编译选项。
 
 ## 复核顺序
 
