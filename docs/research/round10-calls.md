@@ -57,3 +57,7 @@ Java 插件要求工厂属于 java.lang.invoke.MethodHandles.Lookup，方法名�
 Temurin 21.0.13.1 的 ObjectMethods.java 第 92 至 97 行对应类初始化器中三个 Lookup.findVirtual 调用。javap 核对常量池中的声明类型、方法名和 MethodType 工厂的描述符。SDK 索引原有的反射引用只记录 Class.getMethod 和 getDeclaredMethod，无法产生这三个引用。另加公开引擎测试，检查覆盖 Object 方法能找到该类一次，无关重载不能找到它。保持查找方法和实际调用分开。
 
 进一步逐条核对发现，两个 findVirtual 的第三个实参用 methodType，hashCode 的实参却是 fromMethodDescriptorString。初版跟踪中，前者可读，后者在偏移 179 返回空。JavaReflectionReferenceUtil 的 SIGNATURE_MAPPER 不会执行这个工厂或解释其字符串。新录的重载和非重载对照确认，不论描述符内容是否碰巧匹配某个重载，该表达式的签名都不可知，IDEA 保留第一项。解析 SDK 时只静态验证被调类、方法描述符、操作数及控制流，区分未识别签名和根本没有引用。SDK 索引版本同步更新。复测 SDK 的覆盖及同名重载成功，方法句柄、常规反射和重命名相关用例 10/10。
+
+## 私有方法的搜索范围
+
+第三组方法句柄请求的唯一差异是声明类内的私有方法。REA 核对 PsiMethodImpl.getUseScope 和 PsiImplUtil.getMemberUseScope。私有成员一般以顶层类建立 LocalSearchScope，无顶层类时使用所在文件。局部类和匿名类有提前返回的作用域分支。对 [两个顶层类、一个嵌套类](../../tests/fixtures/navigation/call-handles/Owner.java) 的三个请求，IDEA 分别返回 6、1、2 个调用方。包含外类与内类之间的相互引用，排除同文件另一顶层类。Class.getDeclaredMethod 和 getMethod 的字符串引用在该只读视图中均可出现。旧逻辑对私有成员一律排除，0/3 一致。
