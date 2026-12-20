@@ -22,3 +22,14 @@ Linux x86_64 下通过同一 stdio 客户端发送第一个方法的查询，修
 - `cargo test --locked -p rivo --test stdio return_inference` 通过 2 项，`cargo test --locked -p rivo-engine --test analysis documentation::` 通过 57 项。Java crate 的全目标 Clippy 通过。
 - 第 136、137、138 个请求连续成功。三份原始 Markdown 仅有形参缩进差异，首轮均计为不匹配。MyBatis 的全部 210 个请求随后在同一进程跑完。文件诊断 94/120、符号 42/60、调用树 30/30 完全一致，其中包含一项两端一致的错误。
 - 单独核对 18 项独立样例的完整文档时，目前只有 1 项完全相同，17 项还存在纯度或变更目标注解差异。这批原始返回值作为下一步复测依据。
+
+## 单次调用与变更目标
+
+从 IU-263.8311.190 的同一归档额外导出 PurityInferenceVisitor、PurityInferenceResult、JavaSourceInference、MutationSignature、JavaMethodContractUtil、HardcodedContracts、SpecialField、ProjectBytecodeAnalysis、HardCodedPurity、PurityAnalysis 和 PuritySolver。用 REA 导出的内部类与反编译代码逐步对照调用点。
+
+- [PurityInferenceVisitor](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/intellij/codeInspection/dataFlow/inference/PurityInferenceVisitor.java#L47-L126) 在轻量树阶段收集写入目标和至多一个调用，包含带实参表的对象构造。数组创建不计调用。直接写入当前对象的非静态成员先按字段表归类，其他引用之后按符号判定。读取 volatile 字段另经 FileLocalResolver。锁语句本身不使推断失败。
+- [inferenceResults.kt](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/intellij/codeInspection/dataFlow/inference/inferenceResults.kt#L54-L116) 接受局部变量和形参的重赋值。数组元素写入只接受声明和所有赋值均为新建数组的局部引用。递归调用有单独的保护。被调用方法仅修改接收者时，只有无显式限定或限定为当前对象才能把这个变更转给外层方法。
+- [MutationSignature.fromCall](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/intellij/codeInspection/dataFlow/MutationSignature.java#L288-L332) 先解析调用目标，查询特殊字段、方法契约或构造器。注解输出通过 DefaultInferredAnnotationProvider.createContractAnnotation 合并 value、pure 和 mutates。不能给未知调用默认添加 pure。
+- [委托返回值](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/intellij/codeInspection/dataFlow/inference/inferenceResults.kt#L129-L167) 检查各委托调用的目标。MyBatis 第 170 项的接收者来自 Class.getDeclaredConstructor，调用目标是 Constructor.newInstance(Object...)。仓库[同版 JDK 注解元数据](../../crates/java-se/data/annotations/README.md)已经记录该声明返回非空。原推断按字符串猜测一部分调用，未查询此声明。
+
+[Purity.java](../../tests/fixtures/navigation/returns/Purity.java) 和 [Mutation.java](../../tests/fixtures/navigation/returns/Mutation.java) 另录了 23 和 24 个方法。包含两个相同参数个数的重载、重名的 Math、别名数组、字段遮蔽、对当前对象及其他对象的调用。实录中 Mutation.local 的形参与成员同名，期望仍是 mutates = "this"。Mutation.readThis 的带限定读取和 Purity.testReadVolatile 的不带限定读取也有区别。公开接口的三组契约断言在 461ad59 均失败，原两项回归继续通过。

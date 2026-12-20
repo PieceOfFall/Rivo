@@ -87,3 +87,160 @@ fn both_arms_can_share_a_long_chain_of_earlier_values() -> Result<()> {
     assert!(head.contains("_@NotNull_"), "{doc}");
     Ok(())
 }
+
+fn contracts(file: &str, source: &str, expected: &[(&str, Option<&str>)]) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let folder = source
+        .lines()
+        .next()
+        .unwrap()
+        .trim_start_matches("package ")
+        .trim_end_matches(';');
+    let path = format!("src/{folder}/{file}.java");
+    fs::create_dir_all(dir.path().join("src").join(folder))?;
+    fs::write(dir.path().join(&path), source)?;
+    let mut mcp = Client::new(dir.path(), &[])?;
+    let mut different = Vec::new();
+    for (i, &(name, expected)) in expected.iter().enumerate() {
+        let (row, col) = source
+            .lines()
+            .enumerate()
+            .find_map(|(n, line)| {
+                line.find(&format!(" {name}("))
+                    .map(|offset| (n + 1, offset + 2))
+            })
+            .unwrap_or_else(|| panic!("{name} not found"));
+        let reply = mcp.call(
+            i as i32 + 2,
+            "get_symbol_info",
+            json!({"filePath":path,"line":row,"column":col}),
+        )?;
+        assert_ne!(reply["isError"], true, "{reply}");
+        let doc = reply["structuredContent"]["documentation"]
+            .as_str()
+            .unwrap()
+            .replace('\u{a0}', " ");
+        assert!(doc.contains(&format!("{name}(")), "{doc}");
+        let actual = doc
+            .split_once("_@Contract(")
+            .map(|(_, s)| s.split_once(")_[").expect(&doc).0);
+        if actual != expected {
+            different.push(format!("{name}: {actual:?}, expected {expected:?}"));
+        }
+    }
+    assert!(different.is_empty(), "{}", different.join("\n"));
+    Ok(())
+}
+
+const PURE: Option<&str> = Some("pure = true");
+const WRITES_THIS: Option<&str> = Some("mutates = \"this\"");
+
+#[test]
+fn mutation_signatures_distinguish_locals_from_fields_across_branches() -> Result<()> {
+    contracts(
+        "Flow",
+        SOURCE,
+        &[
+            ("choose", PURE),
+            ("nested", WRITES_THIS),
+            ("unchanged", PURE),
+            ("finalWrite", PURE),
+            ("dropped", PURE),
+            (
+                "guarded",
+                Some("value = \"null -> fail; !null -> param1\", pure = true"),
+            ),
+            ("branch", PURE),
+            ("partial", PURE),
+            ("otherScope", WRITES_THIS),
+            ("loop", PURE),
+            ("dereferenced", Some("value = \"_ -> param1\", pure = true")),
+            (
+                "maybeDereferenced",
+                Some("value = \"_, _ -> param1\", pure = true"),
+            ),
+            ("overwritten", PURE),
+            ("indirect", PURE),
+            ("assignedTwice", PURE),
+            ("compound", PURE),
+            ("readField", WRITES_THIS),
+            ("after", PURE),
+        ],
+    )
+}
+
+#[test]
+fn contracts_combine_mutation_evidence_and_one_resolved_call() -> Result<()> {
+    let conditional = Some("value = \"null -> fail; !null -> param1\", pure = true");
+    let fresh = Some("value = \" -> new\", pure = true");
+    let fails = Some("value = \"_ -> fail\", pure = true");
+    contracts(
+        "Purity",
+        include_str!("../fixtures/navigation/returns/Purity.java"),
+        &[
+            ("testRead", PURE),
+            ("testReadVolatile", None),
+            ("testWrite", WRITES_THIS),
+            ("testVoid", PURE),
+            ("testChange", WRITES_THIS),
+            ("testStatic", None),
+            ("testElement", None),
+            ("testParameter", None),
+            ("testRebound", PURE),
+            ("testLocalArray", PURE),
+            ("testFail", fails),
+            ("testFailMessage", fails),
+            (
+                "testConditional",
+                Some("value = \"false -> fail\", pure = true"),
+            ),
+            ("testAbs", PURE),
+            ("testText", PURE),
+            ("testObject", fresh),
+            ("testList", fresh),
+            ("testWithNull", conditional),
+            ("testWithNullCheck", conditional),
+            (
+                "testIgnoredCall",
+                Some("value = \"_ -> param1\", pure = true"),
+            ),
+            ("testDelegate", PURE),
+            ("testRecursive", PURE),
+            ("testTwo", None),
+        ],
+    )
+}
+
+#[test]
+fn signature_respects_light_tree_field_classification_before_call_resolution() -> Result<()> {
+    contracts(
+        "Mutation",
+        include_str!("../fixtures/navigation/returns/Mutation.java"),
+        &[
+            ("own", WRITES_THIS),
+            ("other", None),
+            ("local", WRITES_THIS),
+            ("readFlag", Some("value = \"_ -> param1\", pure = true")),
+            ("readThis", PURE),
+            ("readPeer", PURE),
+            ("arrayAlias", None),
+            ("arrayRewritten", None),
+            ("arrayFresh", PURE),
+            ("arrayList", None),
+            ("arrayField", None),
+            ("locked", PURE),
+            ("fluent", Some("value = \" -> this\", mutates = \"this\"")),
+            ("delegatesOwn", WRITES_THIS),
+            ("delegatesOther", None),
+            ("callsTwice", None),
+            ("overloaded", PURE),
+            ("overloadedString", WRITES_THIS),
+            ("throwsOnly", Some("value = \" -> fail\", pure = true")),
+            ("localClass", PURE),
+            ("deferred", PURE),
+            ("callStatic", None),
+            ("shadowedLibrary", None),
+            ("localMath", None),
+        ],
+    )
+}
