@@ -131,6 +131,8 @@
 * [推断注解的分派](inferred-annotations.md)列出默认服务的两种选取顺序、Protobuf 条件、Lombok 写入点和方法可覆写性。
 * [源码方法的推断顺序](source-inference.md)追到模式、匿名类和局部类、递归保护、契约合并与装箱次序和返回值检查。
 * [源码推断索引](source-inference-index.md)核对方法序号、轻树和 PSI 的绑定、序列化、分离方法体与不一致时的处理。
+* [单文件分析缓存](file-gists.md)区分未保存文档、持久化内容、项目键、失效戳、空值和批量文件事件。
+* [参数非空推断](parameter-inference.md)按轻树节点还原队列、忽略和解引用，核实 try、短路、数组和同步块的处理次序。
 
 ## 复核顺序
 
