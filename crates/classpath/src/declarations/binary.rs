@@ -197,6 +197,11 @@ fn parse_unit(
         header.flags
     };
     let mut ty = symbol(name, kind, flags);
+    // The canonical FQN alone cannot distinguish a containing type from
+    // a package. Preserve the InnerClasses/EnclosingMethod relationship.
+    if view == View::Binding && details.enclosing.is_some() {
+        ty.flags.push("binary_nested".into());
+    }
     let superclass = header.parents.first().copied();
     ty.parents = header
         .parents

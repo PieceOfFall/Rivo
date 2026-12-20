@@ -193,3 +193,93 @@ pub(super) fn append(entries: &mut Vec<PathBuf>, libraries: Vec<ResolvedLibrary>
         }
     }
 }
+
+/// A library in the Java analysis scope. 'via' identifies the first direct
+/// order entry. Project libraries retain the shared identity of their model
+/// definition, independent of the paths of the archives inside the library.
+pub struct AnalysisLibrary {
+    pub definition: std::sync::Arc<rivo_project::idea::Library>,
+    pub via: String,
+    pub classes: Vec<Location>,
+}
+
+/// ModuleScopeUtil recursively traverses the declaration order. The runtime
+/// search scope is broader than an execution classpath (it includes PROVIDED).
+pub fn analysis_libraries(
+    p: &Project,
+    model: &ProjectModel,
+    name: &str,
+    tests: bool,
+    runtime: bool,
+    budget: &Budget,
+) -> Result<Vec<AnalysisLibrary>> {
+    use rivo_project::idea::OrderEntry;
+    let mut result = Vec::new();
+    let mut seen = HashSet::new();
+    let mut resolver = Resolver {
+        project: p,
+        maven: None,
+        visited: 0,
+        budget,
+    };
+    let mut stack = vec![(model.by_name(name)?, 0, None::<&str>)];
+    let mut paths = 0;
+    while let Some((module, at, via)) = stack.pop() {
+        budget.check()?;
+        if at == 0 && !seen.insert(module.name.as_str()) {
+            continue;
+        }
+        ensure!(seen.len() <= 4096, "Too many IDEA module dependencies");
+        let Some(&slot) = module.idea.order.get(at) else {
+            continue;
+        };
+        stack.push((module, at + 1, via));
+        let visible = |scope: Scope, exported: bool| {
+            (runtime || via.is_none() || exported)
+                && match scope {
+                    Scope::Test => tests,
+                    Scope::Runtime => runtime,
+                    Scope::Compile | Scope::Provided => true,
+                }
+        };
+        match slot {
+            OrderEntry::Module(n) => {
+                let edge = &module.idea.dependencies[n];
+                if visible(edge.scope, edge.exported) {
+                    stack.push((
+                        model.by_name(&edge.name)?,
+                        0,
+                        Some(via.unwrap_or(&edge.name)),
+                    ));
+                }
+            }
+            OrderEntry::Library(n) => {
+                let entry = &module.idea.libraries[n];
+                if !visible(entry.scope, entry.exported) {
+                    continue;
+                }
+                let definition = &entry.definition;
+                if resolver.maven.is_none() && definition.classes.iter().any(|r| r.maven) {
+                    resolver.maven = maven::repository();
+                }
+                let mut classes = Vec::new();
+                for root in &definition.classes {
+                    resolver.expand(root, &mut classes)?;
+                }
+                paths += classes.len();
+                ensure!(
+                    paths <= 16_384 && result.len() < 8192,
+                    "Too many resolved IDEA library entries"
+                );
+                if !classes.is_empty() {
+                    result.push(AnalysisLibrary {
+                        definition: definition.clone(),
+                        via: via.unwrap_or(&definition.name).to_owned(),
+                        classes,
+                    });
+                }
+            }
+        }
+    }
+    Ok(result)
+}

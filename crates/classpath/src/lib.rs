@@ -4,7 +4,9 @@ mod archive;
 mod calls;
 mod catalog;
 mod checks;
-pub use checks::{CheckClasspath, DocAccess, DocLinks, DocResolution, MemberHierarchy, ValueError};
+pub use checks::{
+    CheckClasspath, DocAccess, DocLinks, DocResolution, MemberHierarchy, RuntimeScope, ValueError,
+};
 mod classfile;
 pub use classfile::executable_lines;
 mod compiled;

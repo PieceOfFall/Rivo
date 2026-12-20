@@ -26,3 +26,5 @@
 * ClassOverriddenAtRuntimeInspection（intellij.java.analysis.impl.jar，SHA-256 前缀 fd11dec28f82）按文件所属模块、是否测试代码、类全名查两个作用域。外部构建系统管理的模块跳过。只在编译和执行都能找到类且两者不相等、双方能归到直接依赖时报告。普通导入跳过，顶层类引用报在整个引用的起点，实例成员报在成员标识符，静态类限定和无接收者的引用不再重复报成员。
 * ModuleWithDependenciesScope.RootCalculator、ModuleScopeUtil.getOrderEnumeratorForOptions（intellij.platform.analysis.impl.jar，7cbd299b605c）与 OrderEnumeratorBase.doProcessEntries（intellij.platform.projectModel.impl.jar，40f481e4bb87）按声明顺序深度优先处理模块和库，对模块去环。编译路径递归后只跟随导出的传递依赖。ModuleRuntimeScope 不设置 runtimeOnly，生产范围保留 PROVIDED。TEST 依赖按是否测试源码选择。
 * 在支持共享源码的分支，根集合保留上下文。LibraryContextImpl（intellij.platform.projectModel.impl.jar）以 LibraryId 决定相等性。同一物理路径上的独立模块库可以不同。共享项目库则共用身份。原模型分开保存模块和库，不能还原交错次序，归档又按路径去重，丢失了第二个判断需要的库身份。
+
+首版运行时引用检查在 same 组找齐 17 项，同时对 Value.Inner 的两处引用额外报告 Inner。反编译检查的 checkExplicitClassReference 用 getContainingClass 排除这种情况。原来的类文件视图用全限定名的最后一个点确定包，无法还原这条关系。保留 JVM InnerClasses 与 EnclosingMethod 的事实后，20 个公开对照均通过，包含所有阳性组的位置、重复次数、消息和所有阴性组的零条数。静态导入只对类型限定符报告。类目录仍按物理路径和文件戳复用，模块级和共享库的身份由各自模型中的定义持有。

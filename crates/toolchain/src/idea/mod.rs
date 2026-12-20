@@ -6,7 +6,7 @@ use crate::{
     paths::{Paths, SourceSet},
 };
 use anyhow::{Context, Result, ensure};
-pub use libraries::{Location, ResolvedLibrary, libraries};
+pub use libraries::{AnalysisLibrary, Location, ResolvedLibrary, analysis_libraries, libraries};
 use rivo_core::{Budget, Project};
 use rivo_project::{BuildSystem, ProjectModel};
 use std::{

@@ -9,6 +9,8 @@ pub(super) mod index;
 pub(super) use index::Cache;
 mod library;
 mod paths;
+mod runtime;
+pub use runtime::RuntimeScope;
 mod scope;
 
 use crate::Libraries;
@@ -38,6 +40,7 @@ struct Selection {
     module: String,
     tests: bool,
     catalog: Option<Arc<index::Index>>,
+    runtime: std::cell::OnceCell<Option<RuntimeScope>>,
 }
 
 impl Libraries {
@@ -444,6 +447,7 @@ impl CheckClasspath {
                 module: module.name.clone(),
                 tests,
                 catalog,
+                runtime: Default::default(),
             });
             self.nonnull_cache.borrow_mut().clear();
         }

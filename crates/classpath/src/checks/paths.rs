@@ -50,7 +50,7 @@ impl CheckClasspath {
                 }
             }
             BuildSystem::Idea => {
-                for lib in idea::libraries(p, &self.model, Some(name), tests, false, budget)? {
+                for lib in idea::analysis_libraries(p, &self.model, name, tests, false, budget)? {
                     for entry in lib.classes {
                         budget.check()?;
                         if !entry.directory {

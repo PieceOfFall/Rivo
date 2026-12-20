@@ -71,7 +71,7 @@ impl Cache {
         }
     }
 
-    fn directory(&mut self, root: &Root, budget: &Budget) -> Result<Arc<Directory>> {
+    pub(super) fn directory(&mut self, root: &Root, budget: &Budget) -> Result<Arc<Directory>> {
         if let Some(saved) = self.jars.get(&root.path)
             && saved.stamp == root.stamp
         {

@@ -200,6 +200,9 @@ impl Table {
             node.attribute("scope").unwrap_or("COMPILE"),
             "jps-library",
         ));
+        m.idea
+            .order
+            .push(super::OrderEntry::Library(m.idea.libraries.len()));
         m.idea.libraries.push(LibraryEntry {
             definition,
             scope: Scope::parse(node.attribute("scope"))?,

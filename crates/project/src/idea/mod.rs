@@ -2,7 +2,7 @@ mod layout;
 mod libraries;
 use crate::{Module, ProjectModel, xml};
 use anyhow::{Context, Result, ensure};
-pub use layout::{Layout, ModuleEdge, Scope};
+pub use layout::{Layout, ModuleEdge, OrderEntry, Scope};
 pub use libraries::{Library, LibraryEntry, LibraryRoot};
 use rivo_core::{Budget, Project, slash};
 use std::{collections::BTreeMap, path::Path};
@@ -110,6 +110,14 @@ pub(crate) fn discover(
         m.java_version = data
             .descendants()
             .find_map(|n| n.attribute("LANGUAGE_LEVEL").and_then(language_level));
+        m.idea.external = data
+            .root_element()
+            .attribute("external.system.id")
+            .is_some()
+            || data.descendants().any(|n| {
+                n.attribute("name") == Some("ExternalSystem")
+                    && n.attribute("externalSystemId").is_some()
+            });
         m.module_type = data
             .root_element()
             .attribute("type")
@@ -128,6 +136,9 @@ pub(crate) fn discover(
                     Some("module") => {
                         if let Some(name) = node.attribute("module-name") {
                             m.requires.push(name.into());
+                            m.idea
+                                .order
+                                .push(OrderEntry::Module(m.idea.dependencies.len()));
                             m.idea.dependencies.push(ModuleEdge {
                                 name: name.to_owned(),
                                 scope: Scope::parse(node.attribute("scope"))?,

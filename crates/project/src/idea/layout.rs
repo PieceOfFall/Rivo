@@ -4,12 +4,21 @@ use std::path::Path;
 
 #[derive(Debug, Default, Clone)]
 pub struct Layout {
+    /// OrderEntry indices preserve interleaving without duplicating definitions.
+    pub order: Vec<OrderEntry>,
+    pub external: bool,
     pub content: Vec<String>,
     pub excluded: Vec<String>,
     pub explicit_sources: bool,
     pub package_prefixes: std::collections::HashMap<String, String>,
     pub libraries: Vec<super::LibraryEntry>,
     pub dependencies: Vec<ModuleEdge>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum OrderEntry {
+    Module(usize),
+    Library(usize),
 }
 
 #[derive(Debug, Clone)]
