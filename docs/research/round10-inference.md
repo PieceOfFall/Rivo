@@ -39,3 +39,9 @@ InferenceVisitor.walkMethodBody 跳过 CLASS、FIELD、METHOD、ANNOTATION_METHO
 PurityInferenceResult.fromCalls 调用 MutationSignature.fromCall。可解析的非默认构造器按调用处理。默认构造或找不到构造器时，只允许空参数表，按解析后的类和父类检查非静态字段、初始化块与实际构造器。SDK 的受保护构造器也会供子类使用。DataInterpreter.newOperation 将 NEW 记作 LocalDataValue，PuritySolver 在调用方代入被调方的效果时，接收者是新建局部对象的写入不向外传播。仍要证明被调构造器没有其他副作用。例如 JDK 21 的 TimerTask 无参构造器在 super() 后构造锁对象，第二次调用发生在新对象上，与 this 的父类初始化是不同的接收者。
 
 再取 Creation 的 25 个独立对照。4edf9e0 仅有 12 个完整一致，未找到类型、写静态状态的父类、非字面量实例字段初始化和非静态初始化块等反例均需保留。接口的匿名实现使用 Object 作为实际父类。不能用是否写有空的类体来推定构造器纯度。
+
+## 复核旧断言与匿名类中的使用位置
+
+原样提取已有工作区测试 Round8Doc.java，保持查询行列，对 IU-263.8311.190 的 get_symbol_info 录制两次 asEnum，均为 _ -> param1 且 pure，无方法和参数的 NotNull。另用 Check 的十条对照区分有无提示文本、普通参数、类型参数、Class、Enum 上界以及 String。传给 requireNonNull 后返回原参数没有 NotNull，直接用参数调 length 再返回原参数则有两处。旧用例期望一处的注解数量与该版本实录不符。保留契约断言，改为核对本版实录的确切数量，另加十项验证。
+
+原用例中的 ping 返回完整的 public final void ping()，无所属类标题和推断注解。JavaSourceInference.getInferenceMode 在静态分支后调用 isUnusedInAnonymousClass。匿名对象直接初始化变量（外层可有括号）且方法有父签名，或者类内的引用表达式实际解析到该方法时启用。不能把类外的链式调用、另一个重载、或工厂返回匿名对象当成类内引用。JavaDocInfoGenerator 第 775–779 行仅在所属类有非空限定名时显示标题，局部类同样没有限定名。16 条 Usage 对照覆盖了上述分支、方法引用和 lambda 内的引用，4edf9e0 命中 7/16。

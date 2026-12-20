@@ -391,3 +391,89 @@ fn default_construction_checks_initializers_hierarchy_and_fresh_receivers() -> R
         ],
     )
 }
+
+#[test]
+fn dereference_inference_distinguishes_enum_bounds_and_direct_calls() -> Result<()> {
+    let identity = &[r#"Contract(value = "_ -> param1", pure = true)"#][..];
+    query(
+        include_str!("../../fixtures/navigation/returns/guards/Check.java"),
+        "Check",
+        &[
+            ("testPlain(", identity),
+            ("testMsg(", identity),
+            ("testParam(", identity),
+            ("testType(", identity),
+            ("testEnum(", identity),
+            ("testNone(", identity),
+            ("testString(", identity),
+            ("testLength(", &[identity[0], "NotNull", "NotNull"]),
+            (
+                "testDirect(",
+                &[r#"Contract(value = "null -> fail; !null -> param1", pure = true)"#],
+            ),
+            (
+                "testVoid(",
+                &[r#"Contract(value = "null -> fail", pure = true)"#],
+            ),
+        ],
+    )
+}
+
+#[test]
+fn references_and_initializer_context_control_anonymous_method_inference() -> Result<()> {
+    let source = include_str!("../../fixtures/navigation/returns/guards/Usage.java");
+    let dir = sdk_project()?;
+    let path = "src/tester/Usage.java";
+    fs::create_dir_all(dir.path().join("src/tester"))?;
+    fs::write(dir.path().join(path), source)?;
+    let mut client = Client::new(dir.path(), &[])?;
+    let pure = &["Contract(pure = true)"][..];
+    let string = &["Contract(pure = true)", "NotNull"][..];
+    let none = &[][..];
+    let mut diffs = Vec::new();
+    for (line, method, expected) in [
+        (5, "testUnused", none),
+        (6, "testStatic", pure),
+        (7, "testByName", none),
+        (8, "testByName", pure),
+        (9, "testInternal", pure),
+        (10, "testMethodRef", pure),
+        (11, "testOtherCall", none),
+        (15, "run", pure),
+        (16, "testUnused2", none),
+        (17, "toString", string),
+        (20, "testNamed", string),
+        (24, "testNamed", none),
+        (28, "testNamed", string),
+        (32, "testLocal", pure),
+        (37, "testDirect", none),
+        (40, "testVariable", pure),
+    ] {
+        let column = source.lines().nth(line - 1).unwrap().find(method).unwrap() + 1;
+        let reply = client.call(
+            line as i32 + 2,
+            "get_symbol_info",
+            json!({"filePath":path,"line":line,"column":column}),
+        )?;
+        assert_ne!(reply["isError"], true, "{reply}");
+        let doc = reply["structuredContent"]["documentation"]
+            .as_str()
+            .unwrap();
+        let actual = doc
+            .split("_@")
+            .skip(1)
+            .filter_map(|s| s.split_once("_[").map(|r| r.0))
+            .collect::<Vec<_>>();
+        if actual != expected
+            || doc.starts_with("[`tester.Usage")
+            || !doc.contains(&format!("{method}("))
+        {
+            diffs.push(format!(
+                "line {line} {method} {actual:?} expected {expected:?}, first line {:?}",
+                doc.lines().next()
+            ));
+        }
+    }
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+    Ok(())
+}
