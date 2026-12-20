@@ -67,3 +67,9 @@ Temurin 21.0.13.1 的 ObjectMethods.java 第 92 至 97 行对应类初始化器�
 ## SDK 调用方归属
 
 另建仅含一个类的工程，声明 hashCode()、hashCode(int)、equals(Object)、toString() 四个方法，分别取完整一层。IDEA 返回 128、0、351、630 个子节点。恢复 SDK 句柄后，Rivo 分别为 131、0、355、618。各自的缺失与多余节点和 Commons Lang、Guava、PetClinic 同类。SDK 句柄本身已经三项均出现，hashCode(int) 不含该项。需要分别核对接收者、声明位置和示例代码，不能把计数相同当作验证通过。
+
+## 方法引用的限定符
+
+逐个核对 SDK 的五个普通源码调用方，缺失的都是 Type::toString 的未绑定引用。REA 复核同一版本 PsiMethodReferenceExpressionImpl.getQualifier 与 getQualifierExpression，限定元素可以是类型元素或者表达式，只有后者有表达式类型。CallerMethodsTreeStructure 从限定表达式取接收者类，取不到则回退到已解析方法的声明类。JavaCallReferenceProcessor 对有表达式限定的父方法搜索还要检查类型及同签名的实际实现。
+
+[限定符对照](../../tests/fixtures/navigation/call-receivers/Calls.java) 分别使用继承同一父方法的兄弟类和接口。在 Target.describe、Custom.describe 的入向树，Sibling::describe 都出现，s::describe、s.describe()、this::describe 和碰巧与类型同名的参数 Target::describe 均不出现。Right::name 出现在 Impl.name 的树中，Right 类型的实例调用和绑定方法引用均不出现。修复前 3/6 一致。一个未限定的继承调用在字段初始化器内，IDEA 将其归到字段，另一个归到方法。

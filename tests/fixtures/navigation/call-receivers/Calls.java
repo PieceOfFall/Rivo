@@ -1,38 +1,38 @@
-package check;
-interface Root<V> {void act();}
-interface Named<T> extends Root<T> {void act();}
-interface Derived<T> extends Named<T> {}
-class Fixed implements Derived<String> {public void act(){}}
-class Loose<S> implements Derived<S> {public void act(){}}
-class Inherited extends Loose<String> {public void act(){}}
-class Raw extends Loose {public void act(){}}
-class Mark extends Fixed {public void act(){}}
+package view;
+import java.util.function.Supplier;
+import java.util.function.Function;
+class Root { public String describe() {return "";} }
+class Target extends Root { @Override public String describe() {return "x";} }
+class Sibling extends Root {
+    final String whenBuilt = describe();
+    String inside() { return describe(); }
+    String onThis() { return this.describe(); }
+    String onSuper() { return super.describe(); }
+    Supplier<String> inLambda() { return this::describe; }
+}
+class Custom extends Root { @Override public String describe() {return "y";} }
+class Other { public String describe() {return "";} }
+interface Top { String name(); }
+interface Left extends Top {}
+interface Right extends Top {}
+class Impl implements Left { public String name() {return "";} }
 class Calls {
-    void root(Root<?> a){a.act();}
-    void different(Root<Integer> a){a.act();}
-    void base(Named<String> a){a.act();}
-    void wrong(Named<Integer> a){a.act();}
-    void any(Named<?> a){a.act();}
-    void upper(Named<? extends String> a){a.act();}
-    void lower(Named<? super String> a){a.act();}
-    void erased(Named a){a.act();}
-    void derived(Derived<?> a){a.act();}
-    void indirect(Derived<String> a){a.act();}
-    void via(Loose<String> a){a.act();}
-    void wrongVia(Loose<Integer> a){a.act();}
-    void viaAny(Loose<?> a){a.act();}
-    void fixed(Fixed a){a.act();}
-    void mark(Mark a){a.act();}
-    void inherited(Inherited a){a.act();}
-    void raw(Raw a){a.act();}
-    <X> void generic(Named<X> a){a.act();}
-    <V extends Named<String>> void bounded(V a){a.act();}
-    <V extends Root<String>> void boundedRoot(V a){a.act();}
-    <V extends Fixed> void boundedFixed(V a){a.act();}
-    void anyRef(Named<?> a){Runnable p=a::act;}
-    void exactRef(Named<String> a){Runnable p=a::act;}
-    void wrongRef(Named<Integer> a){Runnable p=a::act;}
-    void anyGet(java.util.List<Named<?>> l){l.get(0).act();}
-    void get(java.util.List<Named<String>> l){l.get(0).act();}
-    void boundGet(java.util.List<? extends Named<?>> l){l.get(0).act();}
+    String normal(Sibling s) {return s.describe();}
+    String direct(Target s) {return s.describe();}
+    String base(Root s) {return s.describe();}
+    Function<Sibling,String> type() {return Sibling::describe;}
+    Function<Target,String> subType() {return Target::describe;}
+    Function<Root,String> parentType() {return Root::describe;}
+    Function<Custom,String> customType() {return Custom::describe;}
+    Function<Other,String> alien() {return Other::describe;}
+    Supplier<String> bound(Sibling x) {return x::describe;}
+    Supplier<String> boundParent(Root x) {return x::describe;}
+    Supplier<String> boundSub(Target x) {return x::describe;}
+    Supplier<String> shadow(Sibling Target) {return Target::describe;}
+    Function<Right,String> typeInterface() {return Right::name;}
+    Supplier<String> boundInterface(Right x) {return x::name;}
+    String callInterface(Right x) {return x.name();}
+    Function<Left,String> leftType() {return Left::name;}
+    Supplier<String> leftBound(Left x) {return x::name;}
+    String leftCall(Left x) {return x.name();}
 }

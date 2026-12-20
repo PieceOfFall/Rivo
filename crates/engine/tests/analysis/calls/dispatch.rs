@@ -85,3 +85,59 @@ async fn recursive_calls_keep_non_recursive_branches_and_terminate_at_an_incomin
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn unbound_method_references_search_the_resolved_declaration_without_a_value_receiver()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    fs::write(
+        root.path().join("Calls.java"),
+        include_str!("../../../../../tests/fixtures/navigation/call-receivers/Calls.java"),
+    )?;
+    let e = Engine::new(&[root.path().to_owned()], Config::default())?;
+    for (target, count) in [
+        ("Target.describe", 9),
+        ("Custom.describe", 7),
+        ("Root.describe", 16),
+        ("Other.describe", 1),
+        ("Impl.name", 4),
+        ("Top.name", 6),
+    ] {
+        let tree = calls(
+            &e,
+            &format!("view.{target}"),
+            IN,
+            json!({"depth":1,"maxChildren":100}),
+        )
+        .await?;
+        assert_eq!(tree.lines().count(), count + 1, "{tree}");
+        if target == "Impl.name" {
+            assert!(tree.contains("view.Calls.typeInterface()"), "{tree}");
+            assert!(
+                !tree.contains("boundInterface(") && !tree.contains("callInterface("),
+                "{tree}"
+            );
+        }
+        if matches!(target, "Target.describe" | "Custom.describe") {
+            for member in [
+                "view.Calls.type()",
+                "view.Calls.parentType()",
+                "view.Sibling.whenBuilt",
+                "view.Sibling.inside()",
+            ] {
+                assert!(tree.contains(member), "{member} {tree}");
+            }
+            for member in [
+                "bound(Sibling)",
+                "normal(Sibling)",
+                "shadow(Sibling)",
+                "onThis()",
+                "inLambda()",
+                "alien()",
+            ] {
+                assert!(!tree.contains(member), "{member} {tree}");
+            }
+        }
+    }
+    Ok(())
+}
