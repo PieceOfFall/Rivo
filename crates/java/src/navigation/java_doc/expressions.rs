@@ -312,7 +312,8 @@ impl Doc<'_> {
         if let Some(owner) = self.db.owner_type(id) {
             let owner_sym = self.db.symbol(owner);
             if owner_sym.kind != Kind::Interface
-                && (owner_sym.has_flag("final")
+                && (owner_sym.is_anonymous()
+                    || owner_sym.has_flag("final")
                     || owner_sym.kind == Kind::Record
                     || owner_sym.kind == Kind::Enum)
             {
@@ -320,6 +321,69 @@ impl Doc<'_> {
             }
         }
         InferenceMode::Parameters
+    }
+
+    // JavaSourceInference.isUnusedInAnonymousClass. Only a variable
+    // initializer with a super signature, or a reference within the
+    // anonymous class itself, exposes an instance method for inference.
+    fn unused_anonymous_method(&self, id: SymbolId, tree: &Tree) -> Result<bool> {
+        let Some(owner) = self.db.owner_type(id) else {
+            return Ok(false);
+        };
+        let class = self.db.symbol(owner);
+        let method = self.db.symbol(id);
+        if !class.is_anonymous() || method.has_flag("static") {
+            return Ok(false);
+        }
+        let at = class.at.start as usize;
+        let mut creation = tree
+            .root_node()
+            .named_descendant_for_byte_range(at, at + 1)
+            .filter(|n| n.kind() == "class_body")
+            .and_then(|n| n.parent())
+            .filter(|n| n.kind() == "object_creation_expression");
+        while let Some(node) = creation
+            .and_then(|n| n.parent())
+            .filter(|n| n.kind() == "parenthesized_expression")
+        {
+            creation = Some(node);
+        }
+        if let Some(node) = creation
+            && node.parent().is_some_and(|p| {
+                p.kind() == "variable_declarator" && p.child_by_field_name("value") == Some(node)
+            })
+            && self.resolver.has_super_signature(id, |_| true)
+        {
+            return Ok(false);
+        }
+
+        let mut resolver = crate::Resolver::new(self.db);
+        let refs = &self.db.unit(id.file).refs;
+        let start = refs.partition_point(|r| r.at.start < class.extent.start);
+        for (offset, reference) in refs[start..].iter().enumerate() {
+            if reference.at.start >= class.extent.end {
+                break;
+            }
+            if offset % 128 == 0 {
+                self.budget.check()?;
+            }
+            if reference.name != method.name
+                || !matches!(
+                    reference.kind,
+                    rivo_syntax::UseKind::Call | rivo_syntax::UseKind::MethodRef
+                )
+            {
+                continue;
+            }
+            let site = crate::RefId {
+                file: id.file,
+                local: (start + offset) as u32,
+            };
+            if resolver.definition(site).is_some_and(|d| d.symbol == id) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn infer_symbol(
@@ -376,6 +440,10 @@ impl Doc<'_> {
                 &owned_tree
             }
         };
+        if self.unused_anonymous_method(id, tree)? {
+            visited.active.remove(&id);
+            return Ok(declared);
+        }
         let span = sym.at;
         let Some(body) = tree
             .root_node()

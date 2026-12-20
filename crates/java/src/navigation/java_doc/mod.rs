@@ -243,7 +243,8 @@ impl Doc<'_> {
                 .filter(|_| !symbol.kind.is_type())
             {
                 let owner_sym = self.db.symbol(owner);
-                if !owner_sym.is_anonymous() {
+                if !owner_sym.is_anonymous() && !self.db.unit(owner.file).is_local_type(owner.local)
+                {
                     let fqn = self.db.fqn(owner);
                     if !fqn.is_empty() {
                         if owner_sym.type_params.is_empty() {
