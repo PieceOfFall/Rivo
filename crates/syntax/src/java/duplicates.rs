@@ -199,7 +199,21 @@ impl Collector {
                 if parent == "block" {
                     leaf.weight = 3;
                 }
-                self.values.push(leaf);
+                if kind == ":"
+                    && parent == "switch_block_statement_group"
+                    && self
+                        .parents
+                        .last()
+                        .is_some_and(|frame| frame.base < self.values.len())
+                    && let Some(label) = self.values.last_mut()
+                {
+                    // The colon closes SWITCH_LABEL_STATEMENT.
+                    label.end = leaf.end;
+                    label.hash = fold(label.hash, leaf.hash);
+                    label.weight += leaf.weight;
+                } else {
+                    self.values.push(leaf);
+                }
             }
             loop {
                 if cursor.goto_next_sibling() {
@@ -216,6 +230,11 @@ impl Collector {
     fn close(&mut self, node: Node<'_>) {
         let frame = self.parents.pop().expect("each parent has an open frame");
         let parent = self.parents.last();
+        // A colon label and each following statement are direct children of
+        // one Java code block. Only arrow rules contain their own body.
+        if frame.kind == "switch_block_statement_group" {
+            return;
+        }
         let binary = frame.kind == "binary_expression";
         if binary
             && parent.is_some_and(|p| {
@@ -228,7 +247,12 @@ impl Collector {
         }
         let children = &self.values[frame.base..];
         let weight = children.iter().map(|n| n.weight).sum::<u32>()
-            + if parent.is_some_and(|p| p.kind == "block") {
+            + if parent.is_some_and(|p| {
+                matches!(
+                    p.kind,
+                    "block" | "switch_block" | "switch_block_statement_group"
+                )
+            }) {
                 3
             } else {
                 0
@@ -248,13 +272,17 @@ impl Collector {
                 | "formal_parameters"
                 | "type_parameters"
                 | "switch_label"
-                | "switch_block_statement_group"
         );
         self.fragments.record(
             item,
             children,
             ignored,
-            frame.kind == "block" || (binary && children.len() > 3),
+            frame.kind == "block"
+                || (binary && children.len() > 3)
+                || (frame.kind == "switch_block"
+                    && node
+                        .parent()
+                        .is_some_and(|switch| !crate::switch_statement(switch))),
         );
         self.values.truncate(frame.base);
         self.values.push(item);
