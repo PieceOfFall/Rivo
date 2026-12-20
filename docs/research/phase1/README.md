@@ -112,6 +112,9 @@
 * [成员访问控制](member-access.md)跟到目录、片段、私有和受保护访问、跨包继承、模块及匿名类上下文。
 * [调用表达式的类型](call-expression-type.md)定位多候选合并次序、getClass、raw 参数、重载期间的缓存绕行与空结果。
 * [返回类型的空性扩展](call-type-nullability.md)追到 Stream、AssertJ、实参与变长形式、lambda 谓词和纯方法契约。
+* [契约选择和语法](method-contracts.md)核对库缓存、显式与推断来源、内置契约优先级、参数计数和互斥化边界。
+* [内置方法契约](builtin-contracts.md)按指令偏移复核 40 处注册、分组顺序、第一次匹配与外层补充判断。
+* [纯度、副作用与泄漏](mutation-signatures.md)分开注解解析、内置方法、调用现场、默认构造器和参数逃逸判断。
 
 ## 复核顺序
 
