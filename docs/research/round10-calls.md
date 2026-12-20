@@ -79,3 +79,5 @@ Temurin 21.0.13.1 的 ObjectMethods.java 第 92 至 97 行对应类初始化器�
 ## 调用者为字段或初始化块
 
 REA 复核 CallHierarchyNodeDescriptor.getEnclosingElement 和 JavaCallReferenceProcessor.process，查到引用后按实际所属成员合并。JDK 21 Main.MemoryClassLoader 的非静态 PROTOCOL 字段中存在无显式接收者的 hashCode()，在编译结果中被移到构造器。独立工程与两个 Commons 查询都将它归到了构造器，IDEA 列出字段名。逐层追踪发现，SDK 虚方法父声明的搜索有这个调用，恢复来源时却把父声明分支的输入固定为空，未访问该文件。旧的 SDK 来源缓存只有方法编号和是否为父声明两个维度，同一个父方法在不同项目中可有不同的候选调用者。归属恢复还需要校验本次候选初始化器及计数。
+
+按实际 SDK 方法编号和使用次数缓存初始化器输入，独立工程与 Commons 两棵完整树均恢复该字段，不再显示其构造器。引擎调用及依赖层级回归 155 项通过。

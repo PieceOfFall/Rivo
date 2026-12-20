@@ -177,11 +177,22 @@ impl Session {
         let mut index = self.index(budget)?;
         let mut positions = None;
         let mut dirty = false;
+        // Keep this list stable while individual roots replace constructor
+        // rows with the owning source fields and initializer blocks.
+        let inputs: Arc<[(u32, usize)]> = result
+            .iter()
+            .filter(|r| initializers::owner(&self.data.graph, r.key).is_some())
+            .map(|r| (r.key, r.usages))
+            .collect();
         for &key in keys {
             budget.check()?;
-            dirty |= !index.memo.matches.contains_key(&(key, contract));
-            let inputs = if contract { &[][..] } else { result.as_slice() };
-            let rows = index.callers(self, key, contract, p, budget, inputs)?;
+            let query = memo::Search {
+                key,
+                contract,
+                initializers: inputs.clone(),
+            };
+            dirty |= !index.memo.matches.contains_key(&query);
+            let rows = index.callers(self, query, p, budget)?;
             let graph = &self.data.graph;
             let restored = rows
                 .iter()
@@ -257,24 +268,31 @@ impl Index {
     fn callers(
         &mut self,
         session: &Session,
-        key: u32,
-        contract: bool,
+        query: memo::Search,
         p: &Project,
         budget: &Budget,
-        compiled: &[ExternalCall],
     ) -> Result<Arc<[Row]>> {
-        let query = (key, contract);
-        if !self.memo.matches.contains_key(&query) {
-            let rows = self.resolve(session, key, contract, p, budget, compiled)?;
-            let size = memo::size(&rows);
-            ensure!(size <= MAX_RESULT_BYTES, "Too many SDK source callers");
-            if self.memo.matches.len() >= 2048 || self.memo.bytes + size > MAX_RESULT_BYTES {
-                self.memo.matches.clear();
-                self.memo.bytes = 0;
-            }
-            self.memo.bytes += size;
-            self.memo.matches.insert(query, rows.into());
+        if let Some(cached) = self.memo.matches.get(&query) {
+            return Ok(cached.clone());
         }
-        Ok(self.memo.matches[&query].clone())
+        let rows: Arc<[Row]> = self
+            .resolve(
+                session,
+                query.key,
+                query.contract,
+                p,
+                budget,
+                &query.initializers,
+            )?
+            .into();
+        let size = memo::size(&query, &rows);
+        ensure!(size <= MAX_RESULT_BYTES, "Too many SDK source callers");
+        if self.memo.matches.len() >= 2048 || self.memo.bytes + size > MAX_RESULT_BYTES {
+            self.memo.matches.clear();
+            self.memo.bytes = 0;
+        }
+        self.memo.bytes += size;
+        self.memo.matches.insert(query, rows.clone());
+        Ok(rows)
     }
 }

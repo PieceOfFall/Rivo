@@ -48,7 +48,7 @@ impl Index {
         contract: bool,
         p: &Project,
         budget: &Budget,
-        compiled: &[rivo_java::ExternalCall],
+        compiled: &[(u32, usize)],
     ) -> Result<Vec<Row>> {
         let mut query = Query {
             session,

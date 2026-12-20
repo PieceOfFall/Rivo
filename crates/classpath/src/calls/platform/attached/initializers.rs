@@ -5,7 +5,7 @@ mod filter;
 use super::super::graph::Graph;
 use super::{Location, Origin, Row, Session};
 pub(super) use filter::candidate;
-use rivo_java::{ExternalCall, Snapshot, SymbolId};
+use rivo_java::{Snapshot, SymbolId};
 use rivo_syntax::Kind;
 use std::collections::{BTreeMap, HashSet};
 
@@ -40,11 +40,11 @@ pub(super) fn owner(graph: &Graph, key: u32) -> Option<u32> {
 }
 
 impl Plan {
-    pub(super) fn new(session: &Session, calls: &[ExternalCall]) -> Self {
+    pub(super) fn new(session: &Session, calls: &[(u32, usize)]) -> Self {
         let graph = &session.data.graph;
         let mut plan = Self::default();
-        for call in calls {
-            let Some(id) = owner(graph, call.key) else {
+        for &(key, usages) in calls {
+            let Some(id) = owner(graph, key) else {
                 continue;
             };
             if graph.anonymous(id) || session.source(id).is_none() {
@@ -54,11 +54,11 @@ impl Plan {
                 continue;
             }
             let counts = plan.0.entry(id).or_default();
-            counts.anchor = call.key;
-            if graph.text(graph.methods[call.key as usize].name) == "<clinit>" {
-                counts.static_calls = call.usages;
+            counts.anchor = key;
+            if graph.text(graph.methods[key as usize].name) == "<clinit>" {
+                counts.static_calls = usages;
             } else {
-                counts.constructors.insert(call.key, call.usages);
+                counts.constructors.insert(key, usages);
             }
         }
         plan

@@ -7,20 +7,32 @@ use anyhow::Result;
 use rivo_core::Budget;
 use std::{collections::HashMap, sync::Arc};
 
+// An override search can admit different SDK callers for the same root
+// declaration. Cache only the selected JVM IDs and counts, never project
+// symbols or paths. Reuse requires the same initializer inputs.
+#[derive(PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub(super) struct Search {
+    pub key: u32,
+    pub contract: bool,
+    pub initializers: Arc<[(u32, usize)]>,
+}
+
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Memo {
     guards: Vec<usize>,
     pub by_name: HashMap<u32, Vec<usize>>,
-    pub matches: HashMap<(u32, bool), Arc<[Row]>>,
+    pub matches: HashMap<Search, Arc<[Row]>>,
     pub qualifiers: super::contracts::Facts,
     #[serde(skip)]
     pub bytes: usize,
 }
 
-pub(super) fn size(rows: &[Row]) -> usize {
-    rows.iter()
-        .map(|r| size_of::<Row>() + r.signature.len())
-        .sum()
+pub(super) fn size(query: &Search, rows: &[Row]) -> usize {
+    std::mem::size_of_val(query.initializers.as_ref())
+        + rows
+            .iter()
+            .map(|r| size_of::<Row>() + r.signature.len())
+            .sum::<usize>()
 }
 
 impl Memo {
@@ -43,9 +55,14 @@ impl Memo {
         {
             return None;
         }
-        for (&(key, _), rows) in &self.matches {
-            self.bytes += size(rows);
+        for (query, rows) in &self.matches {
+            let key = query.key;
+            self.bytes += size(query, rows);
             if self.bytes > MAX_RESULT_BYTES
+                || query.initializers.iter().any(|&(id, count)| {
+                    !(1..=3_000_000).contains(&count)
+                        || super::initializers::owner(graph, id).is_none()
+                })
                 || (!valid_method(key) && source_file(key).is_none_or(|f| f >= detached))
                 || rows.iter().any(|r| {
                     !(1..=3_000_000).contains(&r.usages)
