@@ -95,6 +95,28 @@ impl CheckClasspath {
         Some((module, module.is_test_path(path)))
     }
 
+    /// Resolve in the source set of a particular use, without widening
+    /// to other project sources when a dependency is missing.
+    pub(crate) fn source_visible(
+        &self,
+        db: &Snapshot,
+        from: u32,
+        target: u32,
+        budget: &Budget,
+    ) -> Result<bool> {
+        if from == target {
+            return Ok(true);
+        }
+        let Some((module, tests)) = self.source_set(db, from) else {
+            return Ok(true);
+        };
+        let Some((other, other_tests)) = self.source_set(db, target) else {
+            return Ok(false);
+        };
+        self.compile_scope(module, tests, budget)
+            .map(|scope| scope.includes(other, other_tests))
+    }
+
     pub(super) fn compile_scope<'a>(
         &self,
         module: &'a Module,

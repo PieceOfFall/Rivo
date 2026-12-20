@@ -235,6 +235,9 @@ pub trait DocLibrary {
     fn pure_platform_call(&self, method: &crate::ApiMethod) -> anyhow::Result<bool>;
 
     fn qualify(&self, unit: &rivo_syntax::Unit, name: &str) -> Option<String>;
+    /// File visibility for relative links. Inline Javadoc links can
+    /// additionally fall back to all sources in the project.
+    fn source_visible(&self, file: u32) -> anyhow::Result<bool>;
     fn package(&self, name: &str) -> bool;
     fn comment(
         &self,

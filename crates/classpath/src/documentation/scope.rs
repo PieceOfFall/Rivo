@@ -55,6 +55,17 @@ impl<'a> Scope<'a> {
         self.path()?.active()
     }
 
+    pub fn source_visible(&self, other: u32) -> anyhow::Result<bool> {
+        self.budget.check()?;
+        if self.file == other {
+            return Ok(true);
+        }
+        let Some(cp) = self.path() else {
+            return Ok(false);
+        };
+        cp.source_visible(self.db, self.file, other, self.budget)
+    }
+
     pub fn contains(&self, name: &str) -> bool {
         self.index().and_then(|idx| idx.locate(name)).is_some()
     }

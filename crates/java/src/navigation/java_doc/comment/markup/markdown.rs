@@ -1,6 +1,6 @@
 //! The parser collapses HTML text before HtmlToMarkdownConverter sees
 //! it. Keep its pending whitespace separate from Markdown line endings.
-use super::{entities, html::Tag};
+use super::{Doc, entities, html::Tag};
 use anyhow::{Result, ensure};
 use std::fmt::Write;
 
@@ -219,7 +219,7 @@ impl Markdown {
         self.line();
     }
 
-    pub fn tag(&mut self, tag: Tag<'_>) -> Result<()> {
+    fn tag(&mut self, tag: Tag<'_>, context: Option<&Doc<'_>>) -> Result<()> {
         let name = tag.name.as_ref();
         let end = tag.closing;
         match name {
@@ -315,7 +315,12 @@ impl Markdown {
                 }
             }
             "a" => {
-                self.href = Some(tag.attribute("href").unwrap_or_default().into_owned());
+                let url = tag.attribute("href").unwrap_or_default();
+                let reference = match context {
+                    Some(doc) => doc.relative_reference(&url)?,
+                    None => None,
+                };
+                self.href = Some(reference.unwrap_or_else(|| url.into_owned()));
                 self.text.push('[');
             }
             "img" if !end => {
@@ -374,13 +379,17 @@ impl Markdown {
         self.check()
     }
 
-    pub fn html(&mut self, mut raw: &str) -> Result<()> {
+    pub fn html(&mut self, raw: &str) -> Result<()> {
+        self.html_in(raw, None)
+    }
+
+    pub fn html_in(&mut self, mut raw: &str, context: Option<&Doc<'_>>) -> Result<()> {
         while let Some((left, tail)) = raw.split_once('<') {
             self.literal(&entities::decode(left));
             if let Some(comment) = tail.strip_prefix("!--") {
                 raw = comment.split_once("-->").map_or("", |(_, rest)| rest);
             } else if let Some((tag, rest)) = Tag::parse(tail) {
-                self.tag(tag)?;
+                self.tag(tag, context)?;
                 raw = rest;
             } else {
                 self.literal("<");

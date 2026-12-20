@@ -212,6 +212,11 @@ impl DocLibrary for Library<'_> {
             .map(|_| qualified)
     }
 
+    fn source_visible(&self, file: u32) -> Result<bool> {
+        self.scope
+            .map_or(Ok(true), |scope| scope.source_visible(file))
+    }
+
     fn package(&self, name: &str) -> bool {
         self.catalog.is_some_and(|c| c.classes.has_package(name))
     }

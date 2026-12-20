@@ -1,5 +1,6 @@
 //! JavaDocUtil selects a navigation element first. The text of a link
 //! still comes from its original spelling, including parameter names.
+mod relative;
 pub(super) mod value;
 use super::{Doc, SymbolId, code_link, markup};
 use crate::resolve::doc_parameter;

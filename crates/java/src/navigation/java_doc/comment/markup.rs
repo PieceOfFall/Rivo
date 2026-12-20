@@ -33,7 +33,7 @@ fn dedent(value: &str) -> String {
         .to_owned()
 }
 
-fn html(out: &mut Markdown, text: &str) -> Result<()> {
+fn html(out: &mut Markdown, text: &str, d: &Doc<'_>) -> Result<()> {
     // The generator consumes the whole final data token of a highlighted
     // block. An intervening inline tag starts a separate data token.
     for (open, close) in [
@@ -44,12 +44,12 @@ fn html(out: &mut Markdown, text: &str) -> Result<()> {
             && let Some((code, _)) = rest.split_once(close)
             && (open == "<pre><code>" || !code.contains('<'))
         {
-            out.html(before)?;
+            out.html_in(before, Some(d))?;
             out.code_block(&dedent(&entities::decode(code)));
             return out.check();
         }
     }
-    out.html(text)
+    out.html_in(text, Some(d))
 }
 
 fn index_label(value: &str) -> &str {
@@ -116,7 +116,7 @@ fn generate(raw: &str, d: &Doc<'_>, out: &mut Markdown, depth: u8) -> Result<()>
             d.budget.check()?;
         }
         let before = &raw[pos..tag.start];
-        html(out, following_text(before, after_code))?;
+        html(out, following_text(before, after_code), d)?;
         after_code = false;
         pos = tag.end;
         let value = tag.body.trim();
@@ -142,7 +142,7 @@ fn generate(raw: &str, d: &Doc<'_>, out: &mut Markdown, depth: u8) -> Result<()>
             } else {
                 tag.body.trim_start()
             }),
-            "summary" => out.html(tag.body.trim_start())?,
+            "summary" => out.html_in(tag.body.trim_start(), Some(d))?,
             "snippet" => snippet::render(d, tag, &raw[tag.start..tag.end], out)?,
             "index" => out.literal(index_label(value)),
             "return" => {
@@ -163,5 +163,5 @@ fn generate(raw: &str, d: &Doc<'_>, out: &mut Markdown, depth: u8) -> Result<()>
         out.check()?;
     }
     let tail = &raw[pos..];
-    html(out, following_text(tail, after_code))
+    html(out, following_text(tail, after_code), d)
 }
