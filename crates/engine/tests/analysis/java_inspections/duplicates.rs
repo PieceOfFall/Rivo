@@ -275,7 +275,7 @@ async fn jps_dependencies_test_roots_and_profile_thresholds() -> Result<()> {
 
 #[tokio::test]
 async fn switch_labels_are_statement_siblings_but_arrow_rules_keep_their_body() -> Result<()> {
-    let (_root, e) = workspace(&[
+    let (root, e) = workspace(&[
         source!("Label2"),
         source!("Label3"),
         source!("Arrow4"),
@@ -285,6 +285,10 @@ async fn switch_labels_are_statement_siblings_but_arrow_rules_keep_their_body() 
         source!("Sibling1"),
         source!("Sibling2"),
     ])?;
+    fs::write(
+        root.path().join(".idea/misc.xml"),
+        r#"<project><component name="ProjectRootManager" languageLevel="JDK_17" project-jdk-name="temurin21" project-jdk-type="JavaSDK"/></project>"#,
+    )?;
     for name in ["Label2", "Arrow4", "Run2", "Sibling1"] {
         check(&e, name, &[]).await?;
     }
