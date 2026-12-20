@@ -49,7 +49,7 @@ impl File {
             .join("sdk-calls-v1")
             .join(id.as_str());
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"class-attributes-v14");
+        hasher.update(b"class-attributes-v15");
         for root in roots {
             hasher.update(root.path.as_os_str().as_encoded_bytes());
             hasher.update(&[0]);

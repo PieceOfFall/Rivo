@@ -2,7 +2,7 @@
 //! handler. Retain the maximum multiplicity of each call on a source line
 //! across copies, preserving multiple occurrences within each copy.
 use super::Reader;
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use std::collections::HashMap;
 
 pub(crate) struct Copies {
@@ -11,11 +11,7 @@ pub(crate) struct Copies {
 }
 
 impl Copies {
-    pub(super) fn parse(
-        mut table: Reader<'_>,
-        code: &mut Reader<'_>,
-        names: &[Option<&str>],
-    ) -> Result<Option<Self>> {
+    pub(super) fn parse(mut table: Reader<'_>, lines: &[(u16, u16)]) -> Result<Option<Self>> {
         let mut ranges = vec![];
         while !table.0.is_empty() {
             let lo = table.short()? as u16;
@@ -28,27 +24,16 @@ impl Copies {
         if ranges.is_empty() || ranges.len() > 256 {
             return Ok(None);
         }
-        let mut lines = vec![];
-        for _ in 0..code.short()? {
-            let key = code.short()?;
-            let n = code.int()?;
-            let mut attr = Reader(code.take(n)?);
-            if matches!(names.get(key), Some(Some("LineNumberTable"))) {
-                let count = attr.short()?;
-                ensure!(count * 4 == attr.0.len(), "Invalid LineNumberTable length");
-                for _ in 0..count {
-                    lines.push((attr.short()? as u16, attr.short()? as u16));
-                }
-            }
-        }
         if lines.is_empty() {
             return Ok(None);
         }
-        lines.sort_unstable();
         // The nearest preceding protected-region end wins. The outer
         // try can start earlier, yet end after all of its nested handlers.
         ranges.sort_unstable_by_key(|&(_, end, _)| end);
-        Ok(Some(Self { lines, ranges }))
+        Ok(Some(Self {
+            lines: lines.to_vec(),
+            ranges,
+        }))
     }
 
     fn location(&self, pc: u16) -> Option<(u16, u16, u16)> {

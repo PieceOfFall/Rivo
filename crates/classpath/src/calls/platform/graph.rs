@@ -35,29 +35,42 @@ impl Method {
 pub(super) struct Invocation {
     pub caller: u32,
     pub owner: u32,
-    pub name: u32,
-    // Reserve the low bit for invokespecial. A standalone bool costs
-    // four bytes per record including padding, up to 12 MB per graph.
-    dispatch: u32,
+    // Two 20-bit word IDs, invokespecial and the original u16 source
+    // line share one word. Retain the 16-byte footprint at 3M entries.
+    member: u64,
 }
 
 impl Invocation {
-    pub fn new(caller: u32, owner: u32, name: u32, descriptor: u32, special: bool) -> Self {
-        const { assert!(super::words::MAX_NAMES <= (u32::MAX >> 1) as usize) };
+    const MASK: u64 = (1 << 20) - 1;
+    pub fn new(
+        caller: u32,
+        owner: u32,
+        name: u32,
+        descriptor: u32,
+        special: bool,
+        line: u16,
+    ) -> Self {
+        const { assert!(super::words::MAX_NAMES <= (1 << 20)) };
         Self {
             caller,
             owner,
-            name,
-            dispatch: (descriptor << 1) | u32::from(special),
+            member: (u64::from(line) << 41)
+                | (u64::from(name) << 21)
+                | (u64::from(descriptor) << 1)
+                | u64::from(special),
         }
     }
-
     pub fn special(&self) -> bool {
-        self.dispatch & 1 != 0
+        self.member & 1 != 0
     }
-
     pub fn descriptor(&self) -> u32 {
-        self.dispatch >> 1
+        ((self.member >> 1) & Self::MASK) as u32
+    }
+    pub fn name(&self) -> u32 {
+        ((self.member >> 21) & Self::MASK) as u32
+    }
+    pub fn line(&self) -> u16 {
+        (self.member >> 41) as u16
     }
 }
 
@@ -118,7 +131,7 @@ impl Graph {
             let method = self.methods[i as usize];
             (method.name, method.owner)
         });
-        self.calls.sort_unstable_by_key(|i| i.name);
+        self.calls.sort_unstable_by_key(Invocation::name);
         self.calls.shrink_to_fit();
         self.lookups.sort_unstable_by_key(|i| i.name);
         self.lookups.shrink_to_fit();
@@ -151,10 +164,13 @@ impl Graph {
                 .methods
                 .iter()
                 .all(|m| word(m.owner) && word(m.name) && word(m.descriptor) && word(m.signature))
-            && self
-                .calls
-                .iter()
-                .all(|i| method(i.caller) && word(i.owner) && word(i.name) && word(i.descriptor()))
+            && self.calls.iter().all(|i| {
+                method(i.caller)
+                    && word(i.owner)
+                    && i.member >> 57 == 0
+                    && word(i.name())
+                    && word(i.descriptor())
+            })
             && self.local_classes.len() <= self.classes.len()
             && self
                 .local_classes
@@ -195,7 +211,7 @@ impl Graph {
         })
     }
     pub fn invoking(&self, name: u32) -> &[Invocation] {
-        rows(&self.calls, name, |c| c.name)
+        rows(&self.calls, name, Invocation::name)
     }
     pub fn looking_up(&self, name: u32) -> &[Lookup] {
         rows(&self.lookups, name, |c| c.name)
@@ -250,12 +266,15 @@ mod tests {
         assert!(size_of::<Invocation>() <= 16);
         for descriptor in [0, 1, 127, 128, super::super::words::MAX_NAMES as u32 - 1] {
             for special in [false, true] {
-                let site = Invocation::new(1, 2, 3, descriptor, special);
-                let bytes = postcard::to_allocvec(&site).unwrap();
-                let site: Invocation = postcard::from_bytes(&bytes).unwrap();
-                assert_eq!(site.descriptor(), descriptor);
-                assert_eq!(site.special(), special);
-                assert_eq!((site.caller, site.owner, site.name), (1, 2, 3));
+                for line in [0, 1, 2047, 2048, u16::MAX] {
+                    let site = Invocation::new(1, 2, 3, descriptor, special, line);
+                    let bytes = postcard::to_allocvec(&site).unwrap();
+                    let site: Invocation = postcard::from_bytes(&bytes).unwrap();
+                    assert_eq!(site.descriptor(), descriptor);
+                    assert_eq!(site.special(), special);
+                    assert_eq!((site.caller, site.owner, site.name()), (1, 2, 3));
+                    assert_eq!(site.line(), line);
+                }
             }
         }
     }

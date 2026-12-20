@@ -57,9 +57,15 @@ pub(crate) struct Method<'a> {
     pub annotation_default: Option<&'a [u8]>,
     pub(super) handlers: &'a [u8],
     pub copies: Option<super::finally::Copies>,
+    lines: Vec<(u16, u16)>,
 }
 
 impl<'a> Method<'a> {
+    pub fn source_line(&self, pc: u16) -> u16 {
+        let end = self.lines.partition_point(|&(start, _)| start <= pc);
+        self.lines[..end].last().map_or(0, |&(_, line)| line)
+    }
+
     /// Exception handlers can change the apparent effect of simple code.
     /// Keep inference restricted to handler-free methods.
     pub fn linear_code(&self) -> Option<&'a [u8]> {
@@ -309,8 +315,12 @@ impl<'a> Details<'a> {
             let table = r.take(handlers * 8)?;
             method.handlers = table;
             if self.pass != Pass::Declarations {
-                if self.pass == Pass::Graph && handlers != 0 {
-                    method.copies = super::finally::Copies::parse(Reader(table), &mut r, names)?;
+                if self.pass == Pass::Graph {
+                    method.lines = super::lines::positions(&mut r, names, len)?;
+                    if handlers != 0 {
+                        method.copies =
+                            super::finally::Copies::parse(Reader(table), &method.lines)?;
+                    }
                 }
                 ensure!(self.members.len() < 8192, "Class member limit reached");
                 self.members.push(method);

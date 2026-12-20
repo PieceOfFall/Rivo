@@ -135,7 +135,7 @@ pub(super) fn select(
         }
         let file = callers[call.caller as usize];
         if file != usize::MAX {
-            covered(file, call.name);
+            covered(file, call.name());
         }
     }
     for ((file, name), count) in counts {

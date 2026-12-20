@@ -186,6 +186,7 @@ impl Builder {
                     self.words.intern(member)?,
                     self.words.intern(target)?,
                     special,
+                    method.source_line(pc),
                 ));
             }
         }

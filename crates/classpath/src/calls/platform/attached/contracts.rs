@@ -2,6 +2,7 @@
 //! candidate declaration. The expression type in the Java file determines
 //! which references can reach that override. Only SDK facts are cached.
 mod facts;
+mod origin;
 use super::super::graph::{Graph, Method};
 use super::{HashMap, HashSet, Session};
 use anyhow::{Result, ensure};

@@ -58,3 +58,30 @@ pub(super) fn collect(
     ensure!(attr.0.is_empty(), "Unexpected data in Code attribute");
     Ok(())
 }
+
+/// Bytecode offsets are method-local. The compiler may emit multiple
+/// line tables and their entries need not be ordered (JVMS 4.7.12).
+pub(super) fn positions(
+    code: &mut Reader<'_>,
+    names: &[Option<&str>],
+    len: usize,
+) -> Result<Vec<(u16, u16)>> {
+    let mut lines = vec![];
+    for _ in 0..code.short()? {
+        let key = code.short()?;
+        let n = code.int()?;
+        let mut attr = Reader(code.take(n)?);
+        if matches!(names.get(key), Some(Some("LineNumberTable"))) {
+            let count = attr.short()?;
+            ensure!(count * 4 == attr.0.len(), "Invalid LineNumberTable length");
+            for _ in 0..count {
+                let start = attr.short()?;
+                ensure!(start < len, "Invalid line number bytecode offset");
+                lines.push((start as u16, attr.short()? as u16));
+            }
+        }
+    }
+
+    lines.sort_unstable();
+    Ok(lines)
+}

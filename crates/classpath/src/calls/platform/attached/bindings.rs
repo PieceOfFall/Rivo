@@ -158,7 +158,9 @@ impl Declarations<'_> {
         types: Option<&HashSet<u32>>,
     ) -> Result<Vec<u32>> {
         let catalog = &self.session.catalog;
-        let known = |name: &str| catalog.get(name).is_some();
+        let graph = &self.session.data.graph;
+        let known =
+            |name: &str| graph.owner_id(name.to_owned()).is_some() || catalog.get(name).is_some();
         let mut resolver = Resolver::new(db).with_type_catalog(&known);
         let mut pending = BTreeSet::new();
         for &id in sites.iter().take(8192) {

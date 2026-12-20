@@ -80,6 +80,7 @@ impl Facts {
         if files.is_empty() {
             return Ok(false);
         }
+        let origins = super::origin::Origins::new(session, name, &missing, budget)?;
         let mut bytes = 0;
         let mut total = 0;
         let mut added: HashMap<_, Vec<Expression>> = HashMap::new();
@@ -101,17 +102,23 @@ impl Facts {
                 let Some((owner, expr)) = resolver.call_qualifier(site) else {
                     continue;
                 };
-                let Some(key) = *keys
+                let mapped = *keys
                     .entry(owner)
-                    .or_insert_with(|| graph.caller_key(&db, owner, &db.call_signature(owner)))
-                else {
-                    continue;
-                };
-                if missing.contains(&key) {
-                    if matches!(expr, CallQualifier::Unknown) {
-                        unresolved.push(site);
+                    .or_insert_with(|| graph.caller_key(&db, owner, &db.call_signature(owner)));
+                let mut add = |key| {
+                    if missing.contains(&key) {
+                        if matches!(expr, CallQualifier::Unknown) {
+                            unresolved.push(site);
+                        }
+                        expressions.push((key, arity, site, expr.clone()));
                     }
-                    expressions.push((key, arity, site, expr));
+                };
+                if let Some(key) = mapped {
+                    add(key);
+                } else {
+                    for key in origins.callers(location, &db, owner, reference.at.line) {
+                        add(key);
+                    }
                 }
             }
             let db = if unresolved.is_empty() {
