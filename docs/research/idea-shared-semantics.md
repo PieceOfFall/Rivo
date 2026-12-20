@@ -32,3 +32,7 @@ JavaResolveScopeProvider.getResolveScope 和 ResolveScopeManagerImpl 使用 Test
 JavaDocInfoHtmlPrinter.sanitizeHtml 对解析出的锚点调用 JavaDocInfoGenerator.createReferenceForRelativeLink。getElementForRelativeLink 先分离第一个井号，缺少路径时采用当前声明类，其他路径只接受大小写不敏感的 htm 与 html。只剥离开头的 ../，每层对应一个包。package-summary 查包，其他路径查类。字段和方法只从目标类声明中选择。找不到类时保留输入，类存在但无匹配成员时用三个井号保留片段。
 
 JavaDocumentationProvider.getHtmlMethodSignatures 依次尝试 JDK 10、8、5 的格式。对应的 PsiFormatUtil 参数标记为显示类型、全限定类名及非顶层原始类型。JDK 10 去掉空格，构造器使用 &lt;init&gt;。JDK 8 把括号和逗号空格转成连字符，数组后缀转为 :A。JDK 5 保留参数分隔空格。匹配后 JavaDocUtil.getReferenceText 决定 PSI 导航文本。已用源码方法、JDK 数组以外的重载、源码字段、未解析片段、跨包、越界路径、测试依赖、单双引号和外部地址作为对照。初次公开回归在 java.lang.String 的相对链接处失败。
+
+## 源码包与类引用的区别
+
+进一步在上述生产、测试文件分别调用 get_file_problems 和 lint_files。IDEA 的 38 和 29 条问题中没有指向 extra 包的告警，Rivo 两侧均多报这一项。PsiJavaCodeReferenceElementImpl.resolve 的类或包路径会回退到 PACKAGE_NAME_KIND，经 JavaPsiFacade.findPackage 查询包索引。检查解析器原本只认可当前包和归档包。要与快速文档共用源码包的精确名称和子包判断，保留类与成员的独立可访问性判断。不能把 extra 的存在扩展到 extr、extra.Missing 或相同拼写的类型名。

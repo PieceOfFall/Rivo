@@ -184,3 +184,43 @@ async fn html_links_require_a_visible_class_and_preserve_unresolved_fragments() 
     ])
     .await
 }
+
+#[tokio::test]
+async fn packages_are_shared_across_roots_but_type_access_keeps_the_file_scope() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    module(root, "")?;
+    fs::write(
+        root.join("test/extra/Target.java"),
+        "package extra; public class Target {}",
+    )?;
+    for (path, pkg) in [
+        ("src/demo/Main.java", "demo"),
+        ("test/spec/Main.java", "spec"),
+    ] {
+        fs::write(
+            root.join(path),
+            format!(
+                r#"package {pkg};
+/** {{@link extra}}
+ * {{@link extr}}
+ * {{@link extra.Missing}}
+ * {{@link extra.Target}}
+ */
+public class Main {{}}"#
+            ),
+        )?;
+    }
+    let engine = open(root)?;
+    for (path, production) in [("src/demo/Main.java", true), ("test/spec/Main.java", false)] {
+        let mut expected = vec![
+            super::missing(3, "extr"),
+            super::missing(4, "extra.Missing"),
+        ];
+        if production {
+            expected.push(super::inaccessible(5, "extra.Target"));
+        }
+        assert_eq!(super::errors(&engine, path).await?, expected);
+    }
+    Ok(())
+}
