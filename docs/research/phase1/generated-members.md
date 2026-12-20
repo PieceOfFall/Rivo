@@ -36,7 +36,7 @@ IU-263.8311.190。上接[类成员表](class-members.md)。`PsiClassImpl.findMet
 
 ### 是否进入
 
-`LombokAugmentProvider.isDumbAware` 读 `lombok.dumb.mode.enabled`，默认 false。`LombokLibraryUtil.hasLombokLibrary` 要求项目非默认且已初始化，并断言读权限。先查坐标 `org.projectlombok:lombok`，不在 dumb 状态且 `lombok.slow.jar.detection.enabled` 开启时才有递归的库根检查。后者在类根中找属于 JarFileSystem 且含 lombok 子目录的根，首次找到即停，以 `ProjectRootManager` 为缓存依赖。
+`LombokAugmentProvider.isDumbAware` 读 `lombok.dumb.mode.enabled`。本构建 `intellij.lombok.xml` 为它和 `lombok.incomplete.mode.enabled` 注册的默认值均为 true。两参数调用中的 false 仅在组件加载前或找不到配置项时回退使用。慢速库检测的注册默认值为 false。具体覆盖顺序见[范围与配置](root-ranking.md)。`LombokLibraryUtil.hasLombokLibrary` 要求项目非默认且已初始化，并断言读权限。先查坐标 `org.projectlombok:lombok`，不在 dumb 状态且 `lombok.slow.jar.detection.enabled` 开启时才有递归的库根检查。后者在类根中找属于 JarFileSystem 且含 lombok 子目录的根，首次找到即停，以 `ProjectRootManager` 为缓存依赖。
 
 `getAugments` 只考虑 Java 语言族的可扩展类以及类、字段、方法请求。库条件不成立时另有 `DumbIncompleteModeUtil.isIncompleteModeWithLombokAnnotation`。它要求 `lombok.incomplete.mode.enabled`、依赖服务处于未完成状态和 Java 语言本身。修饰列表可用注解文本前缀 `@lombok.` 命中。其余按类缓存，接受 Java 文件中引用文本以 lombok 开头的导入，或向外找类、自有字段和自有方法的全限定注解。
 

@@ -4,7 +4,7 @@ IU-263.8311.190。承接[文件范围](file-scopes.md)中 `moduleWithDependencie
 
 ## 缓存和选项
 
-`ModuleScopeProviderImpl.getModuleWithDependenciesAndLibrariesScope` 在 1、7、14 用 7 或 15 查项目服务 `ModuleWithDependenciesScopeCache`。键是模块对象与选项整数。Caffeine 从 `module.with.dependencies.scope.cache.max.total.entries.count` 取限额，值大于 −1 时按权重控制容量。反编译主文件将权重回调显示成无法还原的对象，嵌套类 `ModuleWithDependenciesScopeCache$cachedScopes$1$1.weigh` 在 13、16、21 明确返回根容器的 `getApproximateSize`。
+`ModuleScopeProviderImpl.getModuleWithDependenciesAndLibrariesScope` 在 1、7、14 用 7 或 15 查项目服务 `ModuleWithDependenciesScopeCache`。键是模块对象与选项整数。Caffeine 从 `module.with.dependencies.scope.cache.max.total.entries.count` 取限额，`AnalysisImpl.analyzer.xml` 的注册默认值为 −1。只有大于 −1 时才设置按权重计的上限。反编译主文件将权重回调显示成无法还原的对象，嵌套类 `ModuleWithDependenciesScopeCache$cachedScopes$1$1.weigh` 在 13、16、21 明确返回根容器的 `getApproximateSize`。
 
 | 范围入口 | 位组合 |
 |---|---|
