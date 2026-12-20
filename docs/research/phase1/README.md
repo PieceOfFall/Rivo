@@ -65,6 +65,8 @@
 * [表达式兼容约束](expression-inference.md)区分缺类型、nullType、未解析类、嵌套 poly 调用以及失败和擦除传播。
 * [函数式接口与 ground target](lambda-interface.md)追到单抽象方法的筛选、交集、通配符和显式形参约束。
 * [Lambda 目标和返回兼容](lambda-compatibility.md)区分候选共识、潜在兼容、实际接受与推断约束，记录控制流取消路径。
+* [受检异常约束](inference-exceptions.md)区分接口 throws 的已知和待推断部分、异常来源、合并与资源关闭。
+* [异常处理位置与精确重抛](exception-handling.md)核对 catch、finally、初始化器、SAM、Lombok 和三种异常收集入口。
 
 ## 复核顺序
 
