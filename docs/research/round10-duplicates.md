@@ -1,0 +1,18 @@
+# Java 重复片段检查
+
+主录制条件和分母见[六项目复测](round10-six.md)。15bb16a 的 lint_files 对照有 100 条 DuplicatedCode 漏报。独立的两个控制项目使用相同的 IU-263.8311.190、Temurin 21、Java 17，等待 smart mode，调用 direct MCP。第一组 26 个文件、一个重复请求，第二组 19 个文件。每次均取 get_file_problems 和 lint_files。第一组的 36 条 lint_files 提示在修复前全部缺失。[接口回归](../../crates/engine/tests/analysis/java_inspections/duplicates.rs)首轮同文件和跨文件两例均返回空集合。
+
+## 首个分歧
+
+Rivo 先前只有单文件的表达式和声明检查，没有项目级的 Java 片段索引。用 REA 和 JVM 字节码核对本次 IDE 安装中的 DuplicateInspection、DuplicateAnalyzer、JavaDuplicateScope 和下列类。当前检查由 HashFragmentIndex 驱动。旧版 JavaLightDuplicateProfileImplementation 走另一条路径。
+
+* HashIndexFileFilterKt 和 JavaDuplicateScope.acceptsFile 检查项目内容、生成代码、测试源、文件嵌套和大小。该构建 misc/registry.properties 的 duplicates.index.file.maxSize 为 102400，比较为严格小于。全局默认 DEPENDED_MODULES。在索引并合并后，DuplicatesScopeFilter 按同模块、双向依赖关系等限制结果。
+* JavaDuplicateScope.findIndexedElements 按类查找方法体，跳过同类名的方法、equals 和 hashCode。Java 的 DuplicateTokenSets 去掉注释、分号、花括号等噪声。圆括号、方括号、点、逗号、加号和赋值等号保留在结构中但不加分。代码块的直接孩子加 3，其余非平凡叶子加 1。DuplicateLanguageState 默认隐藏普通标识符，保留字面量、调用名、点后字段和类型。JavaDuplicateScope 对指定二元运算归一化。
+* HashFragmentCollector 后序计算节点摘要，单节点和代码块、连串表达式的子序列分开索引。CommonUtilsKt.weightedWindow 从首个权重达到 15 的区间开始。字节码中 findNext 依次尝试移除左边一项，左右各进一项，或只扩展右边。HashFragmentIndex 排除达到 200 处的键。
+* DuplicateAnalyzer 排除本文件内与自身相交的候选。UniteNearbyClonesKt 合并同父节点的重合或邻接窗口，要求另一端也能合并且节点数相同。裁去边缘噪声后重新计分，默认至少 45 分和两处，按主区间去重并滤掉内含片段。最终行数取整个片段，即使编辑器只突出显示第一行。
+
+## 单变量对照
+
+同一串 Math.max 赋值换局部变量名仍报告，换字面量或调用名不报。每句 8 分，5 句不报、6 句报。加赋值每句 6 分，7 句不报、8 句报。给片段中间的一行换行或加入注释，只改变其中一个片段的行数。中途换一个语句可以拆为两个片段。跨文件相同方法、单方法不相交片段、嵌套块、构造器和 hashCode 分别有独立对照。
+
+第二组确认交换加法、乘法操作数和反向比较仍报告，减法、除法、位与和增加圆括号不报告。未限定名称变化可以匹配，this 后的字段名称变化不匹配。单行消息仍用复数 lines。首个方法带 SuppressWarnings 时，第二个方法仍匹配。两个连加表达式只改首尾项时，起点在第二行的首个相同操作数。

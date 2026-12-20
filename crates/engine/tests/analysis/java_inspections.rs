@@ -12,6 +12,7 @@ mod contracts;
 mod control;
 mod declarations;
 mod discarded;
+mod duplicates;
 mod effects;
 mod entry_points;
 mod final_members;
