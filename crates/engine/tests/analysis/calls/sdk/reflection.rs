@@ -219,3 +219,77 @@ class Key {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn contract_search_uses_sdk_expression_types_before_jvm_erasure() -> Result<()> {
+    let Some(home) = rivo_toolchain::jdk::java_home() else {
+        return Ok(());
+    };
+    if rivo_toolchain::jdk::major(&home) != Some(21)
+        || !home.join("lib/src.zip").is_file()
+        || !super::sdk()
+    {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("Key.java"),
+        r#"package sample;
+class Key {
+    public int hashCode() {return 7;}
+    public boolean equals(Object o) {return o == this;}
+    public String toString() {return "";}
+}"#,
+    )?;
+    let e = Engine::new(&[dir.path().to_owned()], Config::default())?;
+    let mut mistakes = Vec::new();
+    for (method, expected, excluded) in [
+        (
+            "hashCode()",
+            "SplitConstantPool.findPrimitiveEntry(int, T)",
+            &[
+                "Flow.BindingPattern.hashCode()",
+                "HashCodeVisitor.visitClassType(ClassType, Void)",
+                "anonymous PrivilegedAction.run()",
+            ][..],
+        ),
+        (
+            "equals(Object)",
+            "SplitConstantPool.findPrimitiveEntry(int, T)",
+            &[
+                "ClassSymbol.isPermittedSubclass(Symbol)",
+                "Check.checkDefaultConstructor(",
+                "TransPatterns.handleSwitch(",
+                "generic.InstructionComparator\"]",
+                "Var(String, Class<?>, 1Var)",
+            ],
+        ),
+        (
+            "toString()",
+            "ClassSpecializer.SpeciesData.toString()",
+            &[
+                "com.sun.tools.classfile.Signature.getReturnType(ConstantPool)",
+                "Http1Request(HttpRequestImpl, Http1Exchange<?>)",
+                "anonymous PrivilegedAction.run()",
+            ],
+        ),
+    ] {
+        let tree = calls(
+            &e,
+            &format!("sample.Key.{method}"),
+            IN,
+            json!({"depth":1,"maxChildren":1000,"maxNodes":2000,"timeout":90000}),
+        )
+        .await?;
+        if !tree.contains(expected) {
+            mistakes.push(format!("{method} missing {expected}"));
+        }
+        for extra in excluded {
+            if tree.contains(extra) {
+                mistakes.push(format!("{method} has {extra}"));
+            }
+        }
+    }
+    assert!(mistakes.is_empty(), "{mistakes:#?}");
+    Ok(())
+}

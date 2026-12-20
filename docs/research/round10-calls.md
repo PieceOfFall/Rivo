@@ -81,3 +81,9 @@ Temurin 21.0.13.1 的 ObjectMethods.java 第 92 至 97 行对应类初始化器�
 REA 复核 CallHierarchyNodeDescriptor.getEnclosingElement 和 JavaCallReferenceProcessor.process，查到引用后按实际所属成员合并。JDK 21 Main.MemoryClassLoader 的非静态 PROTOCOL 字段中存在无显式接收者的 hashCode()，在编译结果中被移到构造器。独立工程与两个 Commons 查询都将它归到了构造器，IDEA 列出字段名。逐层追踪发现，SDK 虚方法父声明的搜索有这个调用，恢复来源时却把父声明分支的输入固定为空，未访问该文件。旧的 SDK 来源缓存只有方法编号和是否为父声明两个维度，同一个父方法在不同项目中可有不同的候选调用者。归属恢复还需要校验本次候选初始化器及计数。
 
 按实际 SDK 方法编号和使用次数缓存初始化器输入，独立工程与 Commons 两棵完整树均恢复该字段，不再显示其构造器。引擎调用及依赖层级回归 155 项通过。
+
+## 编译时声明与限定表达式的区别
+
+继续用单类工程的四棵完整树逐项比对。JDK 21 的 hashCode 有三个多余调用方，equals 少一个、多五个，toString 除示例代码外多三个。按 Class 文件常量池的 owner 筛选不够。例如 SeedGenerator 的匿名实现中 ex.hashCode() 的 owner 为 Object，IDEA 取到的表达式类型却是 Exception。Http1Request 的实例字段使用 this::toString，也以 Object 为二进制目标。复核上节 JavaCallReferenceProcessor 及 CallerMethodsTreeStructure 的限定类型检查，凡有表达式的地方需要先恢复这个类型。
+
+记录源 AST 到字节码候选之间的各层结果。第一类是已解析成完整嵌套类名的表达式，SDK 源文件表只有顶层类，类型声明查找提前终止。正例为 SplitConstantPool.findPrimitiveEntry 的 ce.value().equals(val)，反例包括 Types.HashCodeVisitor.visitClassType 的 t.tsym.flatName().hashCode()。第二类是 record 的组件字段，REA 复核 LightRecordField、LightRecordMethod，它们共享组件的类型和导航目标，分别用于字段和访问器。第三类在调用者关联阶段就丢失类型，涉及匿名类、局部构造器和字段初始化器。仅在 JVM 的接收者上应用过滤无法恢复这几种源语义。
