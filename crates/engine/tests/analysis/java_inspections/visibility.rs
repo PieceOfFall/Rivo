@@ -62,7 +62,8 @@ async fn inspect(engine: &Arc<Engine>, path: &str, severity: &str) -> Result<Vec
     let response = engine.call("lint_files", json!(
         {"files":[path], "min_severity":severity.to_lowercase()}
     ), Default::default()).await?;
-    assert_eq!(response["more"], false, "{response}");
+    // A complete batch omits the optional pagination flag.
+    assert!(response.get("more").is_none(), "{response}");
     let mut findings = vec![];
     for item in response["items"].as_array().unwrap() {
         assert!(item["notAnalyzedReason"].is_null(), "{item}");
