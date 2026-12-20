@@ -496,3 +496,38 @@ fn final_literal_candidates_follow_reference_only_edits_and_cancellation() -> Re
     check(&first, 0)?;
     Ok(())
 }
+
+#[test]
+fn source_packages_follow_overlay_replacements_without_changing_the_old_snapshot() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("Data.java"),
+        "package example.nested.tools; class Data {}",
+    )?;
+    fs::write(
+        dir.path().join("Other.java"),
+        "package example.nested$other; class Other {}",
+    )?;
+    let budget = Budget::seconds(15);
+    let original = Index::new(Project::open(dir.path())?).refresh(&budget)?;
+    let first = rivo_java::Resolver::new(&original);
+    for name in [
+        "example",
+        "example.nested",
+        "example.nested.tools",
+        "example.nested$other",
+    ] {
+        assert!(first.has_source_package(name, &budget)?, "{name}");
+    }
+    assert!(!first.has_source_package("example.nest", &budget)?);
+    assert!(!first.has_source_package("example.nested.tools.Data", &budget)?);
+    let file = original.file("Data.java")?;
+    let changed = original.overlay([(file, "package moved; class Data {}")], &budget)?;
+    let next = rivo_java::Resolver::new(&changed);
+    assert!(next.has_source_package("moved", &budget)?);
+    assert!(!next.has_source_package("example.nested", &budget)?);
+    assert!(next.has_source_package("example.nested$other", &budget)?);
+    assert!(first.has_source_package("example.nested", &budget)?);
+    assert!(!first.has_source_package("moved", &budget)?);
+    Ok(())
+}

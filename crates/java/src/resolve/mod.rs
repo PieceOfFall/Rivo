@@ -95,6 +95,7 @@ pub(crate) struct ResolutionCache {
     names: types::qualification::Cache,
     members: members::Cache,
     hex_fields: std::sync::OnceLock<Vec<SymbolId>>,
+    packages: std::sync::OnceLock<Vec<u32>>,
 }
 
 pub struct Resolver<'a> {

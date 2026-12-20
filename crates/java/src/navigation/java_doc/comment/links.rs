@@ -51,22 +51,7 @@ impl Doc<'_> {
         if self.library.package(name) {
             return Ok(true);
         }
-        // Package lookup includes subpackages of project source roots,
-        // even for declarations outside this file's compile classpath.
-        for (i, source) in self.db.files.iter().enumerate() {
-            if i % 256 == 0 {
-                self.budget.check()?;
-            }
-            if source
-                .unit
-                .package
-                .strip_prefix(name)
-                .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('.'))
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        self.resolver.has_source_package(name, self.budget)
     }
 
     fn class_ref(&self, raw: &str) -> Option<String> {

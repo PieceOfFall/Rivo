@@ -205,11 +205,11 @@ impl Lookup<'_> {
         context: Option<u32>,
         name: &str,
         package: bool,
-    ) -> (Option<SymbolId>, DocAccess) {
+    ) -> Result<(Option<SymbolId>, DocAccess)> {
         let r = &self.r;
         let file = self.file;
         if let Some(class) = r.doc_class(file, context, name) {
-            return (Some(class), self.access(context, class));
+            return Ok((Some(class), self.access(context, class)));
         }
         let key = qualified(r, file, context, name);
         let valid = rivo_syntax::java_keyword(name)
@@ -217,7 +217,8 @@ impl Lookup<'_> {
             || rivo_java_se::is_platform_type(&key)
             || package
                 && (r.db.unit(file).package == name
-                    || self.catalog.is_some_and(|c| c.classes.has_package(name)));
+                    || self.catalog.is_some_and(|c| c.classes.has_package(name))
+                    || r.has_source_package(name, self.budget)?);
         let state = if valid {
             DocAccess::Accessible
         } else if self.inputs.limited || self.inputs.unavailable.contains(&key) || name.is_empty() {
@@ -225,7 +226,7 @@ impl Lookup<'_> {
         } else {
             DocAccess::Missing
         };
-        (None, state)
+        Ok((None, state))
     }
 
     /// PsiDocReferenceHolderImpl tries an unqualified member only when its
@@ -254,13 +255,13 @@ impl Lookup<'_> {
     ) -> Result<(DocResolution, Option<SymbolId>)> {
         let link = target.link;
         let qualifier = type_name(link.qualifier);
-        let (class, state) = self.resolve(context, qualifier, true);
+        let (class, state) = self.resolve(context, qualifier, true)?;
         let mut status = DocResolution {
             class: state,
             ..DocResolution::default()
         };
         for (at, name) in target.component_types() {
-            let (_, state) = self.resolve(context, type_name(name), false);
+            let (_, state) = self.resolve(context, type_name(name), false)?;
             if target.bare_holders
                 && state == DocAccess::Missing
                 && let Some(holder) = Link::parse(name)

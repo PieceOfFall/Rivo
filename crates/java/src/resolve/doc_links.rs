@@ -27,6 +27,41 @@ pub(crate) fn doc_parameter(raw: &str) -> (&str, &str) {
 }
 
 impl Resolver<'_> {
+    /// Like the project package index, include parent packages across
+    /// source sets. Only store one file id per distinct package, in name
+    /// order, and invalidate it with the snapshot's other resolution data.
+    pub fn has_source_package(&self, name: &str, budget: &Budget) -> Result<bool> {
+        budget.check()?;
+        if name.is_empty() || name.ends_with('.') {
+            return Ok(false);
+        }
+        let packages = &self.db.resolution.packages;
+        if packages.get().is_none() {
+            let mut files = std::collections::BTreeMap::new();
+            for (i, source) in self.db.files.iter().enumerate() {
+                if i % 256 == 0 {
+                    budget.check()?;
+                }
+                let package = source.unit.package.as_str();
+                if !package.is_empty() {
+                    files.entry(package).or_insert(u32::try_from(i)?);
+                }
+            }
+            budget.check()?;
+            let _ = packages.set(files.into_values().collect());
+        }
+        let ids = packages.get().expect("package index initialized");
+        let package = |file: &u32| self.db.unit(*file).package.as_str();
+        if ids.binary_search_by(|file| package(file).cmp(name)).is_ok() {
+            return Ok(true);
+        }
+        let prefix = format!("{name}.");
+        let next = ids.partition_point(|file| package(file) < prefix.as_str());
+        Ok(ids
+            .get(next)
+            .is_some_and(|file| package(file).starts_with(&prefix)))
+    }
+
     pub fn doc_class(&self, file: u32, context: Option<u32>, qualifier: &str) -> Option<SymbolId> {
         match qualifier {
             "" | "this" | "super" => {
