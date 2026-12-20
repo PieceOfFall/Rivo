@@ -28,7 +28,13 @@ def declarations(root, paths):
     types, methods, calls = [], [], []
     for path in paths:
         data = (root / path).read_bytes()
-        for declaration in parser.parse(data).root_node.named_children:
+        children = parser.parse(data).root_node.named_children
+        package = next(
+            (part.text.decode() for child in children if child.type == "package_declaration"
+             for part in child.named_children if part.type in {"identifier", "scoped_identifier"}),
+            None,
+        )
+        for declaration in children:
             if declaration.type not in TYPES:
                 continue
             name = declaration.child_by_field_name("name")
@@ -36,7 +42,7 @@ def declarations(root, paths):
             if not name or not body or name.text.decode() != Path(path).stem:
                 continue
             types.append(position(path, data, name))
-            owner = ".".join(Path(path).with_suffix("").parts[1:])
+            owner = ".".join(filter(None, (package, name.text.decode())))
             members = [
                 (member, member.child_by_field_name("name"))
                 for member in body.named_children if member.type == "method_declaration"
@@ -54,24 +60,34 @@ def declarations(root, paths):
     return types, methods, calls
 
 
-def requests(root, seed):
+def requests(root, seed, sources=("src",), counts=(120, 15, 45, 30)):
     def rank(item):
         return sha256(f"{seed}:{item}".encode()).digest()
 
-    paths = sorted(
-        (path.relative_to(root).as_posix() for path in (root / "src").rglob("*.java")
-         if path.stem not in {"module-info", "package-info"}),
-        key=rank,
-    )
+    files, type_count, method_count, call_count = counts
+    if min(counts) < 0 or not any(counts):
+        raise ValueError("Expected non-negative sample counts and at least one request")
+    root = root.resolve(strict=True)
+    candidates = set()
+    for source in sources:
+        directory = (root / source).resolve(strict=True)
+        if not directory.is_relative_to(root) or not directory.is_dir():
+            raise ValueError(f"Invalid source root {source}")
+        candidates.update(
+            path.relative_to(root).as_posix() for path in directory.rglob("*.java")
+            if path.stem not in {"module-info", "package-info"} and not path.is_symlink()
+        )
+    paths = sorted(candidates, key=rank)
     types, methods, calls = declarations(root, paths)
-    if len(paths) < 120 or len(types) < 15 or len(methods) < 45 or len(calls) < 30:
-        raise ValueError("Expected a large Java source tree with packages under PROJECT/src")
-    for path in paths[:120]:
+    available = tuple(map(len, (paths, types, methods, calls)))
+    if any(wanted > found for wanted, found in zip(counts, available)):
+        raise ValueError(f"Requested {counts}, only {available} candidates available")
+    for path in paths[:files]:
         yield "get_file_problems", dict(filePath=path, errorsOnly=False, timeout=90000)
     methods.sort(key=lambda item: rank(json.dumps(item, sort_keys=True)))
-    for location in types[:15] + methods[:45]:
+    for location in types[:type_count] + methods[:method_count]:
         yield "get_symbol_info", location
-    for i, name in enumerate(sorted(calls, key=rank)[:30]):
+    for i, name in enumerate(sorted(calls, key=rank)[:call_count]):
         yield "analyze_calls", dict(
             symbolFqn=name,
             analysisKind="OUTGOING_CALLS" if i % 2 else "INCOMING_CALLS",
@@ -85,6 +101,9 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("project", type=Path)
     cli.add_argument("--seed", default="rivo-v10")
+    cli.add_argument("--source-root", action="append", help="Project-relative Java source root, repeatable")
+    cli.add_argument("--counts", type=int, nargs=4, default=(120, 15, 45, 30),
+                     metavar=("FILES", "TYPES", "METHODS", "CALLS"))
     args = cli.parse_args()
-    data = list(requests(args.project, args.seed))
+    data = list(requests(args.project, args.seed, args.source_root or ["src"], args.counts))
     sys.stdout.buffer.write(json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"))
