@@ -7,7 +7,7 @@ use tree_sitter::Node;
 pub(super) const RULE: &str = "RedundantCast";
 pub(super) const UNCHECKED: &str = "UNCHECKED_WARNING";
 
-impl Checks {
+impl Checks<'_> {
     pub(crate) fn cast(
         &self,
         report: &mut Collector<'_>,
