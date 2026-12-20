@@ -1,6 +1,6 @@
 //! A single declaration lookup feeds return, contract and mutation inference.
 //! The cache is scoped to rendering one method, including its delegates.
-use super::{Doc, Mutation, guards};
+use super::{Doc, Mutability, Mutation, guards};
 use crate::{ApiMethod, Resolver, SymbolId};
 use anyhow::Result;
 use rivo_syntax::Kind;
@@ -16,6 +16,7 @@ pub(super) struct Inference {
 #[derive(Default, Clone)]
 pub(super) struct CallInfo {
     pub mutation: Mutation,
+    pub mutability: Mutability,
     pub contract: Option<String>,
     pub return_not_null: bool,
     pub recursive: bool,
@@ -87,11 +88,15 @@ impl Doc<'_> {
                     || super::is_primitive_type(&sym.ty),
                 contract: info.contract,
                 mutation: info.mutation,
+                mutability: self.delegate_mutability(callee, info.mutability)?,
                 recursive: false,
             });
         }
-        if let Some(api) = resolver.api_method(site, None) {
+        if let Some((api, mutability)) = resolver.api_method_with(site, Mutability::platform) {
             let mut info = platform_info(&api);
+            if mutability != Mutability::Unknown {
+                info.mutability = mutability;
+            }
             if info.mutation == Mutation::Unknown
                 && info.contract.is_none()
                 && self.library.pure_platform_call(&api)?
@@ -131,8 +136,15 @@ fn platform_info(api: &ApiMethod) -> CallInfo {
     {
         match annotation.name {
             "NotNull" => info.return_not_null = true,
+            "Unmodifiable" => info.mutability = Mutability::Unmodifiable,
+            "UnmodifiableView" => info.mutability = Mutability::View,
             "Contract" => {
                 for (key, value) in annotation.attributes() {
+                    // SDK rows retain the source literal, including quotes.
+                    let value = value
+                        .strip_prefix('"')
+                        .and_then(|v| v.strip_suffix('"'))
+                        .unwrap_or(value);
                     match (key, value) {
                         ("pure", "true") => info.mutation = Mutation::Pure,
                         ("mutates", "this") => info.mutation = Mutation::Receiver,

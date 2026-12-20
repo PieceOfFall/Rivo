@@ -3,10 +3,12 @@
 //! `ContractInferenceInterpreter`, `DelegationContract`) for quick documentation.
 mod calls;
 mod guards;
+mod mutability;
 mod mutation;
 mod returns;
 
 use calls::Inference;
+use mutability::Mutability;
 use mutation::Mutation;
 
 use super::Doc;
@@ -23,6 +25,7 @@ use tree_sitter::{Node, Tree};
 pub(super) struct InferredAnnotations {
     pub contract: Option<String>,
     mutation: Mutation,
+    pub mutability: Mutability,
     pub return_not_null: bool,
     pub return_nullable: bool,
     effective_return_not_null: bool,
@@ -429,11 +432,17 @@ impl Doc<'_> {
             });
         }
 
-        let mut ret_nullability = match explicit_ret {
-            Some(value) => value,
-            None if ret_is_prim => Nullability::Unknown,
-            None => self.infer_return_nullability(id, text, tree, body, visited)?,
+        let (inferred_nullability, mut mutability) = if ret_is_prim {
+            (Nullability::Unknown, Mutability::Unknown)
+        } else {
+            self.infer_return_facts(id, text, tree, body, visited)?
         };
+        let mut ret_nullability = explicit_ret.unwrap_or(inferred_nullability);
+        if mutability != Mutability::Unknown
+            && (self.declared_mutability(id) != Mutability::Unknown || self.immutable_result(id)?)
+        {
+            mutability = Mutability::Unknown;
+        }
 
         let is_object_equals = sym.name == "equals"
             && sym.ty == "boolean"
@@ -484,6 +493,7 @@ impl Doc<'_> {
         Ok(InferredAnnotations {
             contract,
             mutation,
+            mutability,
             effective_return_not_null: ret_nullability == Nullability::NotNull,
             return_not_null: explicit_ret.is_none() && ret_nullability == Nullability::NotNull,
             return_nullable: explicit_ret.is_none() && ret_nullability == Nullability::Nullable,

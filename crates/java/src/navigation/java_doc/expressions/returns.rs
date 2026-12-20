@@ -12,30 +12,72 @@ use anyhow::Result;
 use std::collections::HashMap;
 use tree_sitter::{Node, Tree};
 
-use Returned::{Delegate, NotNull, Nullable, Unknown};
+use super::Mutability;
 
-/// A proved non-null delegate keeps its *name* until every reachable
-/// return has been merged. Two different delegate names force Unknown,
-/// even if a contract can still prove each individual call non-null.
+/// Preserve the direct return alternatives separately from calls. A null
+/// literal can coexist with a view, but an independently constructed object
+/// rules out propagating the delegate's mutability. Only equal names merge.
 #[derive(Clone, Copy)]
-enum Returned<'t> {
-    Top,
-    Unknown,
-    Nullable,
-    NotNull,
-    Delegate(&'t str),
+struct Returned<'t> {
+    unknown: bool,
+    nullable: bool,
+    direct_not_null: bool,
+    delegate: Option<Delegate<'t>>,
 }
+
+#[derive(Clone, Copy)]
+struct Delegate<'t> {
+    name: &'t str,
+    not_null: bool,
+    mutability: Mutability,
+}
+
+const TOP: Returned<'static> = Returned {
+    unknown: false,
+    nullable: false,
+    direct_not_null: false,
+    delegate: None,
+};
+const UNKNOWN: Returned<'static> = Returned {
+    unknown: true,
+    ..TOP
+};
+const NULLABLE: Returned<'static> = Returned {
+    nullable: true,
+    ..TOP
+};
+const NOT_NULL: Returned<'static> = Returned {
+    direct_not_null: true,
+    ..TOP
+};
 
 impl Returned<'_> {
     fn merge(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Top, value) | (value, Self::Top) => value,
-            (Nullable, _) | (_, Nullable) => Nullable,
-            (Unknown, _) | (_, Unknown) => Unknown,
-            (NotNull, value) | (value, NotNull) => value,
-            (Delegate(a), Delegate(b)) if a == b => self,
-            (Delegate(_), Delegate(_)) => Unknown,
+        let mut unknown = self.unknown || other.unknown;
+        let delegate = match (self.delegate, other.delegate) {
+            (None, d) | (d, None) => d,
+            (Some(a), Some(b)) if a.name == b.name => Some(Delegate {
+                name: a.name,
+                not_null: a.not_null && b.not_null,
+                mutability: a.mutability.join(b.mutability),
+            }),
+            _ => {
+                unknown = true;
+                None
+            }
+        };
+        Self {
+            unknown,
+            nullable: self.nullable || other.nullable,
+            direct_not_null: self.direct_not_null || other.direct_not_null,
+            delegate,
         }
+    }
+
+    fn drop_nullable(mut self) -> Self {
+        self.unknown |= self.nullable;
+        self.nullable = false;
+        self
     }
 }
 
@@ -45,7 +87,7 @@ struct Local<'t> {
     declaration: usize,
 }
 
-// None means "no evidence here, keep looking". Some(Unknown) is a barrier
+// None means "no evidence here, keep looking". Some(UNKNOWN) is a barrier
 // such as a write inside a loop. Looking past that barrier would be unsound.
 type Evidence<'t> = Option<Returned<'t>>;
 
@@ -73,14 +115,14 @@ struct Flow<'a, 'db, 't> {
 }
 
 impl Doc<'_> {
-    pub(super) fn infer_return_nullability<'t>(
+    pub(super) fn infer_return_facts<'t>(
         &self,
         id: SymbolId,
         text: &'t str,
         tree: &'t Tree,
         body: Node<'t>,
         visited: &mut Inference,
-    ) -> Result<Nullability> {
+    ) -> Result<(Nullability, Mutability)> {
         let mut flow = Flow {
             doc: self,
             id,
@@ -90,7 +132,7 @@ impl Doc<'_> {
             before: HashMap::new(),
             work: Vec::new(),
         };
-        let mut acc = Returned::Top;
+        let mut acc = TOP;
         let mut exits = false;
         let mut stack = vec![body];
         let mut steps = 0;
@@ -109,7 +151,7 @@ impl Doc<'_> {
                 "return_statement" => {
                     let value = match first_non_comment_child(node) {
                         Some(expr) => flow.evaluate(expr)?,
-                        None => Unknown,
+                        None => UNKNOWN,
                     };
                     acc = acc.merge(value);
                 }
@@ -128,11 +170,22 @@ impl Doc<'_> {
             let mut cursor = node.walk();
             stack.extend(node.named_children(&mut cursor));
         }
-        Ok(match acc {
-            Nullable if !exits => Nullability::Nullable,
-            NotNull | Delegate(_) if !body.has_error() => Nullability::NotNull,
-            _ => Nullability::Unknown,
-        })
+        let mutability =
+            if acc.unknown || acc.direct_not_null || (acc.nullable && exits) || body.has_error() {
+                Mutability::Unknown
+            } else {
+                acc.delegate.map_or(Mutability::Unknown, |d| d.mutability)
+            };
+        let nullability = if acc.nullable && !exits {
+            Nullability::Nullable
+        } else if acc.unknown || acc.nullable || body.has_error() {
+            Nullability::Unknown
+        } else if acc.delegate.map_or(acc.direct_not_null, |d| d.not_null) {
+            Nullability::NotNull
+        } else {
+            Nullability::Unknown
+        };
+        Ok((nullability, mutability))
     }
 }
 
@@ -161,10 +214,10 @@ impl<'t> Flow<'_, '_, 't> {
                 Remember(stmt, local) => {
                     // The light-tree visitor drops nullable evidence on local
                     // reads in parameterized methods, not on a direct null return.
-                    let value = match result {
-                        Some(Nullable) if !self.doc.db.symbol(self.id).params.is_empty() => Unknown,
-                        value => value.unwrap_or(Unknown),
-                    };
+                    let mut value = result.unwrap_or(UNKNOWN);
+                    if !self.doc.db.symbol(self.id).params.is_empty() {
+                        value = value.drop_nullable();
+                    }
                     self.before.insert((stmt, local.declaration), value);
                     result = Some(value);
                 }
@@ -175,10 +228,10 @@ impl<'t> Flow<'_, '_, 't> {
                     }
                 }
                 NextArm(right) => {
-                    self.work.push(Merge(result.unwrap_or(Unknown)));
+                    self.work.push(Merge(result.unwrap_or(UNKNOWN)));
                     self.work.push(Expression(right));
                 }
-                Merge(left) => result = Some(left.merge(result.unwrap_or(Unknown))),
+                Merge(left) => result = Some(left.merge(result.unwrap_or(UNKNOWN))),
                 Else(stmt, local) => {
                     self.work.push(JoinIf(stmt, local, result));
                     self.work.push(branch(stmt, "alternative", local));
@@ -188,13 +241,13 @@ impl<'t> Flow<'_, '_, 't> {
                 }
             }
         }
-        Ok(result.unwrap_or(Unknown))
+        Ok(result.unwrap_or(UNKNOWN))
     }
 
     fn expression(&mut self, expr: Node<'t>) -> Result<()> {
         use Task::*;
         let task = match expr.kind() {
-            "null_literal" => Value(Some(Nullable)),
+            "null_literal" => Value(Some(NULLABLE)),
             "object_creation_expression"
             | "array_creation_expression"
             | "lambda_expression"
@@ -210,7 +263,7 @@ impl<'t> Flow<'_, '_, 't> {
             | "character_literal"
             | "true"
             | "false"
-            | "binary_expression" => Value(Some(NotNull)),
+            | "binary_expression" => Value(Some(NOT_NULL)),
             "identifier" => self.read(expr)?,
             "ternary_expression" => {
                 match (
@@ -221,21 +274,24 @@ impl<'t> Flow<'_, '_, 't> {
                         self.work.push(NextArm(b));
                         Expression(a)
                     }
-                    _ => Value(Some(Unknown)),
+                    _ => Value(Some(UNKNOWN)),
                 }
             }
             "method_invocation" => {
-                let nonnull = self
+                let call = self
                     .doc
-                    .call_info(self.id, self.text, self.tree, expr, self.visited)?
-                    .return_not_null;
-                let method = expr.child_by_field_name("name");
-                Value(Some(match method {
-                    Some(name) if nonnull => Delegate(&self.text[name.byte_range()]),
-                    _ => Unknown,
-                }))
+                    .call_info(self.id, self.text, self.tree, expr, self.visited)?;
+                let value = expr.child_by_field_name("name").map(|name| Returned {
+                    delegate: Some(Delegate {
+                        name: &self.text[name.byte_range()],
+                        not_null: call.return_not_null,
+                        mutability: call.mutability,
+                    }),
+                    ..TOP
+                });
+                Value(Some(value.unwrap_or(UNKNOWN)))
             }
-            _ => Value(Some(Unknown)),
+            _ => Value(Some(UNKNOWN)),
         };
         self.work.push(task);
         Ok(())
@@ -248,7 +304,7 @@ impl<'t> Flow<'_, '_, 't> {
             .db
             .local_definition(self.id, expr.start_byte() as u32, name)
         else {
-            return Ok(Task::Value(Some(Unknown)));
+            return Ok(Task::Value(Some(UNKNOWN)));
         };
         let local = Local {
             name,
@@ -265,7 +321,7 @@ impl<'t> Flow<'_, '_, 't> {
                         && let Some(cond) = parent.child_by_field_name("condition")
                         && self.guards(cond, local, negated)?
                     {
-                        return Ok(Task::Value(Some(NotNull)));
+                        return Ok(Task::Value(Some(NOT_NULL)));
                     }
                 }
                 "parenthesized_expression" | "cast_expression" | "assignment_expression" => {}
@@ -273,13 +329,13 @@ impl<'t> Flow<'_, '_, 't> {
             }
             expr = parent;
         }
-        Ok(Task::Value(Some(Unknown)))
+        Ok(Task::Value(Some(UNKNOWN)))
     }
 
     fn previous(&mut self, stmt: Node<'t>, local: Local<'t>, climb: bool) -> Result<()> {
         use Task::*;
         let Some(parent) = stmt.parent() else {
-            self.work.push(Value(Some(Unknown)));
+            self.work.push(Value(Some(UNKNOWN)));
             return Ok(());
         };
         let task = match parent.kind() {
@@ -302,9 +358,9 @@ impl<'t> Flow<'_, '_, 't> {
                     && parent.kind() != "synchronized_statement"
                     && self.guards(cond, local, negated)?
                 {
-                    Value(Some(NotNull))
+                    Value(Some(NOT_NULL))
                 } else if parent.kind() == "while_statement" {
-                    Value(Some(Unknown))
+                    Value(Some(UNKNOWN))
                 } else if let Some(cond) = condition
                     && let Some(effect) = self.effect(cond, local)?
                 {
@@ -313,7 +369,7 @@ impl<'t> Flow<'_, '_, 't> {
                     Before(parent, local)
                 }
             }
-            _ => Value(Some(Unknown)),
+            _ => Value(Some(UNKNOWN)),
         };
         self.work.push(task);
         Ok(())
@@ -340,7 +396,7 @@ impl<'t> Flow<'_, '_, 't> {
                         .child_by_field_name("name")
                         .is_some_and(|n| n.start_byte() == local.declaration)
                     {
-                        result = init.map_or(Value(Some(Unknown)), Expression);
+                        result = init.map_or(Value(Some(UNKNOWN)), Expression);
                         break;
                     }
                     if let Some(init) = init
@@ -364,7 +420,7 @@ impl<'t> Flow<'_, '_, 't> {
                 self.work.push(Else(stmt, local));
                 branch(stmt, "consequence", local)
             }
-            _ => Value(self.effects(stmt, local)?.write.then_some(Unknown)),
+            _ => Value(self.effects(stmt, local)?.write.then_some(UNKNOWN)),
         };
         self.work.push(task);
         Ok(())
@@ -382,12 +438,12 @@ impl<'t> Flow<'_, '_, 't> {
         if let Some(condition) = stmt.child_by_field_name("condition") {
             if then_exits && !else_exits {
                 if right.is_none() && self.guards(condition, local, true)? {
-                    right = Some(NotNull);
+                    right = Some(NOT_NULL);
                 }
                 left = right;
             } else if else_exits && !then_exits {
                 if left.is_none() && self.guards(condition, local, false)? {
-                    left = Some(NotNull);
+                    left = Some(NOT_NULL);
                 }
                 right = left;
             }
@@ -397,7 +453,7 @@ impl<'t> Flow<'_, '_, 't> {
                 for (value, negated) in [(&mut left, false), (&mut right, true)] {
                     if value.is_none() {
                         *value = if !effect.write && self.null_check(condition, local, negated) {
-                            Some(NotNull)
+                            Some(NOT_NULL)
                         } else {
                             default
                         };
@@ -407,7 +463,7 @@ impl<'t> Flow<'_, '_, 't> {
         }
         Ok(match (left, right) {
             (Some(a), Some(b)) => Some(a.merge(b)),
-            _ => self.effects(stmt, local)?.write.then_some(Unknown),
+            _ => self.effects(stmt, local)?.write.then_some(UNKNOWN),
         })
     }
 
@@ -417,9 +473,9 @@ impl<'t> Flow<'_, '_, 't> {
         {
             return Ok(Some(if operator(expr) == Some("=") {
                 expr.child_by_field_name("right")
-                    .map_or(Task::Value(Some(Unknown)), Task::Expression)
+                    .map_or(Task::Value(Some(UNKNOWN)), Task::Expression)
             } else {
-                Task::Value(Some(NotNull))
+                Task::Value(Some(NOT_NULL))
             }));
         }
         let effect = self.effects(expr, local)?;
@@ -532,9 +588,9 @@ struct Effects {
 impl Effects {
     fn evidence(&self) -> Evidence<'static> {
         if self.write {
-            Some(Unknown)
+            Some(UNKNOWN)
         } else {
-            self.dereference.then_some(NotNull)
+            self.dereference.then_some(NOT_NULL)
         }
     }
 }

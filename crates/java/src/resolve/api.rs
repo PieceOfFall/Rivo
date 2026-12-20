@@ -116,6 +116,27 @@ impl Resolver<'_> {
     /// Return the original declaring type and formal parameters, without
     /// replacing declaration variables by the caller's actual type arguments.
     pub fn api_method(&mut self, id: RefId, sdk: Option<u16>) -> Option<ApiMethod> {
+        self.select_declaration(id, sdk, declaration)
+    }
+
+    /// Project a fact on the original signature before any call-site
+    /// substitution. This uses the very same overload as navigation.
+    pub(crate) fn api_method_with<T: PartialEq>(
+        &mut self,
+        id: RefId,
+        fact: impl Fn(&rivo_java_se::generics::Signature) -> T + Copy,
+    ) -> Option<(ApiMethod, T)> {
+        self.select_declaration(id, None, |owner, method| {
+            Some((declaration(owner, method)?, fact(method.signature()?)))
+        })
+    }
+
+    fn select_declaration<T: PartialEq>(
+        &mut self,
+        id: RefId,
+        sdk: Option<u16>,
+        select: impl Fn(&str, &Method) -> Option<T> + Copy,
+    ) -> Option<T> {
         let r = self.db.reference(id);
         let release = self.db.release(id.file).or(sdk);
         let (mut receiver, name, statics) = match r.kind {
@@ -183,20 +204,13 @@ impl Resolver<'_> {
                 }),
                 _ => false,
             };
-            let direct = self.select_api(
-                release,
-                &receiver,
-                name,
-                &args,
-                Some(qualifier),
-                declaration,
-            );
+            let direct = self.select_api(release, &receiver, name, &args, Some(qualifier), select);
             if !qualifier {
                 return direct;
             }
             let bound = args.split_first().and_then(|(head, tail)| {
                 self.conversion_at(head, &receiver, release)?;
-                self.select_api(release, &receiver, name, tail, Some(false), declaration)
+                self.select_api(release, &receiver, name, tail, Some(false), select)
             });
             return match (direct, bound) {
                 (Some(_), Some(_)) => None,
@@ -210,7 +224,7 @@ impl Resolver<'_> {
             name,
             PlatformArguments::invocation(id.file, r, &args),
             statics,
-            |view, index| declaration(&view.name, &view.decl.declarations[index]),
+            |view, index| select(&view.name, &view.decl.declarations[index]),
         )
     }
 

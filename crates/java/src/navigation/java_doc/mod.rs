@@ -362,6 +362,12 @@ impl Doc<'_> {
                     self.inferred_ann("org.jetbrains.annotations.Nullable", "Nullable", None)
                 ));
             }
+            if let Some(name) = inferred_info.mutability.annotation() {
+                text.push_str(&format!(
+                    "{}{NBSP}\n",
+                    self.inferred_ann(&format!("org.jetbrains.annotations.{name}"), name, None)
+                ));
+            }
             if !flags.is_empty() {
                 text.push_str(&flags);
                 text.push(NBSP);
