@@ -64,3 +64,11 @@ cargo build --release --bin rivo --locked
 [Java 解析器](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-syntax/src/com/intellij/java/syntax/parser/PrattExpressionParser.kt#L57-L64)把相等比较交给[同一运算符的连续解析](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-syntax/src/com/intellij/java/syntax/parser/PrattExpressionParser.kt#L880-L906)。当相邻运算符相同时，三个或更多操作数属于一个 PSI 节点。[ComparisonUtils.isEqualityComparison](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/ComparisonUtils.java#L83-L89)按节点和运算符判断，不限制操作数个数。[ExpectedTypeUtils](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/ExpectedTypeUtils.java#L212-L269) 先要求各操作数有已知的类型。相等比较只对前两个操作数考虑数值提升，此后操作数只可能有布尔期望类型。关系运算符另有限制，必须正好有两个操作数。
 
 [Expected.java](../../tests/fixtures/inspections/numeric/Expected.java) 里的 `0xffffffff == wide == a` 和 `wide != SOURCE != a != b` 首先将 int 与 long 比较。Rivo 原先在最外层读取左右节点，左边已经是布尔值，丢失了第一次数值提升。用例同时覆盖 int 对 int、显式转换、混用两种相等运算符和带括号的比较。以上为同构建源码推导，尚待 IDEA 录制和原生测试。
+
+### 位运算分组的遍历成本
+
+[IDEA 的位运算访问者](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/bitwise/PointlessBitwiseExpressionInspection.java#L262-L296) 按一个 PSI 节点检查整组操作数。Rivo 需要把 tree-sitter 中同符号的左结合链还原成这一组。原实现逐个节点调用 `parent()` 来排除非根节点。[tree-sitter 0.26.13 的 ts_node_parent](https://github.com/tree-sitter/tree-sitter/blob/v0.26.13/lib/src/node.c#L547-L560) 每次从树根寻找目标节点。
+
+[文件检查](../../crates/inspect/src/source.rs)现在只向直接左孩子传递位运算符。子节点与传入的运算符相同就不再启动一次位运算检查，但仍传递自己的运算符。右操作数、不同的运算符、括号都会形成独立分组。其他检查继续访问全部节点。[Bitwise.java](../../tests/fixtures/inspections/numeric/Bitwise.java) 同时检验位置、次数和替换文本。
+
+单独考虑 `x` 后接 2,048 个 ` | 0` 的左结合链。旧分组判定有 2,048 次父节点查询，仅二元祖先就需要经过 2,096,128 次。新分组判定在各节点读取一次左孩子，共 2,048 次，位运算检查入口仍为 1 个。独立模型按语法树比较了 252 份可直接解析的 Java 输入和 9,317 个生成的混合表达式，访问顺序和分组入口一致。该比较只覆盖分组判定。额外的栈字段、普通文件开销、实际耗时和最终响应还需原生回放。

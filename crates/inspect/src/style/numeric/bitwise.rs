@@ -186,11 +186,11 @@ pub(in crate::style) fn bitwise(
     r: &mut Resolver<'_>,
     classpath: &CheckClasspath,
     file: u32,
-    node: Node<'_>,
+    (node, op): (Node<'_>, Operator),
     text: &str,
     tree: &Tree,
 ) -> Result<()> {
-    let Some(group) = Group::from_root(node, report.budget)? else {
+    let Some(group) = Group::from_root(node, op, report.budget)? else {
         return Ok(());
     };
     let mut cx = Context { r, file, text };

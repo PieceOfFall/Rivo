@@ -20,17 +20,9 @@ pub(super) struct Group<'t> {
 }
 
 impl<'t> Group<'t> {
-    pub fn from_root(node: Node<'t>, budget: &Budget) -> Result<Option<Self>> {
-        let Some(op) = Operator::for_node(node) else {
-            return Ok(None);
-        };
-        if !matches!(
-            op,
-            Operator::And | Operator::Or | Operator::Xor | Operator::Left
-                | Operator::Right | Operator::UnsignedRight
-        ) || node.has_error()
-            || node.parent().is_some_and(|p| same_operation(node, p))
-        {
+    // The shared walk emits one root per sequence of equal bitwise tokens.
+    pub fn from_root(node: Node<'t>, op: Operator, budget: &Budget) -> Result<Option<Self>> {
+        if node.has_error() {
             return Ok(None);
         }
         let mut items = Vec::new();
