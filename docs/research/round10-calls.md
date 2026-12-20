@@ -41,3 +41,11 @@ Java 类型转换已失败、且至少一侧有可识别声明时按上界不满
 用 REA 和同一安装的反编译器核对 MethodReferenceResolver、PsiMethodReferenceExpressionImpl 和 LambdaUtil。解析器先取目标函数式接口，解析泛型替换、接口方法的签名和结果类型，再按限定符种类处理接收者和候选。LambdaUtil 从声明、赋值左侧、强制转换、实参位置、返回语句和上层 lambda 等位置推导这个接口。接口自身可以来自编译依赖，绑定前不能要求已经能读到它的单抽象方法。
 
 同样的源码在 IDEA 上固定了 8 个请求。7 个有效上下文及 1 个非函数式目标的反例从 1/8 提升至 8/8。新实现复用解析器的目标类型推断，收集接口及描述符依赖，遇到嵌套目标先询问外层声明。保留原来对 fetch(String)、decode(int) 三次、decode(String) 一次的断言，并补充 [上下文对照](../../crates/engine/tests/analysis/dependency_checks/hierarchy.rs)。
+
+## 方法句柄的入向引用
+
+对 Guava 第 185 项和 Commons Lang 第 189、193 项分别展开至 1000 个子节点，单进程连续三次输出逐字一致。JDK 21 的 ObjectMethods 在静态初始化中给 Object 的三个实例方法创建句柄，调用树以该类为引用者。CallerMethodsTreeStructure 排除 Javadoc 引用，因而同一文件顶部的链接不应计入。对同版本 JavaReflectionReferenceContributor、JavaLangInvokeHandleReference、JavaReflectionReferenceUtil、CallerMethodsTreeStructure、JavaCallReferenceProcessor 以及 KotlinCallReferenceProcessor 和 KotlinCallerTreeStructure 的字节码复核发现，方法句柄名称是字面量引用。Java 处理器会继续交给扩展处理器，后者可以按成员或其包含类记录调用方。
+
+Java 插件要求工厂属于 java.lang.invoke.MethodHandles.Lookup，方法名来自第二个实参。findVirtual 和 findSpecial 查实例方法，findStatic 查静态方法。按类及其继承成员查找同名候选后，只有多个候选时才尝试从 MethodType 还原包含返回类型的完整签名。有签名却没有匹配项时解析失败。签名不可知时保留候选顺序的第一项，这个行为必须限制在只读兼容查询里。静态信息不够时不能据此做改写。
+
+[独立工程](../../tests/fixtures/navigation/call-handles/handles/Samples.java) 的 10 项请求只有两个出向查询和一个私有成员的反例匹配。基础类和子类的入向查询都返回九个引用方。对子类的查询中，直接以子类为目标的查找同时被方法及其最深父声明命中，计作两次。字符串常量、静态性相反和返回类型不匹配的重载均无引用。

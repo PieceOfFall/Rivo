@@ -6,6 +6,7 @@ mod chains;
 mod constructors;
 mod depth;
 mod dispatch;
+mod handles;
 mod identity;
 mod inference;
 mod patterns;
