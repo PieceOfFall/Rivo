@@ -427,3 +427,45 @@ fn file_words_are_generation_scoped_and_cancellable() -> Result<()> {
     assert!(!Arc::ptr_eq(&next,&index.word_index(&budget)?));
     Ok(())
 }
+
+#[test]
+fn final_literal_candidates_follow_reference_only_edits_and_cancellation() -> Result<()> {
+    use rivo_java::{Resolver, Snapshot};
+
+    let dir = tempfile::tempdir()?;
+    let defs = "package p; public interface Flags { int MASK = 0xffffffff; }";
+    let before = "package p; class Read { long f(int value) { return value; } }";
+    let after = "package p; class Read { long f(int MASK) { return Flags.MASK; } }";
+    fs::write(dir.path().join("Flags.java"), defs)?;
+    fs::write(dir.path().join("Read.java"), before)?;
+    let budget = Budget::seconds(10);
+    let index = Index::new(Project::open(dir.path())?);
+    let first = index.snapshot(&budget)?;
+    let file = first.file("Read.java")?;
+    let check = |db: &Snapshot, count: usize| -> Result<()> {
+        let mut resolver = Resolver::new(db);
+        let cancelled = Budget::seconds(10);
+        cancelled.cancel.cancel();
+        assert!(resolver.negative_hex_references(file, &cancelled).is_err());
+        let sites = resolver.negative_hex_references(file, &budget)?;
+        assert_eq!(sites.len(), count);
+        for &site in &sites {
+            assert_eq!(site.file, file);
+            assert_eq!(db.reference(site).name.as_str(), "MASK");
+        }
+        assert!(resolver.negative_hex_references(file, &cancelled).is_err());
+        assert_eq!(resolver.negative_hex_references(file, &budget)?, sites);
+        Ok(())
+    };
+
+    // Only the consumer changes. The first snapshot has no postings for MASK.
+    check(&first, 0)?;
+    let second = first.overlay([(file, after)], &budget)?;
+    check(&second, 1)?;
+    let shadowed = after.replace("Flags.MASK", "MASK");
+    let third = second.overlay([(file, shadowed.as_str())], &budget)?;
+    check(&third, 0)?;
+    check(&second, 1)?;
+    check(&first, 0)?;
+    Ok(())
+}
