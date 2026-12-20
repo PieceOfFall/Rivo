@@ -83,7 +83,8 @@ impl Doc<'_> {
                 self.infer_symbol(callee, &inner, None, inference)?
             };
             return Ok(CallInfo {
-                return_not_null: info.return_not_null || super::is_primitive_type(&sym.ty),
+                return_not_null: info.effective_return_not_null
+                    || super::is_primitive_type(&sym.ty),
                 contract: info.contract,
                 mutation: info.mutation,
                 recursive: false,

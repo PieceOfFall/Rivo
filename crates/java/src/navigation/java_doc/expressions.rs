@@ -9,7 +9,10 @@ use calls::Inference;
 use mutation::Mutation;
 
 use super::Doc;
-use crate::SymbolId;
+use crate::{
+    SymbolId,
+    annotations::{self, NullDefault},
+};
 use anyhow::{Context, Result};
 use rivo_syntax::{Kind, Lang};
 use std::collections::{HashSet, VecDeque};
@@ -21,6 +24,7 @@ pub(super) struct InferredAnnotations {
     mutation: Mutation,
     pub return_not_null: bool,
     pub return_nullable: bool,
+    effective_return_not_null: bool,
     pub not_null_params: Vec<bool>,
 }
 
@@ -168,16 +172,6 @@ fn is_primitive_type(ty: &str) -> bool {
     )
 }
 
-fn has_explicit_nullability(annotations: &[rivo_syntax::Annotation]) -> bool {
-    annotations.iter().any(|ann| {
-        let simple = ann.name.rsplit('.').next().unwrap_or(&ann.name);
-        matches!(
-            simple,
-            "NotNull" | "Nullable" | "Nonnull" | "NonNull" | "CheckForNull" | "NullableDecl"
-        )
-    })
-}
-
 fn has_explicit_contract(annotations: &[rivo_syntax::Annotation]) -> bool {
     annotations.iter().any(|ann| {
         let simple = ann.name.rsplit('.').next().unwrap_or(&ann.name);
@@ -235,6 +229,71 @@ impl Doc<'_> {
         self.infer_symbol(self.id, self.text, None, &mut visited)
     }
 
+    fn explicit_nullability(
+        &self,
+        id: SymbolId,
+        attrs: &[rivo_syntax::Annotation],
+        at: rivo_syntax::Span,
+        default: Option<NullDefault>,
+        parameter: bool,
+    ) -> Option<Nullability> {
+        use Nullability::*;
+        let outer = self
+            .db
+            .unit(id.file)
+            .type_annotations(at)
+            .into_iter()
+            .flat_map(|ty| ty.explicit.iter())
+            .filter_map(|(depth, a)| (*depth == 0).then_some(a));
+        let mut explicit = None;
+        for attr in attrs.iter().chain(outer) {
+            if !matches!(
+                annotations::short(&attr.name),
+                "NotNull"
+                    | "Nullable"
+                    | "NonNull"
+                    | "Nonnull"
+                    | "CheckForNull"
+                    | "NullableDecl"
+                    | "NullnessUnspecified"
+            ) {
+                continue;
+            }
+            let fqn = self
+                .resolver
+                .annotation_fqn(id.file, Some(id.local), &attr.name, &|n| {
+                    (self.annotation_style)(n).is_some()
+                });
+            let Some(fqn) = fqn else { continue };
+            let value = match fqn.as_str() {
+                "org.jspecify.annotations.Nullable"
+                | "org.jetbrains.annotations.Nullable"
+                | "org.springframework.lang.Nullable"
+                | "javax.annotation.Nullable"
+                | "javax.annotation.CheckForNull"
+                | "jakarta.annotation.Nullable"
+                | "org.checkerframework.checker.nullness.qual.Nullable"
+                | "org.checkerframework.checker.nullness.compatqual.NullableDecl" => Nullable,
+                "org.jspecify.annotations.NonNull"
+                | "org.jetbrains.annotations.NotNull"
+                | "org.springframework.lang.NonNull"
+                | "javax.annotation.Nonnull"
+                | "jakarta.annotation.Nonnull"
+                | "org.checkerframework.checker.nullness.qual.NonNull" => NotNull,
+                "org.jspecify.annotations.NullnessUnspecified" => Unknown,
+                _ => continue,
+            };
+            if explicit.is_some_and(|prev| prev != value) {
+                return None;
+            }
+            explicit = Some(value);
+        }
+        explicit.or_else(|| match default? {
+            NullDefault::Unmarked => Some(Unknown),
+            d => d.non_null_name(parameter).map(|_| NotNull),
+        })
+    }
+
     fn inference_mode(&self, id: SymbolId) -> InferenceMode {
         let sym = self.db.symbol(id);
         if sym.kind != Kind::Method || sym.has_flag("abstract") || sym.has_flag("native") {
@@ -265,12 +324,25 @@ impl Doc<'_> {
     ) -> Result<InferredAnnotations> {
         let mode = self.inference_mode(id);
         let sym = self.db.symbol(id);
+        let default = self
+            .resolver
+            .null_default(id, &|n| (self.annotation_style)(n).is_some());
+        let ret_is_prim = sym.ty.is_empty() || is_primitive_type(&sym.ty);
+        let explicit_ret = if ret_is_prim {
+            None
+        } else {
+            self.explicit_nullability(id, &sym.annotations, sym.at, default, false)
+        };
+        let declared = InferredAnnotations {
+            effective_return_not_null: explicit_ret == Some(Nullability::NotNull),
+            ..Default::default()
+        };
         if mode == InferenceMode::Disabled
             || (mode == InferenceMode::Parameters && sym.params.is_empty())
             || visited.active.len() >= 8
             || !visited.active.insert(id)
         {
-            return Ok(InferredAnnotations::default());
+            return Ok(declared);
         }
         let owned_tree;
         let tree = match parsed_tree {
@@ -290,21 +362,32 @@ impl Doc<'_> {
             .filter(|n| !n.has_error())
         else {
             visited.active.remove(&id);
-            return Ok(InferredAnnotations::default());
+            return Ok(declared);
         };
 
         let unit = self.db.unit(id.file);
-        let param_names: Vec<Option<&str>> = sym
+        let param_defaults: Vec<_> = sym
             .params
             .iter()
             .map(|p| {
-                let anns = unit.parameter_annotations(p);
-                if is_primitive_type(&p.ty) || has_explicit_nullability(anns) {
-                    None
+                if is_primitive_type(&p.ty) {
+                    Some(Nullability::Unknown)
                 } else {
-                    Some(p.name.as_str())
+                    self.explicit_nullability(
+                        id,
+                        unit.parameter_annotations(p),
+                        p.at,
+                        default,
+                        true,
+                    )
                 }
             })
+            .collect();
+        let param_names: Vec<_> = sym
+            .params
+            .iter()
+            .zip(&param_defaults)
+            .map(|(p, declared)| declared.is_none().then_some(p.name.as_str()))
             .collect();
         let not_null_params = infer_not_null_parameters(text, &param_names, body);
 
@@ -325,16 +408,14 @@ impl Doc<'_> {
                     Mutation::Unknown
                 },
                 not_null_params,
-                ..Default::default()
+                ..declared
             });
         }
 
-        let explicit_ret_null = has_explicit_nullability(&sym.annotations);
-        let ret_is_prim = sym.ty.is_empty() || is_primitive_type(&sym.ty);
-        let mut ret_nullability = if ret_is_prim || explicit_ret_null {
-            Nullability::Unknown
-        } else {
-            self.infer_return_nullability(id, text, tree, body, visited)?
+        let mut ret_nullability = match explicit_ret {
+            Some(value) => value,
+            None if ret_is_prim => Nullability::Unknown,
+            None => self.infer_return_nullability(id, text, tree, body, visited)?,
         };
 
         let is_object_equals = sym.name == "equals"
@@ -351,7 +432,16 @@ impl Doc<'_> {
                     ret: RetVal::False,
                 });
             }
-            post_process_contracts(raw, ret_is_prim, ret_nullability, &not_null_params)
+            // Hidden inferred annotations and effective type constraints serve
+            // different purposes. Contracts use the latter, including defaults.
+            let effective: Vec<bool> = param_defaults
+                .iter()
+                .zip(&not_null_params)
+                .map(|(declared, &inferred)| {
+                    declared.map_or(inferred, |v| v == Nullability::NotNull)
+                })
+                .collect();
+            post_process_contracts(raw, ret_is_prim, ret_nullability, &effective)
         };
         let mutation = if has_explicit_contract(&sym.annotations) {
             Mutation::Unknown
@@ -377,8 +467,9 @@ impl Doc<'_> {
         Ok(InferredAnnotations {
             contract,
             mutation,
-            return_not_null: !explicit_ret_null && ret_nullability == Nullability::NotNull,
-            return_nullable: !explicit_ret_null && ret_nullability == Nullability::Nullable,
+            effective_return_not_null: ret_nullability == Nullability::NotNull,
+            return_not_null: explicit_ret.is_none() && ret_nullability == Nullability::NotNull,
+            return_nullable: explicit_ret.is_none() && ret_nullability == Nullability::Nullable,
             not_null_params,
         })
     }

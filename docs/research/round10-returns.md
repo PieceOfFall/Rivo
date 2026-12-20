@@ -61,3 +61,20 @@ IU-263.8311.190 使用 jspecify 1.0.0。通过 REA 提取同一安装的 Nullabl
 - [DefaultInferredAnnotationProvider](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/intellij/codeInsight/DefaultInferredAnnotationProvider.java#L163-L203) 在已有显式空值信息时隐藏额外推断的注解。[JavaSourceInference](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/intellij/codeInspection/dataFlow/inference/JavaSourceInference.java#L101-L130) 仍需把有效的约束用于契约过滤。
 
 47e4eeb 的两个符号回归用例失败，已有 8 项通过。另录 7 组各含 get_file_problems、lint_files 和 get_symbol_info 的独立用例，12/21 完全一致。注释和同名用户注解各多报一次 NullableProblems，全限定名漏报一次。原检查在整包文件文本内匹配短名称，文档推断只看声明本身。测试同时覆盖描述符单独修改、父包隔离、相反注解和方法覆盖。测试用的注解声明只保留有关的目标类型，IDEA 录制使用原始 JAR。
+
+解析后将声明直接携带的注解保存在语法单元中，缓存格式升级为 v59。快照按源目录保留描述文件编号，读取注解时使用当前单元。单独修改包或模块描述文件也能刷新结果。跨源根按 IDEA 模块、相对路径和 packagePrefix 对应。短名通过已有类型解析顺序查询，只有类可解析时使用导入，直接写的全限定名即使没有依赖也保留。文档显示的注解和用于委托、契约过滤的有效空值约束单独处理。
+
+复测使用相同的 IDEA、JDK、源根和原始请求，完整比较每个结构化响应。
+
+| 分组 | 修复前 | 修复后 |
+| --- | ---: | ---: |
+| 已有返回值、变更、委托与分支 | 63/63 | 63/63 |
+| 五种作用域与纯度 | 70/108 | 108/108 |
+| Defaults 方法 | 0/13 | 13/13 |
+| 7 组包与覆盖 | 12/21 | 20/21 |
+| 其他源根、模块默认值、缺少依赖 | 未跑 | 54/54 |
+| 有 packagePrefix 的双模块 | 未跑 | 10/10 |
+
+最后一处差异出现在全限定名的 get_file_problems，IDEA 首轮先给出第 3 行，Rivo 先给出第 5 行。另起同版 IDEA，连续 8 轮检查短名、全限定名两份源码并核对 lint_files。全限定名首轮仍是第 3 行在前，随后 7 轮均为第 5 行在前。32 次响应中 31 次完全一致，64 条诊断内容全部相同。保留原始差异，不重排输出。
+
+公开 stdio 用例共 13 项通过。6 个真实项目的 get_symbol_info 以首次录制为准，从 255/293 增至 261/293。Guava 从 44/60 增至 50/60，4 项结果发生变化但仍不相同。其余 5 个项目的精确匹配数保持不变。没有原本相同的请求变成不同。

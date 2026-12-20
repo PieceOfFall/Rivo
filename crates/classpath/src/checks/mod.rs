@@ -67,20 +67,7 @@ impl CheckClasspath {
     pub fn module_descriptor(&self, db: &Snapshot, file: u32) -> Option<u32> {
         let path = Path::new(db.path(file));
         let module = self.model().module_for(path)?;
-        let roots = if module.is_test_path(path) {
-            &module.tests
-        } else {
-            &module.sources
-        };
-        let mut candidates = roots.iter().filter_map(|root| {
-            let path = match root.as_str() {
-                "" | "." => "module-info.java".to_owned(),
-                _ => format!("{}/module-info.java", root.trim_end_matches('/')),
-            };
-            db.file(&path).ok()
-        });
-        let first = candidates.next()?;
-        candidates.all(|id| id == first).then_some(first)
+        db.module_descriptor_in(module, path)
     }
 
     /// A library ABI attached to the snapshot is outside module content,

@@ -4,7 +4,7 @@ use crate::{Collector, Severity, flow::children, source::unparen};
 use anyhow::Result;
 use rivo_classpath::CheckClasspath;
 use rivo_java::{Resolver, SymbolId, annotations};
-use rivo_syntax::{Annotation, Kind, Symbol, Unit};
+use rivo_syntax::{Annotation, Kind, Unit};
 use std::collections::HashMap;
 use tree_sitter::Node;
 
@@ -86,26 +86,6 @@ fn has_any_nullability(unit: &Unit, attrs: &[Annotation], at: rivo_syntax::Span)
         .any(|a| declared(unit, a).is_some())
 }
 
-fn is_null_unmarked(unit: &Unit, sym: &Symbol) -> bool {
-    sym.annotations
-        .iter()
-        .any(|a| annotations::imported(unit, &a.name) == "org.jspecify.annotations.NullUnmarked")
-}
-
-fn container_non_null_on_symbol(unit: &Unit, sym: &Symbol) -> Option<String> {
-    for attr in &sym.annotations {
-        match annotations::imported(unit, &attr.name) {
-            "org.jspecify.annotations.NullMarked" => return Some("NullMarked".into()),
-            "org.springframework.lang.NonNullApi" => return Some("NonNullApi".into()),
-            "javax.annotation.ParametersAreNonnullByDefault" => {
-                return Some("ParametersAreNonnullByDefault".into());
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
 fn is_primitive_or_void(ty: &str) -> bool {
     matches!(
         ty.trim(),
@@ -133,7 +113,7 @@ pub(super) fn check_overrides(
     }
     let db = r.db;
     let unit = db.unit(file);
-    let mut pkg_cache: HashMap<String, Option<String>> = HashMap::new();
+    let mut pkg_cache: HashMap<u32, Option<String>> = HashMap::new();
     for (n, s) in unit.symbols.iter().enumerate() {
         if n % 32 == 0 {
             report.budget.check()?;
@@ -148,11 +128,7 @@ pub(super) fn check_overrides(
         if report.suppressed(s.at.start as usize, RULE) {
             continue;
         }
-        let Some(owner) = db.owner_type(id) else {
-            continue;
-        };
-        // Skip if this method's own enclosing type or package is already `@NullMarked`.
-        if type_container_nullability(r, classpath, report, &mut pkg_cache, owner)?.is_some() {
+        if db.owner_type(id).is_none() || report.suppressed(s.at.start as usize, RULE) {
             continue;
         }
         // Find super-methods in `db` (which includes loaded binary super-interfaces/classes).
@@ -165,6 +141,7 @@ pub(super) fn check_overrides(
         if supers.is_empty() {
             continue;
         }
+        let own_default = r.null_default(id, &|fqn| classpath.contains_class(fqn));
         // Check return type override (IDEA `isNonAnnotatedOverridingNotNull` & `isNullableOverridingNotNull`).
         if !is_primitive_or_void(&s.ty) {
             if let Some(sub_nullable) = direct_nullable_name(unit, &s.annotations, s.at) {
@@ -184,7 +161,9 @@ pub(super) fn check_overrides(
                         break;
                     }
                 }
-            } else if !has_any_nullability(unit, &s.annotations, s.at) {
+            } else if !has_any_nullability(unit, &s.annotations, s.at)
+                && !own_default.is_some_and(|d| d != annotations::NullDefault::ParametersNonNull)
+            {
                 for &sup in &supers {
                     if let Some(anno) =
                         super_method_non_null(r, classpath, report, &mut pkg_cache, sup)?
@@ -203,6 +182,9 @@ pub(super) fn check_overrides(
         }
         // Check parameter overrides (IDEA `findNotNullSuperForNonAnnotatedParameter`:
         // respects inferred `@NotNull` on the overriding parameter via `hasNullability`!).
+        if own_default.is_some() {
+            continue;
+        }
         let body =
             crate::declarations::declaration(root, s).and_then(|d| d.child_by_field_name("body"));
         for (idx, param) in s.params.iter().enumerate() {
@@ -235,68 +217,44 @@ pub(super) fn check_overrides(
     Ok(())
 }
 
-fn type_container_nullability(
+fn container_non_null(
     r: &Resolver<'_>,
     classpath: &CheckClasspath,
     report: &Collector<'_>,
-    pkg_cache: &mut HashMap<String, Option<String>>,
-    type_id: SymbolId,
+    pkg_cache: &mut HashMap<u32, Option<String>>,
+    id: SymbolId,
+    parameter: bool,
 ) -> Result<Option<String>> {
-    let db = r.db;
-    let unit = db.unit(type_id.file);
-    let sym = db.symbol(type_id);
-    if is_null_unmarked(unit, sym) {
+    if let Some(default) = r.null_default(id, &|fqn| classpath.contains_class(fqn)) {
+        return Ok(default.non_null_name(parameter).map(str::to_owned));
+    }
+    // A source declaration cannot acquire the defaults of an unrelated
+    // dependency that happens to export the same package.
+    if r.db.unit(id.file).binary_version.is_none() {
         return Ok(None);
     }
-    if let Some(anno) = container_non_null_on_symbol(unit, sym) {
-        return Ok(Some(anno));
-    }
-    if let Some(enclosing) = db.owner_type(type_id)
-        && let Some(anno) = type_container_nullability(r, classpath, report, pkg_cache, enclosing)?
-    {
-        return Ok(Some(anno));
-    }
-    let pkg = &unit.package;
-    if pkg.is_empty() {
+    let Some(owner) = r.db.owner_type(id) else {
         return Ok(None);
+    };
+    if let std::collections::hash_map::Entry::Vacant(e) = pkg_cache.entry(id.file) {
+        e.insert(classpath.package_nullability(&r.db.fqn(owner), report.budget)?);
     }
-    if let Some(cached) = pkg_cache.get(pkg) {
-        return Ok(cached.clone());
-    }
-    // Check both compiled `package-info.class` and project source `package-info.java`.
-    let fqn = db.fqn(type_id);
-    let mut found = classpath.package_nullability(&fqn, report.budget)?;
-    if found.is_none() {
-        for f in &db.files {
-            if f.unit.package == *pkg
-                && f.path.ends_with("/package-info.java")
-                && let Ok(src) = f.checked_text(report.project)
-            {
-                if src.contains("@NullMarked") {
-                    found = Some("NullMarked".into());
-                    break;
-                } else if src.contains("@NonNullApi") {
-                    found = Some("NonNullApi".into());
-                    break;
-                }
-            }
-        }
-    }
-    pkg_cache.insert(pkg.clone(), found.clone());
-    Ok(found)
+    Ok(pkg_cache[&id.file]
+        .clone()
+        .filter(|name| parameter || name != "ParametersAreNonnullByDefault"))
 }
 
 fn super_method_non_null(
     r: &Resolver<'_>,
     classpath: &CheckClasspath,
     report: &Collector<'_>,
-    pkg_cache: &mut HashMap<String, Option<String>>,
+    pkg_cache: &mut HashMap<u32, Option<String>>,
     sup: SymbolId,
 ) -> Result<Option<String>> {
     let db = r.db;
     let unit = db.unit(sup.file);
     let sym = db.symbol(sup);
-    if is_primitive_or_void(&sym.ty) || is_null_unmarked(unit, sym) {
+    if is_primitive_or_void(&sym.ty) {
         return Ok(None);
     }
     if direct_nullable_name(unit, &sym.annotations, sym.at).is_some() {
@@ -305,26 +263,20 @@ fn super_method_non_null(
     if let Some(anno) = direct_non_null_name(unit, &sym.annotations, sym.at) {
         return Ok(Some(anno));
     }
-    if let Some(owner) = db.owner_type(sup) {
-        return type_container_nullability(r, classpath, report, pkg_cache, owner);
-    }
-    Ok(None)
+    container_non_null(r, classpath, report, pkg_cache, sup, false)
 }
 
 fn super_param_non_null(
     r: &Resolver<'_>,
     classpath: &CheckClasspath,
     report: &Collector<'_>,
-    pkg_cache: &mut HashMap<String, Option<String>>,
+    pkg_cache: &mut HashMap<u32, Option<String>>,
     sup: SymbolId,
     idx: usize,
 ) -> Result<Option<String>> {
     let db = r.db;
     let unit = db.unit(sup.file);
     let sym = db.symbol(sup);
-    if is_null_unmarked(unit, sym) {
-        return Ok(None);
-    }
     let Some(param) = sym.params.get(idx) else {
         return Ok(None);
     };
@@ -338,10 +290,7 @@ fn super_param_non_null(
     if let Some(anno) = direct_non_null_name(unit, p_annos, param.at) {
         return Ok(Some(anno));
     }
-    if let Some(owner) = db.owner_type(sup) {
-        return type_container_nullability(r, classpath, report, pkg_cache, owner);
-    }
-    Ok(None)
+    container_non_null(r, classpath, report, pkg_cache, sup, true)
 }
 
 /// Lightweight port of IDEA's `ParameterNullityInferenceKt` for top-level

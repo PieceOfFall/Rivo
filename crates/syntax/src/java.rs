@@ -40,6 +40,10 @@ pub(crate) fn visit<'t>(
         }
         "lambda_expression" => functional::visit(x, node, owner),
         "module_declaration" => {
+            x.unit.container_annotations = node
+                .named_children(&mut node.walk())
+                .filter_map(|n| annotation(x, n))
+                .collect();
             x.unit.module = Some(Box::new(crate::JavaModule {
                 name: field(node, "name").map_or_else(String::new, |n| qualified_name(x, n)),
                 ..Default::default()
@@ -68,6 +72,10 @@ pub(crate) fn visit<'t>(
         }
         "method_reference" if x.references => functional::reference(x, node),
         "package_declaration" => {
+            x.unit.container_annotations = node
+                .named_children(&mut node.walk())
+                .filter_map(|n| annotation(x, n))
+                .collect();
             if let Some(name) = node
                 .named_children(&mut node.walk())
                 .find(|n| matches!(n.kind(), "identifier" | "scoped_identifier"))

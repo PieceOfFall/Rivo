@@ -26,6 +26,7 @@ impl Snapshot {
             stats: self.stats.clone(),
             resolution: Default::default(),
             releases: self.releases.clone(),
+            containers: self.containers.clone(),
             paths: self.paths.clone(),
             by_name: self.by_name.clone(),
             refs: self.refs.clone(),
@@ -109,6 +110,7 @@ impl Snapshot {
         {
             let mut next = Self::build(files, stats, budget)?;
             next.releases = self.releases.clone();
+            next.containers = self.containers.clone();
             return Ok(next);
         }
         stats.incremental = true;
@@ -126,6 +128,7 @@ impl Snapshot {
                 Default::default()
             },
             releases: self.releases.clone(),
+            containers: self.containers.clone(),
             paths: self.paths.clone(),
             by_name: self.by_name.clone(),
             refs: self.refs.clone(),

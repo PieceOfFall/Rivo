@@ -301,6 +301,8 @@ pub struct Unit {
     pub lang: Lang,
     pub hash: [u8; 32],
     pub package: String,
+    /// Direct annotations on a Java package or module declaration.
+    pub container_annotations: Box<[Annotation]>,
     pub module: Option<Box<JavaModule>>,
     pub imports: Vec<Import>,
     pub symbols: Vec<Symbol>,
@@ -434,6 +436,7 @@ impl Unit {
             lang: Lang::Java,
             hash: *blake3::hash(bytes).as_bytes(),
             package,
+            container_annotations: Box::default(),
             module: None,
             symbols,
             hidden_instance_members: false,

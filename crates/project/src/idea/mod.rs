@@ -153,6 +153,14 @@ pub(crate) fn discover(
                                 m.sources.clear();
                                 m.tests.clear();
                             }
+                            if kind == "sourceFolder"
+                                && let Some(prefix) =
+                                    node.attribute("packagePrefix").filter(|p| !p.is_empty())
+                            {
+                                m.idea
+                                    .package_prefixes
+                                    .insert(slash(&source), prefix.to_owned());
+                            }
                             let roots = match ty {
                                 _ if kind == "content" => &mut m.idea.content,
                                 _ if kind == "excludeFolder" => &mut m.idea.excluded,

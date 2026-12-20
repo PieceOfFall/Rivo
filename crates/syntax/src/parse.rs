@@ -182,6 +182,7 @@ fn extract_unit(lang: Lang, source: &str, budget: &Budget, view: View) -> Result
         lang,
         hash: *blake3::hash(source.as_bytes()).as_bytes(),
         package: String::new(),
+        container_annotations: Box::default(),
         module: None,
         imports: vec![],
         hidden_instance_members: false,

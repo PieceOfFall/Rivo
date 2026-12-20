@@ -108,3 +108,6 @@ pub fn first(annotation: &Annotation, keys: &[&str]) -> Option<String> {
 pub fn named<'a>(attrs: &'a [Annotation], name: &str) -> Option<&'a Annotation> {
     attrs.iter().find(|a| short(&a.name) == name)
 }
+
+mod nullability;
+pub use nullability::NullDefault;

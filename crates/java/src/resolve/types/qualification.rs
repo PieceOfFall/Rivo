@@ -84,7 +84,8 @@ impl Resolver<'_> {
             enclosing: self.db.unit(file).enclosing_type(owner),
             inherit,
         };
-        let resolve = || self.lookup_name(scope, short);
+        let resolve =
+            || self.lookup_name(scope, short, &|name| self.catalog.is_some_and(|f| f(name)));
         // Two temporary classpaths may use the same underlying snapshot.
         if self.catalog.is_some() {
             resolve()
@@ -93,7 +94,34 @@ impl Resolver<'_> {
         }
     }
 
-    fn lookup_name(&self, scope: Scope, short: &str) -> Lookup<Option<String>> {
+    /// PsiAnnotation.getQualifiedName preserves a fully qualified spelling.
+    /// Short names require an actual declaration in this file's resolve scope,
+    /// even when the source has an explicit import.
+    pub(crate) fn annotation_fqn(
+        &self,
+        file: u32,
+        owner: Option<u32>,
+        name: &str,
+        known: &dyn Fn(&str) -> bool,
+    ) -> Option<String> {
+        if name.contains('.') {
+            return Some(name.to_owned());
+        }
+        let scope = Scope {
+            file,
+            enclosing: self.db.unit(file).enclosing_type(owner),
+            inherit: true,
+        };
+        let fqn = self.lookup_name(scope, name, known).ok()??;
+        (!self.db.types_named(&fqn).is_empty() || known(&fqn)).then_some(fqn)
+    }
+
+    fn lookup_name(
+        &self,
+        scope: Scope,
+        short: &str,
+        known: &dyn Fn(&str) -> bool,
+    ) -> Lookup<Option<String>> {
         let Scope {
             file,
             enclosing,
@@ -148,7 +176,7 @@ impl Resolver<'_> {
         if !unit.package.is_empty() {
             let local = format!("{}.{short}", unit.package);
             if !self.db.types_named(&local).is_empty()
-                || self.catalog.is_some_and(|known| known(&local))
+                || known(&local)
                 || ((local.starts_with("java.") || local.starts_with("javax."))
                     && rivo_java_se::is_platform_type(&local))
             {
@@ -173,7 +201,7 @@ impl Resolver<'_> {
             .map(|pkg| format!("{pkg}.{short}"))
             .filter(|key| {
                 !self.db.types_named(key).is_empty()
-                    || self.catalog.is_some_and(|known| known(key))
+                    || known(key)
                     || ((key.starts_with("java.") || key.starts_with("javax."))
                         && rivo_java_se::is_platform_type(key))
             });

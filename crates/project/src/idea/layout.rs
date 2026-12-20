@@ -7,6 +7,7 @@ pub struct Layout {
     pub content: Vec<String>,
     pub excluded: Vec<String>,
     pub explicit_sources: bool,
+    pub package_prefixes: std::collections::HashMap<String, String>,
     pub libraries: Vec<super::LibraryEntry>,
     pub dependencies: Vec<ModuleEdge>,
 }

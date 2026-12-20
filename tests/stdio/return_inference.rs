@@ -88,13 +88,18 @@ fn both_arms_can_share_a_long_chain_of_earlier_values() -> Result<()> {
     Ok(())
 }
 
-fn contracts(file: &str, source: &str, expected: &[(&str, Option<&str>)]) -> Result<()> {
+fn sdk_project() -> Result<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;
     fs::create_dir(dir.path().join(".idea"))?;
     fs::write(
         dir.path().join(".idea/misc.xml"),
         r#"<project><component name="ProjectRootManager" languageLevel="JDK_17" project-jdk-name="temurin21" project-jdk-type="JavaSDK"/></project>"#,
     )?;
+    Ok(dir)
+}
+
+fn contracts(file: &str, source: &str, expected: &[(&str, Option<&str>)]) -> Result<()> {
+    let dir = sdk_project()?;
     let folder = source
         .lines()
         .next()
@@ -394,7 +399,7 @@ const MARKED_PACKAGE: &str =
     include_str!("../fixtures/navigation/returns/jspecify/package-info.java");
 
 fn jspecify_project() -> Result<tempfile::TempDir> {
-    let dir = tempfile::tempdir()?;
+    let dir = sdk_project()?;
     let path = dir.path().join("src/org/jspecify/annotations");
     fs::create_dir_all(&path)?;
     fs::write(
@@ -555,5 +560,107 @@ fn override_inspections_resolve_the_annotation_in_the_package_descriptors_scope(
             assert!(found.is_empty(), "{path} {reply}");
         }
     }
+    Ok(())
+}
+
+#[test]
+fn package_defaults_follow_source_root_prefixes_but_stay_inside_the_module() -> Result<()> {
+    let dir = sdk_project()?;
+    let mut modules = String::new();
+    for name in ["one", "two"] {
+        let base = dir.path().join(name);
+        fs::create_dir_all(base.join("extra/remote"))?;
+        modules.push_str(&format!(
+            r#"<module fileurl="file://$PROJECT_DIR$/{name}/{name}.iml" filepath="$PROJECT_DIR$/{name}/{name}.iml"/>"#
+        ));
+        fs::write(
+            base.join(format!("{name}.iml")),
+            r#"<module type="JAVA_MODULE" version="4">
+  <component name="NewModuleRootManager" LANGUAGE_LEVEL="JDK_17">
+    <content url="file://$MODULE_DIR$">
+      <sourceFolder url="file://$MODULE_DIR$/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/extra" packagePrefix="api" isTestSource="false" />
+    </content>
+    <orderEntry type="inheritedJdk" />
+    <orderEntry type="sourceFolder" forTests="false" />
+  </component>
+</module>"#,
+        )?;
+        for package in ["api.remote", "remote", "api"] {
+            let folder = base.join("src").join(package.replace('.', "/"));
+            fs::create_dir_all(&folder)?;
+            fs::write(
+                folder.join(format!("Value{name}.java")),
+                format!(
+                    "package {package};\npublic final class Value{name} {{\n    public String fixed() {{ return \"ok\"; }}\n}}\n"
+                ),
+            )?;
+        }
+    }
+    fs::write(
+        dir.path().join(".idea/modules.xml"),
+        format!(
+            r#"<project version="4"><component name="ProjectModuleManager"><modules>{modules}</modules></component></project>"#
+        ),
+    )?;
+    for (folder, package) in [("extra/remote", "api.remote"), ("extra", "api")] {
+        fs::write(
+            dir.path()
+                .join("one")
+                .join(folder)
+                .join("package-info.java"),
+            format!("@org.jspecify.annotations.NullMarked package {package};"),
+        )?;
+    }
+    let mut client = Client::new(dir.path(), &[])?;
+    for (i, (module, folder, inferred)) in [
+        ("one", "api/remote", false),
+        ("one", "remote", true),
+        ("one", "api", false),
+        ("two", "api/remote", true),
+        ("two", "remote", true),
+        ("two", "api", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = format!("{module}/src/{folder}/Value{module}.java");
+        let source = fs::read_to_string(dir.path().join(&path))?;
+        let doc = method_info(&mut client, i as i32 + 2, &path, &source, "fixed")?;
+        assert_eq!(doc.contains("_@NotNull_"), inferred, "{path} {doc}");
+    }
+    Ok(())
+}
+
+#[test]
+fn short_annotations_need_resolved_imports_and_module_defaults_are_the_fallback() -> Result<()> {
+    let dir = sdk_project()?;
+    fs::write(
+        dir.path().join(".idea/modules.xml"),
+        r#"<project version="4"><component name="ProjectModuleManager"><modules><module fileurl="file://$PROJECT_DIR$/sample.iml" filepath="$PROJECT_DIR$/sample.iml"/></modules></component></project>"#,
+    )?;
+    fs::write(
+        dir.path().join("sample.iml"),
+        r#"<module type="JAVA_MODULE" version="4"><component name="NewModuleRootManager" LANGUAGE_LEVEL="JDK_17"><content url="file://$MODULE_DIR$"><sourceFolder url="file://$MODULE_DIR$/src" isTestSource="false"/></content><orderEntry type="inheritedJdk"/><orderEntry type="sourceFolder" forTests="false"/></component></module>"#,
+    )?;
+    let path = "src/values/Status.java";
+    let source = "package values;\npublic final class Status {\n    public String fixed() { return \"x\"; }\n}\n";
+    fs::create_dir_all(dir.path().join("src/values"))?;
+    fs::write(dir.path().join(path), source)?;
+    fs::write(
+        dir.path().join("src/values/package-info.java"),
+        "@NullMarked package values; import org.jspecify.annotations.NullMarked;",
+    )?;
+    let module = dir.path().join("src/module-info.java");
+    fs::write(&module, "module sample {}")?;
+    let mut client = Client::new(dir.path(), &[])?;
+    let doc = method_info(&mut client, 2, path, source, "fixed")?;
+    assert!(doc.contains("_@NotNull_"), "{doc}");
+    fs::write(
+        &module,
+        "@org.jspecify.annotations.NullMarked module sample {}",
+    )?;
+    let doc = method_info(&mut client, 3, path, source, "fixed")?;
+    assert!(!doc.contains("_@NotNull_"), "{doc}");
     Ok(())
 }
