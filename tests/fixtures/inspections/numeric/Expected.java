@@ -27,4 +27,14 @@ public class Expected {
         long other = test ? 0x80000000 : shift;
         return (0xffffffff);
     }
+    public boolean equality(long wide, int narrow, boolean a, boolean b) {
+        boolean first = 0xffffffff == wide == a;
+        boolean second = wide != SOURCE != a != b;
+        boolean sameWidth = narrow == 0xffffffff == a;
+        boolean differentToken = 0xffffffff == wide != a;
+        boolean grouped = (wide == 0xffffffff) == a;
+        boolean explicit = wide == (long) 0xffffffff == b;
+        boolean tail = a == (wide == SOURCE);
+        return first || second || sameWidth || differentToken || grouped || explicit || tail;
+    }
 }

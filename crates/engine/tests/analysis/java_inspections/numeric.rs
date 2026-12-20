@@ -123,6 +123,11 @@ async fn expected_type_is_local_to_the_expression() -> Result<()> {
             (25, 30),
             (26, 30),
             (28, 17),
+            (31, 25),
+            (32, 34),
+            (34, 34),
+            (35, 36),
+            (37, 38),
         ],
         "{rows:?}"
     );
