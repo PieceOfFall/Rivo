@@ -15,6 +15,8 @@
 
 按 [IDEA 行为对齐执行方案](docs/IDEA_ALIGNMENT.md) 开发，先读[工具与共享能力清单](docs/research/idea-tool-map.md)及相关证据。
 
+本轮将 get_file_problems、lint_files、get_symbol_info 和 analyze_calls 作为一组。先按[第一阶段记录](docs/research/phase1/README.md)逐项验收完整依赖。工具清单、局部规则的逆向结果和通过的回放不能替代这一阶段。仍有决定行为的依赖未查清时继续取证，保留已做的修改，不新增移植或优化。
+
 1. 固定目标 IDEA 版本、工程模型与公开请求。沿同版源码或 REA 查看调用方与被调用方，写清整个子系统的依赖、分支、数据、顺序、失败路径和 Rust 对应实现。标明已证实和未知的环节。
 2. 先保留公共入口的失败测试和正反例，在最先产生差异的共享层移植逻辑。按依赖顺序核对中间事实，再接入全部相关消费者。禁止依据样本输出修补结果。
 3. 保留原有测试和 Jackson、Guava、Commons Lang、MyBatis、若依、PetClinic 六项目清单。四个入口分开报告，逐请求比较内容、顺序、错误与超时。重复录制、诊断集合和完整响应分别统计。
