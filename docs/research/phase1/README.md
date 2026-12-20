@@ -256,6 +256,7 @@
 * [Lombok 文档抑制](lombok-suppression.md)核对首个标签、库与导入可用性、字段和类处理器的两组查重规则。
 * [Lombok 命名与配置](lombok-naming.md)区分可生成名称和查重名称，追到配置词法、索引、目录操作和失效。
 * [五条 UAST 抑制规则](suppression-frameworks.md)追到 Spring 缓存语义键、Optional 的文件与类判断、CDI 注解来源和 Micronaut 注册。
+* [冗余抑制的局部重查](redundant-suppressions.md)含 30 条语言注册、第二轮的执行条件、Java 与 Kotlin 的反查与范围。
 
 ## 复核顺序
 
