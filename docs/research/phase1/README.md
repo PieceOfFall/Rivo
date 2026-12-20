@@ -129,12 +129,23 @@
 
 * [声明、类型与继承注解](annotation-lookup.md)从契约调用方追到目标适用性、缓存所属声明、父声明顺序和各个查询入口的差别。
 * [推断注解的分派](inferred-annotations.md)列出默认服务的两种选取顺序、Protobuf 条件、Lombok 写入点和方法可覆写性。
+
+### 源码方法推断及缓存
+
 * [源码方法的推断顺序](source-inference.md)追到模式、匿名类和局部类、递归保护、契约合并与装箱次序和返回值检查。
 * [源码推断索引](source-inference-index.md)核对方法序号、轻树和 PSI 的绑定、序列化、分离方法体与不一致时的处理。
 * [单文件分析缓存](file-gists.md)区分未保存文档、持久化内容、项目键、失效戳、空值和批量文件事件。
 * [参数非空推断](parameter-inference.md)按轻树节点还原队列、忽略和解引用，核实 try、短路、数组和同步块的处理次序。
 * [源码副作用推断](purity-inference.md)核对实例写入、volatile 的局部查找、数组来源、递归和唯一调用的判定。
 * [源码方法返回推断](return-inference.md)追查 switch 和 yield、反向查找变量值、空性合并、委托调用和递归。
+
+### 预契约、访问器与表达式
+
+* [预契约解释器](contract-interpreter.md)按轻树语句、表达式和短路条件还原预契约，区分单句、普通路径和默认返回。
+* [预契约还原和委托](precontract-expansion.md)区分单句委托和普通方法调用，核对可变参数、布尔常量、调用者映射和条件过滤。
+* [访问器与字段](property-fields.md)连接 JavaDoc 和副作用检查，核对源码索引、二进制方程、record 和显式 PSI 后备。
+* [初始化表达式的副作用](initializer-effects.md)核对三态判定、方法调用、异常契约、模式变量和初始化列表的共享方式。
+* [表达式与读写空性](expression-nullability.md)跟到 PSI 分派、表达式等价、实际不变性、父参数、枚举、Map 与迭代项。
 
 ## 复核顺序
 
