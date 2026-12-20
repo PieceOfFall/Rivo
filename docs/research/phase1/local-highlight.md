@@ -29,7 +29,7 @@ IU-263.8311.190，沿 `LocalInspectionsPass.createHighlightsForDescriptor` 两�
 | INFORMATION | 256 | INFORMATION，10 |
 | POSSIBLE_PROBLEM | 262 | SYMBOL_TYPE_SEVERITY，8，NO_HIGHLIGHTING |
 
-通用查表先找标准 severity 名，找不到且对象为 INFORMATION 时给 INFORMATION，余下按名找自定义 severity，缺失默认 WARNING。固定类型直接取常量。INFO 与 WEAK WARNING 的整数相同，序列化名称仍有区别。
+通用查表先找[标准 severity 名](severity-registry.md)，找不到且对象为 INFORMATION 时给 INFORMATION，余下按名找自定义 severity，缺失默认 WARNING。固定类型直接取常量。INFO 与 WEAK WARNING 的整数相同，序列化名称仍有区别。
 
 ## 样式、修复和位置
 

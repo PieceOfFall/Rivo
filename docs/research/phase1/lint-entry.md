@@ -31,7 +31,7 @@
 
 ## 聚合和顺序
 
-* createLintFileResult 按传入序列过滤，并不重新排序。过滤器在偏移 8 至 18 比较 HighlightSeverity.myVal，大于或等于阈值保留。createLintProblem 从高亮起始偏移、文档行首和行尾计算 1 基的行和 UTF-16 列。行文本包含前导空白，不含行终止符。严重度取展示名称，inspectionId 取 getInspectionToolId，可缺失。description 为空引用时回退为空串。
+* createLintFileResult 按传入序列过滤，并不重新排序。过滤器在偏移 8 至 18 比较 HighlightSeverity.myVal，大于或等于阈值保留。createLintProblem 从高亮起始偏移、文档行首和行尾计算 1 基的行和 UTF-16 列。行文本包含前导空白，不含行终止符。严重度取 [HighlightSeverity.getName()](severity-registry.md) 的内部名称，inspectionId 取 getInspectionToolId，可缺失。description 为空引用时回退为空串。
 * AnalysisToolset.collectLintFiles 的完成回调先登记路径。仅当问题非空、文件超时为真或存在未分析原因时，才对结果表执行 putIfAbsent。最终按请求去重后的次序读取结果表。批次未在时限内结束，或已完成的不同路径数小于请求数，才设置 more。已经返回文件级超时仍属于完成路径。
 * 单文件入口取第一项。未分析原因转为工具错误。缺少结果项时使用传入的 filePath、空错误列表，超时回退到 more。有结果时路径来自该项，逐条 toLegacyFileProblem，保留 severity、description、line、column，将 lineText 改为 lineContent，移除检查 ID。timedOut 优先取文件项的非空值。
 
