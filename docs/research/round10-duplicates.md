@@ -32,3 +32,7 @@ Rivo 先前只有单文件的表达式和声明检查，没有项目级的 Java 
 4a21b89 修复前后的独立 switch 对照由 0/18 提升到 18/18，另五组 82 条维持一致。单元工程首次套用默认 Java 8 导致箭头语法被拒，改回实录的 Java 17 后，5 个公共回归测试全部通过。原六项目的 get_file_problems 匹配 101/101 条该检查，逐项目分别为 Jackson 47、Guava 22、Commons 29、MyBatis 1、若依 2 和 PetClinic 0。lint_files 有效对照匹配 100/100，保留一个 IDEA 超时。两种工具均未观察到该检查额外提示。
 
 只覆盖 Java 默认索引设置。现有项目模型能识别测试根与 generated 路径，暂未完整建模 IDEA 的文件嵌套、由外部系统标记的生成文件以及自定义匿名化选项。语法树的分组与 IDEA 还有差别，片段键只在 Rivo 自己的同版本索引中使用。未在其他项目证明零误差。
+
+## 源码附件边界
+
+全工作区的 library_units_equal_a_project_parse_with_usage_data_removed 在 4edf9e0 上失败。项目完整解析会生成 Java 方法体片段，库声明视图和调用方视图都不会生成。Unit.discard_references 将项目视图转换为库声明时也要移除这些项目检查数据，避免将依赖的内部方法体带入项目的重复片段索引。保留原有的逐字节比较，并分别断言两侧的片段为空。

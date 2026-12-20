@@ -608,9 +608,10 @@ impl Unit {
             .unwrap_or_default()
     }
 
-    /// Keep declarations from a source attachment without its internal call graph.
+    /// Keep declarations without internal calls or project-only inspection data.
     pub fn discard_references(&mut self) {
         self.refs = Vec::new();
+        self.java_fragments = Box::default();
         self.doc_references = Vec::new();
         self.result_contexts = Vec::new();
         self.method_arguments = Vec::new();

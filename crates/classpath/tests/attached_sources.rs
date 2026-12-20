@@ -48,8 +48,10 @@ class Source(private val name: String) {
             assert!(!reference.refs.is_empty());
         }
         reference.discard_references();
+        assert!(reference.java_fragments.is_empty());
         let actual = parse_library(lang, source, &budget)?;
         assert!(actual.refs.is_empty());
+        assert!(actual.java_fragments.is_empty());
         assert_eq!(
             postcard::to_allocvec(&actual)?,
             postcard::to_allocvec(&reference)?
