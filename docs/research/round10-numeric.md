@@ -38,3 +38,11 @@ cargo build --release --bin rivo --locked
 在语法单元里按本地声明顺序记录 final 负十六进制 int 初始化器的编号，使用 `syntax-v57.redb` 隔离旧缓存。二进制类文件没有字面量拼写，保持空集。每个不可变快照按需保留每个字段名的一项代表，从已有倒排表取目标文件中的候选引用。局部声明只对当前文件提供候选名。所有候选都需要重新绑定并验证声明编号。任何源文件变动时随原有解析缓存一起失效。索引构建、引用筛选和发布前都检查请求预算。
 
 期望类型复用已有的类型解析、数值提升、方法重载及函数式接口结果。连续的同种中缀运算按 [Pratt 解析器](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-syntax/src/com/intellij/java/syntax/parser/PrattExpressionParser.kt#L880-L906)聚合。泛型目标解析、复杂条件分支和 switch 表达式仍受已有类型系统限制。推断不出目标时不发出这条诊断。
+
+### 位运算候选实现
+
+操作数取自同种运算符的左结合链。单独检查括号内的表达式。找到第一个替换位置后仍检查所有操作数类型。移位结果的位宽只取决于左操作数。对直接字面量、负号和括号采用不同的零与全一判定。配置 `m_ignoreExpressionsContainingConstants=false` 时走现有 Java 常量求值路径，复用同一语法树、类路径、循环保护和请求预算。
+
+[等价比较](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/EquivalenceChecker.java#L918-L972)保留原始字面量的类型和值，检查引用声明、接收者和数组下标。[可交换性](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-psi-api/src/com/intellij/psi/util/PsiPrecedenceUtil.java#L85-L98)仅在二元操作允许时使用。[副作用](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/SideEffectChecker.java#L187-L235)和[异常契约](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/SideEffectChecker.java#L320-L331)会影响是否能合并重复求值。现阶段支持已确认的简单读取、非 volatile 字段 getter 和部分显式纯度契约。未证明安全的调用不据此合并。IDEA 更广泛的纯度推断、部分可交换表达式、带异常的契约及不完整代码仍需对照。替换前缀按 [CommentTracker](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/CommentTracker.java#L75-L88) 和 [ParenthesesUtils](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/ParenthesesUtils.java#L99-L105) 考虑优先级。区分操作数内和运算符旁的注释。
+
+离线使用上游 Java、Rust 语法表和独立词法处理器检查了首批 10 份 Java 输入及新增的 [Edges.java](../../tests/fixtures/inspections/numeric/Edges.java)。独立模型复核首批用例默认设置下预期的 18 个十六进制和 24 个位运算位置。另核对 Edges 的 12 个诊断位置及表达式源范围。该模型只用于复核测试输入和期望，不能提供 Rust 编译、运行时性能或 IDEA 一致率。完整批次的 `more` 字段按现有序列化规则省略，严格模式还会省略干净文件。两个掩码同时调用 `get_file_problems` 和 `lint_files` 检验。

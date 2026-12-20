@@ -275,3 +275,45 @@ async fn optional_constant_evaluation_excludes_mutable_variables() -> Result<()>
     assert_eq!(at(&rows, BITS), [(5, 30), (6, 32), (8, 32), (9, 33)]);
     Ok(())
 }
+
+#[tokio::test]
+async fn replacements_keep_sibling_comments_and_use_the_promoted_width() -> Result<()> {
+    let (_dir, engine) = workspace(&[("Edges.java", source!("Edges.java"))])?;
+    let rows = findings(&engine, "Edges", "warning").await?;
+    let expected = [
+        (3, 40, "0L"),
+        (4, 27, "0"),
+        (5, 26, "0L"),
+        (6, 31, "x /*tail*/"),
+        (7, 32, "/*head*/ x"),
+        (8, 37, "x"),
+        (10, 30, "~((byte)x)"),
+        (11, 29, "-x"),
+        (12, 30, "~x"),
+        (14, 31, "x"),
+        (15, 36, "~x"),
+        (16, 35, "x"),
+    ];
+    assert_eq!(at(&rows, BITS), expected.map(|(line, col, _)| (line, col)));
+    assert!(at(&rows, HEX).is_empty());
+    for (line, _, replacement) in expected {
+        let original = source!("Edges.java")
+            .lines()
+            .nth(line as usize - 1)
+            .unwrap()
+            .split_once("return ")
+            .unwrap()
+            .1
+            .split_once(';')
+            .unwrap()
+            .0;
+        let description = format!("'{original}' can be replaced with '{replacement}'");
+        assert!(
+            rows.iter().any(|p| p["inspectionId"] == BITS
+                && p["line"] == line
+                && p["description"] == description),
+            "{description}: {rows:?}"
+        );
+    }
+    Ok(())
+}
