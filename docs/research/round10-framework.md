@@ -40,3 +40,11 @@ REA 复核 junit.jar（SHA-256 前缀 f8a26ef748d8）的 JUnitEntryPoint、JUnit
 [BeanHooks](../../tests/fixtures/inspections/entry_points/BeanHooks.java) 补充了直接 Service、带接口的 Service、有 Bean 工厂方法的类、组合 EventListener、普通类里的静态映射、切面和写入字段。仅注解声明时 IDEA 报 19 条 unused，e1f3a52 报 27 条。真实 Spring 和 AspectJ Weaver 1.9.25.1 下 IDEA 报 16 条，其中五条字段提示是已赋值但没有读取。保留原来的字段告警和未使用的普通事件参数。反编译 SpringAopImplicitUsageProvider（fd85e8e676d9）只能解释 Aspect 和五种通知。Pointcut 来自独立的 AopImplicitUsageProvider（aopCommon.jar，54d775928529），包括切点方法参数。不能把所有通知、所有参数都视为被调用。
 
 再将九个注解编进单个 JAR，单独添加一个没有类的 spring-webmvc-7.0.11.jar。依次将注解包作为 api.jar、没有版本清单的 spring-core 和带版本清单的 spring-core。IDEA 对 MappedHooks 两次分别为 20、20、11 条。公开入口回归覆盖缺失、源码、无版本、仅核心、仅 Web 和两者齐全的六个组合。先前六组固定报 22 条，分离这几种提供者后全部逐一匹配位置，BeanHooks 的源码对照也从 27 处回到相同的 19 处。模块版本按已验证的编译类路径读取并随归档版本缓存。没有对 JPS facet、外部构建系统的自定义坐标或任意动态 Bean 注册作等价声明。
+
+## 注入字段
+
+保持 BeanHooks 和项目模型相同，只变更 spring-core 清单和 JPS 源码类型。源码声明的注解与 4.3.0 标记库在生产目录有 4 条 WEAK WARNING、1 条 WARNING 和 1 条 ERROR。4.2.9 生产目录和 4.3.0 测试目录只保留后两条。三组都另有 16 条 unused，真实 7.0.10 的结果与 4.3.0 相同。只有库名、没有有效版本的对照没有三种 Spring 检查，但保留了已写未读的提示。
+
+* UnusedSymbolLocalInspection.visitField（intellij.java.analysis.impl.jar，fd11dec28f82）先判断私有字段是否有使用，再区分读写。其他可见性对未使用字段单独检查隐式写。SpringImplicitUsageProviderBase.hasWriteAnnotation 检查项目里的 Spring 标记，支持组合注解。Resource 对私有字段没有隐式使用。
+* SpringAutowiredFieldsWarningInspection 需要至少 4.3，排除测试源码。它在组件类内逐字段检查 SpringAutowireUtil.getAutowiredAnnotations，包含 Autowired 元注解，排除 Resource。它报告整个注解的起点。ContextJavaBean 另有排除条件。
+* SpringStaticMembersAutowiringInspection 报在字段或方法名。SpringUastAutowiredMembersChecker 处理不在有效 Bean 中的直接 Autowired，报在注解名称上。要区分可用组件、检测到的 Bean、可作为基类的组件、测试上下文和额外支持的父类型。两者都没有上一个检查的测试目录和 4.3 条件。上述三个 JVM 检查来自 intellij.spring.core.analysis.jvm.jar（de7a497b6e4f），第一项字段注入建议另见对应类的取证记录。
