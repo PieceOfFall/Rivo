@@ -4,9 +4,9 @@
 
 ## 注册来源
 
-1. 查看目标构建 lib 与 plugins 下的归档 XML，共提取到 2,252 个 localInspection 和 56 个 globalInspection 声明。这是静态声明数。插件是否加载、扩展可用性、是否启用以及适用文件另行判断。
+1. 查看目标构建 lib 与 plugins 下的归档 XML，共提取到 2,252 个 localInspection 和 56 个 globalInspection 声明。[完整声明表和分派方法](inspection-dispatch.md)按类文件逐项核对。这是静态声明数。插件是否加载、扩展可用性、是否启用以及适用文件另行判断。
 2. InspectionToolRegistrar 先读 InspectionToolProvider，再登记本地和全局扩展。InspectionToolRegistrarKt.registerInspection 先检查短名重复，再对非内部运行过滤 internal，按扩展记录创建工具的工厂。动态增加和移除有单独回调。提供器通过 getInspectionClasses 枚举，不能只扫 XML 就断言注册已经穷尽。
-3. InspectionEP.getShortName 优先使用声明值，否则取实现类的简单名并调用 InspectionProfileEntry.getShortName，依次去掉 Inspection 和 InspectionBase 后缀。首录中 108 项有明确短名，另 1 项为 RegExpRedundantEscapeInspection 生成的 RegExpRedundantEscape。109 项均唯一对应声明。其中 103 个本地、6 个全局。全局声明仍需追到实际用于编辑器分析的局部实现。
+3. InspectionEP.getShortName 优先使用声明值，否则取实现类的简单名并调用 InspectionProfileEntry.getShortName，依次去掉 Inspection 和 InspectionBase 后缀。首录中 108 项有明确短名，另 1 项为 RegExpRedundantEscapeInspection 生成的 RegExpRedundantEscape。109 项均唯一对应声明。其中 103 个本地、6 个全局。全局声明所提供的局部实现见[全局到局部](global-local.md)。
 4. 109 个实现类位于 15 个归档，连同内部类共 409 个 class 文件。已用同版 REA 清单逐个核对并取得可读实现。缓存命中时先核实整个归档哈希和 REA 的成员清单，再读取清单中的成员，比对长度并单独记录和复核 SHA-256。实现归档和声明文件可能不同。这里只给出入口位置，不能据此认定规则的算法、下游依赖或行为已经验证。
 
 ## 按实现定位
