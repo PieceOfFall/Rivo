@@ -10,19 +10,26 @@ use tree_sitter::Tree;
 
 type Ranges = Vec<(std::ops::Range<usize>, Arc<str>)>;
 
+/// LocalInspectionTool.getID and getAlternativeID are independent of
+/// the short name used by the profile and returned in lint_files.
+fn ids(short_name: &str) -> (&str, Option<&'static str>) {
+    match short_name {
+        "RawUseOfParameterizedType" => ("rawtypes", Some("RawUseOfParameterized")),
+        "ClassEscapesItsScope" => ("ClassEscapesDefinedScope", None),
+        "IgnoreResultOfCall" => ("ResultOfMethodCallIgnored", None),
+        "EmptyStatementBody" => ("StatementWithEmptyBody", None),
+        "Deprecation" => ("deprecation", None),
+        "UnnecessaryReturn" => ("UnnecessaryReturnStatement", None),
+        "UNCHECKED_WARNING" | "SafeVarargsDetector" => ("unchecked", None),
+        "UnusedDeclaration" => ("unused", None),
+        other => (other, None),
+    }
+}
+
 pub(super) fn matches(part: &str, id: &str) -> bool {
-    // IDEA registers this profile key with a different suppression ID.
-    let suppression_id = match id {
-        "ClassEscapesItsScope" => "ClassEscapesDefinedScope",
-        "IgnoreResultOfCall" => "ResultOfMethodCallIgnored",
-        "EmptyStatementBody" => "StatementWithEmptyBody",
-        "Deprecation" => "deprecation",
-        "UnnecessaryReturn" => "UnnecessaryReturnStatement",
-        "UNCHECKED_WARNING" | "SafeVarargsDetector" => "unchecked",
-        "UnusedDeclaration" => "unused",
-        other => other,
-    };
-    part == suppression_id
+    let (primary, alternative) = ids(id);
+    part == primary
+        || Some(part) == alternative
         || part.eq_ignore_ascii_case("all")
         || (part == "ConstantConditions" && matches!(id, "DataFlowIssue" | "ConstantValue"))
         || (part == "unused" && matches!(id, "UnusedReturnValue" | "FieldCanBeLocal"))

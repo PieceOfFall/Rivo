@@ -483,7 +483,10 @@ public class Sample implements Contract {
         "{rows:?}"
     );
     assert!(
-        has("rawtypes", "Raw use of parameterized class 'Collection'"),
+        has(
+            "RawUseOfParameterizedType",
+            "Raw use of parameterized class 'Collection'"
+        ),
         "{rows:?}"
     );
     assert!(

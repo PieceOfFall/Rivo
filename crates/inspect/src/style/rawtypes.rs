@@ -1,12 +1,11 @@
-//! Mirrors IDEA's `RawUseOfParameterizedTypeInspection` (`rawtypes`): flags raw
-//! references to generic classes/interfaces without type arguments.
+//! Report raw references to generic classes and interfaces.
 use super::warn;
 use crate::Collector;
 use anyhow::Result;
 use rivo_java::Resolver;
 use tree_sitter::Node;
 
-pub(super) const RULE: &str = "rawtypes";
+pub(super) const RULE: &str = "RawUseOfParameterizedType";
 
 pub(super) fn check(
     report: &mut Collector<'_>,
@@ -47,16 +46,10 @@ pub(super) fn check(
     if !is_parameterized {
         return Ok(());
     }
-    let offset = node.start_byte();
-    if report.suppressed(offset, "RawUseOfParameterized")
-        || report.suppressed(offset, "RawUseOfParameterizedType")
-    {
-        return Ok(());
-    }
     let simple = raw_name.rsplit('.').next().unwrap_or(raw_name);
     warn(
         report,
-        offset,
+        node.start_byte(),
         RULE,
         format!("Raw use of parameterized class '{simple}'"),
     )
