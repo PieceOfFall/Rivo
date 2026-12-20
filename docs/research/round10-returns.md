@@ -14,3 +14,11 @@ REA 导出并用同一安装的 Fernflower 复核 `intellij.java.analysis.impl.j
 - [读写与短路](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/intellij/codeInspection/dataFlow/inference/MethodReturnInferenceVisitor.java#L410-L487)。区分写入与必经的解引用。短路运算的后续操作数不能用来证明非空。lambda 与匿名类有独立的执行上下文。
 
 IDEA 在同一进程内完成了 [18 个方法的连续查询](../../tests/stdio/return_inference.rs)。例如 choose 和 nested 的返回值无注解，unchanged、finalWrite 为非空，dropped 为可空。overwritten 的形参有非空注解，返回值没有。回归通过公开 MCP 检查每次返回和后续请求，进程提前退出即失败。
+
+## 原生复测
+
+Linux x86_64 下通过同一 stdio 客户端发送第一个方法的查询，修复前服务端报栈溢出，客户端收到 Unexpected EOF。修正后在同一进程中验证完 18 个返回值及形参的注解。新增的压力测试使同一变量先后经过 2,048 次两侧均读取旧值的条件赋值，末尾仍可推断为非空。按声明和语句入口复用已求得的值，用显式工作栈处理这一依赖链。源码引用解析与返回值推断共享局部声明的作用域判断。
+
+- `cargo test --locked -p rivo --test stdio return_inference` 通过 2 项，`cargo test --locked -p rivo-engine --test analysis documentation::` 通过 57 项。Java crate 的全目标 Clippy 通过。
+- 第 136、137、138 个请求连续成功。三份原始 Markdown 仅有形参缩进差异，首轮均计为不匹配。MyBatis 的全部 210 个请求随后在同一进程跑完。文件诊断 94/120、符号 42/60、调用树 30/30 完全一致，其中包含一项两端一致的错误。
+- 单独核对 18 项独立样例的完整文档时，目前只有 1 项完全相同，17 项还存在纯度或变更目标注解差异。这批原始返回值作为下一步复测依据。

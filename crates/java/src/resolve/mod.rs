@@ -449,44 +449,23 @@ impl<'a> Resolver<'a> {
     }
 
     fn local(&mut self, file: u32, owner: u32, r: &Reference) -> Option<Resolved> {
-        let u = self.db.unit(file);
-        let enclosing = &u.symbols[owner as usize];
-        let local = u.symbols.iter().enumerate().rfind(|&(local, s)| {
-            s.kind == Kind::Local
-                && s.owner == Some(owner)
-                && s.name == r.name
-                && s.at.start < r.at.start
-                && u.local_visible(local as u32, r.at.start)
-        });
-        if let Some((local, s)) = local {
-            let ty = if s.ty == "var" || s.ty.is_empty() {
-                self.expr_ty_at(file, s.owner, &s.value, s.at.start)
-            } else {
-                self.ty_at(file, s.owner, &s.ty, s.at.start)
-            };
-            return Some(Resolved::bound(
-                SymbolId {
-                    file,
-                    local: local as u32,
-                },
-                ty,
-            ));
-        }
-        if let Some((i, p)) = enclosing
-            .params
-            .iter()
-            .enumerate()
-            .find(|(_, p)| p.name == r.name)
-        {
-            return Some(Resolved::bound(
-                Definition {
-                    symbol: SymbolId { file, local: owner },
-                    parameter: Some(i as u32),
-                },
-                self.ty(file, Some(owner), &p.ty, &Bindings::new()),
-            ));
-        }
-        None
+        let d = self
+            .db
+            .local_definition(SymbolId { file, local: owner }, r.at.start, &r.name)?;
+        let s = self.db.symbol(d.symbol);
+        let ty = if let Some(i) = d.parameter {
+            self.ty(
+                file,
+                Some(owner),
+                &s.params[i as usize].ty,
+                &Bindings::new(),
+            )
+        } else if s.ty == "var" || s.ty.is_empty() {
+            self.expr_ty_at(file, s.owner, &s.value, s.at.start)
+        } else {
+            self.ty_at(file, s.owner, &s.ty, s.at.start)
+        };
+        Some(Resolved::bound(d, ty))
     }
 }
 

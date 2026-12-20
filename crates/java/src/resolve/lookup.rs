@@ -4,6 +4,42 @@ use anyhow::{Context, Result, bail, ensure};
 use rivo_syntax::{Kind, Span};
 
 impl Snapshot {
+    /// The declaration visible at a read site, before computing its type.
+    /// Source inference needs the same binding as reference resolution, including
+    /// disjoint blocks and pattern scopes, without recursively typing the RHS.
+    pub(crate) fn local_definition(
+        &self,
+        owner: SymbolId,
+        at: u32,
+        name: &str,
+    ) -> Option<Definition> {
+        let unit = self.unit(owner.file);
+        if let Some((local, _)) = unit.symbols.iter().enumerate().rfind(|&(local, s)| {
+            s.kind == Kind::Local
+                && s.owner == Some(owner.local)
+                && s.name == name
+                && s.at.start < at
+                && unit.local_visible(local as u32, at)
+        }) {
+            return Some(
+                SymbolId {
+                    file: owner.file,
+                    local: local as u32,
+                }
+                .into(),
+            );
+        }
+        let parameter = self
+            .symbol(owner)
+            .params
+            .iter()
+            .position(|p| p.name == name)?;
+        Some(Definition {
+            symbol: owner,
+            parameter: Some(parameter as u32),
+        })
+    }
+
     /// Both a full name and a previously rendered signature are accepted.
     /// A suffix is allowed only when it identifies one target.
     pub fn lookup(&self, query: &str) -> Result<SymbolId> {

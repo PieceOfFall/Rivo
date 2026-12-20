@@ -61,3 +61,29 @@ fn self_references_see_the_value_before_the_assignment_and_keep_the_server_alive
     }
     Ok(())
 }
+
+#[test]
+fn both_arms_can_share_a_long_chain_of_earlier_values() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = "src/Chain.java";
+    fs::create_dir_all(dir.path().join("src"))?;
+    let header = "final class Chain { static String choose(boolean b) {";
+    let source = format!(
+        "{header}\nString s = \"start\";\n{}return s;\n}} }}",
+        "s = b ? s : s;\n".repeat(2048)
+    );
+    fs::write(dir.path().join(path), source)?;
+    let mut mcp = Client::new(dir.path(), &[])?;
+    let reply = mcp.call(
+        2,
+        "get_symbol_info",
+        json!({"filePath":path, "line":1, "column":header.find("choose").unwrap()+1}),
+    )?;
+    assert_ne!(reply["isError"], true, "{reply}");
+    let doc = reply["structuredContent"]["documentation"]
+        .as_str()
+        .unwrap();
+    let (head, _) = doc.split_once("choose(").expect(doc);
+    assert!(head.contains("_@NotNull_"), "{doc}");
+    Ok(())
+}
