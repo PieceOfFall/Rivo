@@ -39,3 +39,5 @@ Java 类型转换已失败、且至少一侧有可识别声明时按上界不满
 引擎公开接口测试 `dependency_checks::hierarchy::method_references_load_the_nested_target_interface_even_without_an_invocation` 用只有二进制的 Storage 暴露了另一个分歧。按操作数收集时，`storage::fetch` 有接收者而没有实参列表，`Storage.Reader` 没进入绑定视图。调用树缺失 fetch(String)，decode(int) 的计数也从三个降为两个。
 
 用 REA 和同一安装的反编译器核对 MethodReferenceResolver、PsiMethodReferenceExpressionImpl 和 LambdaUtil。解析器先取目标函数式接口，解析泛型替换、接口方法的签名和结果类型，再按限定符种类处理接收者和候选。LambdaUtil 从声明、赋值左侧、强制转换、实参位置、返回语句和上层 lambda 等位置推导这个接口。接口自身可以来自编译依赖，绑定前不能要求已经能读到它的单抽象方法。
+
+同样的源码在 IDEA 上固定了 8 个请求。7 个有效上下文及 1 个非函数式目标的反例从 1/8 提升至 8/8。新实现复用解析器的目标类型推断，收集接口及描述符依赖，遇到嵌套目标先询问外层声明。保留原来对 fetch(String)、decode(int) 三次、decode(String) 一次的断言，并补充 [上下文对照](../../crates/engine/tests/analysis/dependency_checks/hierarchy.rs)。

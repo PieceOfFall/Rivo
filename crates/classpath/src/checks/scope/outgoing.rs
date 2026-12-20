@@ -65,6 +65,11 @@ pub(super) fn resolve(
             for arg in args.into_iter().flatten() {
                 needed.signature(&arg);
             }
+            if site.kind == UseKind::MethodRef {
+                for ty in resolver.functional_dependencies(file, site.owner(), site.at.start) {
+                    needed.signature(&ty);
+                }
+            }
             if matches!(site.kind, UseKind::New | UseKind::Value | UseKind::Type)
                 && let Some(ty) = resolver.inferred_type(at)
             {

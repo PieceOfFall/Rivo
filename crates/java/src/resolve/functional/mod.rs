@@ -123,6 +123,48 @@ impl Resolver<'_> {
             .nth(index as usize)
     }
 
+    /// Signatures required to resolve a functional expression in a partial
+    /// classpath. A method reference uses its target descriptor as its
+    /// argument list. The interface itself must be requested even before
+    /// that descriptor is available. Outer lambdas supply nested targets.
+    pub fn functional_dependencies(
+        &mut self,
+        file: u32,
+        owner: Option<u32>,
+        mut start: u32,
+    ) -> Vec<String> {
+        let mut result = Vec::new();
+        let unit = self.db.unit(file);
+        for _ in 0..16 {
+            let Some(site) = unit.functional_site(start) else {
+                break;
+            };
+            if let Some(target) = self.target_interface(file, owner, &site.target, 0)
+                && !target.unknown()
+            {
+                result.push(target.display());
+                if let Some(shape) = self.descriptor(&target, self.db.release(file)) {
+                    result.extend(
+                        shape
+                            .inputs
+                            .iter()
+                            .filter(|ty| !ty.unknown())
+                            .map(Ty::display),
+                    );
+                    if !shape.output.unknown() {
+                        result.push(shape.output.display());
+                    }
+                }
+                break;
+            }
+            let FunctionalTarget::Outer(outer) = site.target else {
+                break;
+            };
+            start = outer;
+        }
+        result
+    }
+
     fn functional_shape(
         &mut self,
         file: u32,
