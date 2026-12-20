@@ -75,6 +75,7 @@ impl Target {
                 owner: owner.clone(),
                 name: member.to_owned(),
                 is_static: method.is_static,
+                varargs: method.varargs,
                 params,
             })
         } else {

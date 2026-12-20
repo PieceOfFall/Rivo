@@ -184,6 +184,18 @@ impl Resolver<'_> {
             .is_some_and(|shape| shape.output.name == "void" && shape.output.dims == 0)
     }
 
+    /// Return type of the single abstract method, after resolving the
+    /// lambda target and applying its type arguments.
+    pub fn functional_return_type(
+        &mut self,
+        file: u32,
+        owner: Option<u32>,
+        start: u32,
+    ) -> Option<String> {
+        let output = self.functional_shape(file, owner, start, 0)?.output;
+        (!output.unknown()).then(|| output.display())
+    }
+
     pub(super) fn functional_inputs(
         &mut self,
         file: u32,

@@ -15,6 +15,7 @@ mod lambda;
 mod logging;
 mod modifiers;
 mod monitors;
+mod numeric;
 mod objects_equals;
 mod optional;
 mod rawtypes;
@@ -83,6 +84,7 @@ pub(super) struct Checks {
     unnecessary_unboxing: bool,
     empty_catch: bool,
     int_mul_to_long: bool,
+    negative_hex: bool,
     optional_get: bool,
     logging_placeholders: bool,
     buffer_may_be_builder: bool,
@@ -170,6 +172,7 @@ impl Checks {
             unnecessary_unboxing: enabled(boxing::UNBOXING),
             empty_catch: enabled(control::EMPTY_CATCH),
             int_mul_to_long: enabled(control::INT_MUL_TO_LONG),
+            negative_hex: enabled(numeric::HEX),
             optional_get: enabled(optional::RULE),
             logging_placeholders: enabled(logging::RULE),
             buffer_may_be_builder: enabled(strings::BUFFER_MAY_BE_BUILDER),
@@ -203,6 +206,12 @@ impl Checks {
             }
         }
         match kind {
+            "program" if self.negative_hex => {
+                numeric::references(report, resolver, file, node, text)
+            }
+            "hex_integer_literal" if self.negative_hex => {
+                numeric::literal(report, resolver, file, node, text)
+            }
             "modifiers" if self.protected_member => {
                 modifiers::protected(report, resolver, file, node, classpath)
             }

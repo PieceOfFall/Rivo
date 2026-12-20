@@ -12,6 +12,7 @@ pub struct ApiMethod {
     pub name: String,
     pub params: Vec<String>,
     pub is_static: bool,
+    pub varargs: bool,
 }
 
 fn declaration(owner: &str, item: &Method) -> Option<ApiMethod> {
@@ -19,6 +20,7 @@ fn declaration(owner: &str, item: &Method) -> Option<ApiMethod> {
         owner: owner.to_owned(),
         name: item.name.to_string(),
         is_static: item.is_static,
+        varargs: item.varargs,
         params: item
             .signature()?
             .inputs

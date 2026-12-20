@@ -50,6 +50,26 @@ pub(super) fn result_type(op: Promotion, lhs: Ty, rhs: Ty) -> Option<Ty> {
 }
 
 impl Resolver<'_> {
+    /// Operand type after JLS 5.6 numeric promotion, independent of the
+    /// operator result. A comparison returns boolean even for long operands.
+    pub fn numeric_promotion(
+        &mut self,
+        file: u32,
+        at: u32,
+        left: &Expr,
+        right: Option<&Expr>,
+    ) -> Option<String> {
+        let mut operand = |value: &Expr| {
+            let ty = self.expr_ty_at(file, None, value, at);
+            (ty.primitive() || self.platform_type(&ty)).then_some(ty)
+        };
+        let lhs = operand(left)?;
+        let Some(rhs) = right else {
+            return promoted(&lhs).map(str::to_owned);
+        };
+        result_type(Promotion::Numeric, lhs, operand(rhs)?).map(|ty| ty.name)
+    }
+
     /// Infer the type of an isolated Java expression, retaining scope type
     /// parameters and using Java numeric promotion rather than a target type.
     /// Returns (canonical type, source spelling). Shorten only names that

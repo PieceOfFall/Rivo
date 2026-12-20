@@ -25,6 +25,7 @@ mod enclosing;
 mod lombok;
 mod lookup;
 mod members;
+mod numeric;
 mod qualified;
 mod references;
 mod reflection;
@@ -91,6 +92,7 @@ pub(crate) struct ResolutionCache {
     contracts: arity::ArityCache,
     names: types::qualification::Cache,
     members: members::Cache,
+    hex_fields: std::sync::OnceLock<Vec<SymbolId>>,
 }
 
 pub struct Resolver<'a> {

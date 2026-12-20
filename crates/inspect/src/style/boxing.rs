@@ -677,7 +677,7 @@ fn other_args_compatible(
     true
 }
 
-fn param_type_at(params: &[rivo_syntax::Parameter], idx: usize) -> &str {
+pub(super) fn param_type_at(params: &[rivo_syntax::Parameter], idx: usize) -> &str {
     if let Some(p) = params.get(idx) {
         p.ty.trim_end_matches("...")
     } else if let Some(last) = params.last().filter(|p| p.ty.ends_with("...")) {
