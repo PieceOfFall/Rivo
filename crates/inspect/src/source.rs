@@ -434,22 +434,24 @@ impl Collector<'_> {
                     }
                 }
                 "return_statement" => {
-                    let Some(id) = method else {
-                        continue;
-                    };
-                    let expected = &r.db.symbol(id).ty;
-                    let expr = node
-                        .named_children(&mut node.walk())
-                        .find(|n| !matches!(n.kind(), "line_comment" | "block_comment"));
-                    let at = self
-                        .lines
-                        .position(expression_anchor(expr.unwrap_or(node)))?;
-                    if expected != "void"
-                        && expr.is_some()
-                        && let Some((from, to)) =
-                            r.assignment_mismatch(id, expected, &expression(unit.lang, text, expr))
-                    {
-                        self.add(at, Severity::Error, None, mismatch(r, id, &from, &to));
+                    // A lambda clears the enclosing method. Only its method
+                    // assignment check is inapplicable: the expression still
+                    // has independent type, call and style inspections.
+                    if let Some(id) = method {
+                        let expected = &r.db.symbol(id).ty;
+                        if expected != "void"
+                            && let Some(expr) = node
+                                .named_children(&mut node.walk())
+                                .find(|n| !matches!(n.kind(), "line_comment" | "block_comment"))
+                            && let Some((from, to)) = r.assignment_mismatch(
+                                id,
+                                expected,
+                                &expression(unit.lang, text, Some(expr)),
+                            )
+                        {
+                            let at = self.lines.position(expression_anchor(expr))?;
+                            self.add(at, Severity::Error, None, mismatch(r, id, &from, &to));
+                        }
                     }
                 }
                 _ => {}
