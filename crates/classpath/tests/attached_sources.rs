@@ -2,7 +2,7 @@
 //! project parsing, including local IDs used by nested and anonymous types.
 use anyhow::Result;
 use rivo_core::Budget;
-use rivo_syntax::{Lang, parse, parse_library};
+use rivo_syntax::{Lang, parse_library, parse_project};
 
 #[test]
 fn library_units_equal_a_project_parse_with_usage_data_removed() -> Result<()> {
@@ -42,7 +42,7 @@ class Source(private val name: String) {
         (Lang::Java, large.as_str()),
         (Lang::Java, "class Broken { void run() { missing( ; } }"),
     ] {
-        let mut reference = parse(lang, source, &budget)?;
+        let mut reference = parse_project(lang, source, &budget)?;
         if source == java {
             assert!(reference.diagnostics.is_empty());
             assert!(!reference.refs.is_empty());

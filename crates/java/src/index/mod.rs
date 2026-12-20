@@ -22,7 +22,7 @@ use cache::Cache;
 use parking_lot::Mutex;
 use rayon::prelude::*;
 use rivo_core::{Budget, Project, slash};
-use rivo_syntax::{Lang, Names, parse};
+use rivo_syntax::{Lang, Names, parse_project};
 use std::{
     collections::HashSet,
     path::Path,
@@ -276,8 +276,8 @@ impl Index {
                     ));
                 }
                 let lang = Lang::for_path(path).context("Unsupported source")?;
-                let mut unit =
-                    parse(lang, &text, budget).with_context(|| format!("Parsing {path}"))?;
+                let mut unit = parse_project(lang, &text, budget)
+                    .with_context(|| format!("Parsing {path}"))?;
                 names.compact(&mut unit, budget)?;
                 let unit = Arc::new(unit);
                 Ok((

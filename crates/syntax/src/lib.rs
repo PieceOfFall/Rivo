@@ -25,7 +25,9 @@ pub use java::anonymous::type_token as creation_type_token;
 pub use java::duplicates::Fragment as JavaFragment;
 pub use java::visits::OWNER_VISIT_LIMIT;
 pub use model::*;
-pub use parse::{parse, parse_call_source, parse_library, parse_qualifier_source, syntax_tree};
+pub use parse::{
+    parse, parse_call_source, parse_library, parse_project, parse_qualifier_source, syntax_tree,
+};
 mod kotlin;
 mod kotlin_recovery;
 mod uses;

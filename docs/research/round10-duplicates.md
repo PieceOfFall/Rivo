@@ -36,3 +36,5 @@ Rivo 先前只有单文件的表达式和声明检查，没有项目级的 Java 
 ## 源码附件边界
 
 全工作区的 library_units_equal_a_project_parse_with_usage_data_removed 在 4edf9e0 上失败。项目完整解析会生成 Java 方法体片段，库声明视图和调用方视图都不会生成。Unit.discard_references 将项目视图转换为库声明时也要移除这些项目检查数据，避免将依赖的内部方法体带入项目的重复片段索引。保留原有的逐字节比较，并分别断言两侧的片段为空。
+
+同一轮的 transient_callers_keep_every_fact_except_target_search_positions 显示普通完整解析与调用方解析还多出一项差异。方法体片段只在项目索引构建和预览编辑的 overlay 中使用。增加专用 parse_project 入口，把收集工作移到这个视图。保留一般解析和调用方解析原有的完整比较，另测仅项目入口生成片段并与一般解析对比。源码附件测试从项目入口开始，继续要求移除使用信息后与库解析逐字节相同。

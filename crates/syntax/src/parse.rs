@@ -154,6 +154,7 @@ impl<'s> Extractor<'s> {
 }
 
 enum View {
+    Project,
     Complete,
     Declarations,
     Callers,
@@ -161,6 +162,12 @@ enum View {
 
 pub fn parse(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
     extract_unit(lang, source, budget, View::Complete)
+}
+
+/// Project snapshots (including overlays) own the cross-file inspection
+/// data. General parsing, navigation and SDK views do not index clones.
+pub fn parse_project(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> {
+    extract_unit(lang, source, budget, View::Project)
 }
 
 /// A transient Java caller view after method selection. Never put this
@@ -256,7 +263,7 @@ fn extract_tree(
     let mut patterns = crate::java::patterns::Flow::default();
     let mut cursor = tree.walk();
     let mut fragments =
-        (lang == Lang::Java && matches!(view, View::Complete) && source.len() < 102_400)
+        (lang == Lang::Java && matches!(view, View::Project) && source.len() < 102_400)
             .then(crate::java::duplicates::Collector::default);
     let mut steps = 0;
     'walk: loop {
@@ -376,6 +383,20 @@ fn extract_tree(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_project_index_owns_clone_fingerprints() -> Result<()> {
+        let budget = Budget::seconds(10);
+        let text = "class A { void go(int i) { if(i==0) return; for (int k=0;k<i;k++) {use(i);use(k);} } }";
+        let mut project = parse_project(Lang::Java, text, &budget)?;
+        let plain = parse(Lang::Java, text, &budget)?;
+        assert!(!project.java_fragments.is_empty());
+        assert!(plain.java_fragments.is_empty());
+        assert!(parse_call_source(text, &budget)?.java_fragments.is_empty());
+        project.java_fragments = Box::default();
+        assert_eq!(format!("{project:?}"), format!("{plain:?}"));
+        Ok(())
+    }
 
     #[test]
     fn transient_callers_keep_every_fact_except_target_search_positions() -> Result<()> {

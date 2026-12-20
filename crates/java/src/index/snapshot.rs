@@ -238,7 +238,7 @@ impl Snapshot {
             let src = files
                 .get_mut(file as usize)
                 .context("No such source file")?;
-            let unit = rivo_syntax::parse(src.unit.lang, text, budget)?;
+            let unit = rivo_syntax::parse_project(src.unit.lang, text, budget)?;
             src.unit = Arc::new(unit);
             src.bytes = text.len() as u64;
         }
