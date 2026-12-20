@@ -93,7 +93,14 @@ impl Libraries {
             let classpath = visible.compiler()?;
             for (file, parents_only) in callers {
                 budget.check()?;
-                let next = classpath.for_calls(p, &db, file, parents_only, budget)?;
+                let next = classpath.for_calls(
+                    p,
+                    &db,
+                    file,
+                    parents_only,
+                    seed.outgoing_sites(),
+                    budget,
+                )?;
                 let extra = &next.files[db.files.len()..];
                 let size = extra.iter().map(|s| s.bytes).sum::<u64>();
                 let count = extra.iter().map(|s| s.unit.symbols.len()).sum::<usize>();

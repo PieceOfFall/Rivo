@@ -1,5 +1,6 @@
 //! Add only the ABI needed by this file. No library references, source
 //! attachments or unrelated overloads enter the persistent project index.
+mod outgoing;
 use super::index::Index;
 use crate::{
     archive::Location,
@@ -237,7 +238,8 @@ impl<'a> Needed<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Purpose {
+pub(super) enum Purpose<'a> {
+    Outgoing(&'a std::collections::BTreeSet<RefId>),
     Diagnostics,
     CallSite,
     Override,
@@ -248,9 +250,12 @@ pub(super) fn overlay(
     project: &Project,
     db: &Arc<Snapshot>,
     file: u32,
-    purpose: Purpose,
+    purpose: Purpose<'_>,
     budget: &Budget,
 ) -> Result<Arc<Snapshot>> {
+    if let Purpose::Outgoing(sites) = purpose {
+        return outgoing::resolve(index, project, db, file, sites, budget);
+    }
     let unit = db.unit(file);
     let mut needed = Needed {
         index,

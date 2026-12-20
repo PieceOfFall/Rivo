@@ -52,6 +52,10 @@ impl Seed {
             })
     }
 
+    pub fn outgoing_sites(&self) -> Option<&BTreeSet<RefId>> {
+        self.primary.map(|_| &self.refs)
+    }
+
     pub fn from_target(
         db: &Snapshot,
         root: SymbolId,
@@ -230,8 +234,8 @@ impl Seed {
                     }
                     continue;
                 }
-                if call || (site.kind == UseKind::Value && site.receiver != Expr::Unqualified) {
-                    seed.refs.insert(at);
+                if call {
+                    incoming::inputs(db, at, &mut seed.refs, budget)?;
                 }
             }
             if level + 1 >= levels {

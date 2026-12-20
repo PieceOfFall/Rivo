@@ -365,9 +365,12 @@ impl CheckClasspath {
         db: &Arc<Snapshot>,
         file: u32,
         parents_only: bool,
+        sites: Option<&std::collections::BTreeSet<rivo_java::RefId>>,
         budget: &Budget,
     ) -> Result<Arc<Snapshot>> {
-        let purpose = if parents_only {
+        let purpose = if let Some(sites) = sites {
+            scope::Purpose::Outgoing(sites)
+        } else if parents_only {
             scope::Purpose::Override
         } else {
             scope::Purpose::CallSite
@@ -380,7 +383,7 @@ impl CheckClasspath {
         project: &Project,
         db: &Arc<Snapshot>,
         file: u32,
-        purpose: scope::Purpose,
+        purpose: scope::Purpose<'_>,
         budget: &Budget,
     ) -> Result<Arc<Snapshot>> {
         let unit = db.unit(file);
