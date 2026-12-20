@@ -209,6 +209,7 @@ fn extract_unit(lang: Lang, source: &str, budget: &Budget, view: View) -> Result
         lookups: Vec::new(),
         simple_bodies: Vec::new(),
         inferred_nullable: Vec::new(),
+        negative_hex_initializers: Vec::new(),
         refs: vec![],
         diagnostics: vec![],
     };

@@ -32,3 +32,9 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --release --bin rivo --locked
 ```
+
+### 初始化器与期望类型的候选实现
+
+在语法单元里按本地声明顺序记录 final 负十六进制 int 初始化器的编号，使用 `syntax-v57.redb` 隔离旧缓存。二进制类文件没有字面量拼写，保持空集。每个不可变快照按需保留每个字段名的一项代表，从已有倒排表取目标文件中的候选引用。局部声明只对当前文件提供候选名。所有候选都需要重新绑定并验证声明编号。任何源文件变动时随原有解析缓存一起失效。索引构建、引用筛选和发布前都检查请求预算。
+
+期望类型复用已有的类型解析、数值提升、方法重载及函数式接口结果。连续的同种中缀运算按 [Pratt 解析器](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-syntax/src/com/intellij/java/syntax/parser/PrattExpressionParser.kt#L880-L906)聚合。泛型目标解析、复杂条件分支和 switch 表达式仍受已有类型系统限制。推断不出目标时不发出这条诊断。

@@ -111,7 +111,8 @@ pub(crate) fn visit<'t>(
                 };
                 let mut sym = x.symbol(kind, node, name, owner);
                 sym.ty = ty.to_string();
-                sym.value = crate::uses::expr(x, field(var, "value"));
+                let initializer = field(var, "value");
+                sym.value = crate::uses::expr(x, initializer);
                 if let Some(d) = field(var, "dimensions") {
                     sym.ty.push_str(x.text(d));
                 }
@@ -119,7 +120,15 @@ pub(crate) fn visit<'t>(
                     sym.extent.end = scope_end(node);
                 }
                 enrich(x, node, &mut sym);
-                x.add(sym);
+                let literal = matches!(
+                    sym.value,
+                    crate::Expr::Integral(crate::Integral::Int(i)) if i < 0
+                ) && (kind == Kind::Constant || sym.has_flag("final"))
+                    && initializer.is_some_and(is_hex_literal);
+                let id = x.add(sym);
+                if literal {
+                    x.unit.negative_hex_initializers.push(id);
+                }
             }
         }
         "catch_formal_parameter" | "enhanced_for_statement" | "resource" => {
@@ -300,6 +309,16 @@ pub(crate) fn visit<'t>(
         }
     }
     owner
+}
+
+fn is_hex_literal(mut node: Node<'_>) -> bool {
+    while node.kind() == "parenthesized_expression" {
+        let Some(inner) = node.named_children(&mut node.walk()).find(|n| !n.is_extra()) else {
+            return false;
+        };
+        node = inner;
+    }
+    node.kind() == "hex_integer_literal" && !node.has_error()
 }
 
 // Comments and annotations may appear before any type in an intersection.
