@@ -75,6 +75,15 @@ cargo build --release --bin rivo --locked
 
 单独考虑 `x` 后接 2,048 个 ` | 0` 的左结合链。旧分组判定有 2,048 次父节点查询，仅二元祖先就需要经过 2,096,128 次。新分组判定在各节点读取一次左孩子，共 2,048 次，位运算检查入口仍为 1 个。独立模型按语法树比较了 252 份可直接解析的 Java 输入和 9,317 个生成的混合表达式，访问顺序和分组入口一致。该比较只覆盖分组判定。额外的栈字段、普通文件开销、实际耗时和最终响应还需原生回放。
 
+### 表达式等价与连续操作数
+
+[PointlessBitwiseExpressionInspection](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/bitwise/PointlessBitwiseExpressionInspection.java#L298-L313) 去除可能存在的一层按位取反，比较相邻操作数的等价性，另行排查副作用。[EquivalenceChecker](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/EquivalenceChecker.java#L738-L749) 跳过表达式外层的括号后先比较 PSI 节点类。连续相同运算符形成的多元表达式与显式括号形成的二元表达式属于不同节点类。
+
+* [多元比较](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/EquivalenceChecker.java#L1253-L1259) 要求运算符、个数、操作数顺序一致。Rivo 原先递归比较 tree-sitter 的二元左子树，最内层两个操作数可能被错误交换，导致 `(x+y+z) ^ (y+x+z)` 被判为等价。`((x+y)+z) ^ ((y+x)+z)` 有显式分组，内层加法仍然可以交换。
+* [二元比较](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/EquivalenceChecker.java#L1261-L1279) 依据 [PsiPrecedenceUtil](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-psi-api/src/com/intellij/psi/util/PsiPrecedenceUtil.java#L85-L98) 确认运算符及非字符串结果类型。可交换的两个操作数会[按去括号后的 PSI 类和文本排序](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/EquivalenceChecker.java#L137-L141)，再[逐项比较](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/EquivalenceChecker.java#L1312-L1339)。同类元素按 Java 的 UTF-16 字符串顺序配对。字面量的[类型和值](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/EquivalenceChecker.java#L918-L927)在配对后比较。无条件尝试两种排列会扩大等价范围。
+
+[Equivalence.java](../../tests/fixtures/inspections/numeric/Equivalence.java) 新增连续与嵌套加法、相同声明的不同限定方式、相同整数的不同进制等用例，正反例按上述实现推导，尚待原生复测和单独录制。
+
 ## 分开复测两处性能改动
 
 [数值检查基准](../../benchmarks/strict_numeric.py)调用[严格回放](../../benchmarks/strict_replay.py)。在 Linux 上每组创建独立的临时工程。每轮交替两个发布版的先后顺序，每个进程用独立缓存，同一进程依次执行冷、热两遍。每遍按文件单独调用 32 次 `lint_files`。首行记录输入内容的摘要和每份文件的预期数值诊断。计时在收到响应时结束。随后核对文件、错误、数值检查 ID、位置、级别、顺序和次数，还要比较前后版本完整响应的指纹。基准不接受空结果、超时、未分析或被截断的批次。
