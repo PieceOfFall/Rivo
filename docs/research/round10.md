@@ -559,3 +559,11 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --release --locked --bin rivo
 ```
+
+### 检查注册名与抑制 ID
+
+在原 Linux 的 erase 工程中，用 `lint_files` 检查 [Classes.java](../../tests/fixtures/inspections/usage_search/Classes.java)。第 19 行第 21 列的 `Raw use of parameterized class 'Superclass'` 在 IDEA 2026.3.1 返回 RawUseOfParameterizedType，Rivo 的 sem22 返回 rawtypes。仅比对行列和描述会漏掉这个差异。
+
+[Inspections.xml](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-backend/resources/META-INF/Inspections.xml#L565-L570) 注册的 shortName 是 RawUseOfParameterizedType，suppressId 是 rawtypes，alternativeId 是 RawUseOfParameterized。[检查类本身](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-impl-inspections/src/com/intellij/codeInspection/miscGenerics/RawUseOfParameterizedTypeInspection.java#L91-L100) 也分别返回后两个值。[LocalInspectionTool](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/platform/analysis-api/src/com/intellij/codeInspection/LocalInspectionTool.java#L64-L84) 将 getID 用作抑制 ID。[InspectionProfileEntry](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/platform/analysis-api/src/com/intellij/codeInspection/InspectionProfileEntry.java#L200-L208) 先查询主 ID，再查询不同的备用 ID。[合并检查](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/platform/analysis-api/src/com/intellij/codeInspection/InspectionProfileEntry.java#L97-L127) 才会回查旧名称。此检查无对应的合并器。配置项和对外 inspectionId 用 shortName，源码的注解和注释按抑制 ID 匹配。
+
+[公开测试](../../crates/engine/tests/analysis/java_inspections/registration.rs) 保留录制输入，分别检验主 ID、备用 ID、短名、参数化类型和配置开关。既有 Collection 用例的描述不变，ID 期望据上述双方原始输出修正，另断言不会返回抑制 ID。这一组还需原生复测。
