@@ -317,3 +317,13 @@ async fn replacements_keep_sibling_comments_and_use_the_promoted_width() -> Resu
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn block_lambda_return_does_not_prune_nested_inspections() -> Result<()> {
+    let (_dir, engine) = workspace(&[("LambdaFrames.java", source!("LambdaFrames.java"))])?;
+    let rows = findings(&engine, "LambdaFrames", "warning").await?;
+    assert_eq!(at(&rows, HEX), [(6, 39), (7, 43), (15, 16)], "{rows:?}");
+    assert_eq!(at(&rows, BITS), [(9, 47)], "{rows:?}");
+    assert!(!rows.iter().any(|p| p["severity"] == "ERROR"), "{rows:?}");
+    Ok(())
+}
