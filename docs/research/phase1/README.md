@@ -151,6 +151,7 @@
 
 * [符号文档的 Markdown 转换](symbol-markdown.md)从每个目标的 HTML 跟到 Swing 回调、空白、列表、引用、表格及样式栈。
 * [Swing 的文档、空白和实体](swing-html.md)从同版 JBR 模块镜像追到解析回调、数字和命名实体、属性与异常。
+* [HTML 标签恢复](swing-recovery.md)以 JBR 的内容模型与标签栈核查缺标签、表格、列表、未知元素和注释。
 
 ## 复核顺序
 
