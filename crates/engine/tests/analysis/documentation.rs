@@ -396,7 +396,11 @@ public class Sample implements InvocationHandler {
     };
     let create = call_doc(12, 26).await?;
     let cdoc = create["documentation"].as_str().unwrap();
-    assert!(cdoc.contains("_@Contract(\" -> new\")_"), "{cdoc}");
+    assert_eq!(cdoc.matches("_@Contract(").count(), 1, "{cdoc}");
+    assert!(
+        cdoc.contains("_@Contract(value = \" -> new\",\u{a0}pure = true)_"),
+        "{cdoc}"
+    );
     assert!(cdoc.contains("_@NotNull_"), "{cdoc}");
     assert!(cdoc.contains("Line one\nLine two"), "{cdoc}");
     assert!(!cdoc.contains("Line one\n\nLine two"), "{cdoc}");
@@ -404,8 +408,9 @@ public class Sample implements InvocationHandler {
 
     let maybe = call_doc(20, 26).await?;
     let mdoc = maybe["documentation"].as_str().unwrap();
+    assert_eq!(mdoc.matches("_@Contract(").count(), 1, "{mdoc}");
     assert!(
-        mdoc.contains("_@Contract(\"null -> null; !null -> new\")_"),
+        mdoc.contains("_@Contract(value = \"null -> null; !null -> new\",\u{a0}pure = true)_"),
         "{mdoc}"
     );
     assert!(!mdoc.contains("_@NotNull_"), "{mdoc}");

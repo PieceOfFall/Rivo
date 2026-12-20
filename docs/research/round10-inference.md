@@ -45,3 +45,7 @@ PurityInferenceResult.fromCalls 调用 MutationSignature.fromCall。可解析的
 原样提取已有工作区测试 Round8Doc.java，保持查询行列，对 IU-263.8311.190 的 get_symbol_info 录制两次 asEnum，均为 _ -> param1 且 pure，无方法和参数的 NotNull。另用 Check 的十条对照区分有无提示文本、普通参数、类型参数、Class、Enum 上界以及 String。传给 requireNonNull 后返回原参数没有 NotNull，直接用参数调 length 再返回原参数则有两处。旧用例期望一处的注解数量与该版本实录不符。保留契约断言，改为核对本版实录的确切数量，另加十项验证。
 
 原用例中的 ping 返回完整的 public final void ping()，无所属类标题和推断注解。JavaSourceInference.getInferenceMode 在静态分支后调用 isUnusedInAnonymousClass。匿名对象直接初始化变量（外层可有括号）且方法有父签名，或者类内的引用表达式实际解析到该方法时启用。不能把类外的链式调用、另一个重载、或工厂返回匿名对象当成类内引用。JavaDocInfoGenerator 第 775–779 行仅在所属类有非空限定名时显示标题，局部类同样没有限定名。16 条 Usage 对照覆盖了上述分支、方法引用和 lambda 内的引用，4edf9e0 命中 7/16。
+
+## 对照原有 Sample.java
+
+原样保留工作区测试 Sample.java 的包、导入、InvocationHandler 父接口和四个查询坐标，补查第 16 行有参的 create。IU-263.8311.190 的五份完整响应均与本次构造器推断改动一致。第 12 行的无参 create 委托给第 16 行的重载，后者直接调用无副作用的默认构造器。两个方法的契约分别为 ` -> new` 和 `_ -> new`，都带 pure 和 NotNull。maybeCreate 的 `null -> null; !null -> new` 同样带 pure，但无 NotNull。原测试有两处只断言了不含 pure 的短格式，现改为校验完整属性、属性间的不换行空格和唯一性。原有参数、换行、空返回段和接口文档断言继续执行。
