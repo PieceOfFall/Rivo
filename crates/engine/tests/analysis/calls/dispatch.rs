@@ -141,3 +141,39 @@ async fn unbound_method_references_search_the_resolved_declaration_without_a_val
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn record_component_fields_use_the_receiver_binding_and_preserve_local_shadowing()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    fs::write(
+        root.path().join("Calls.java"),
+        include_str!("../../../../../tests/fixtures/navigation/call-record/Calls.java"),
+    )?;
+    let e = Engine::new(&[root.path().to_owned()], Config::default())?;
+    for (name, to) in [
+        ("Box.inside", "Root"),
+        ("Box.qualified", "Root"),
+        ("Box.shadow", "Other"),
+        ("Box.read", "Child"),
+        ("Box.Nested.check", "Root"),
+    ] {
+        let tree = calls(&e, &format!("chain.{name}"), OUT, json!({"depth":1})).await?;
+        assert_eq!(tree.lines().count(), 2, "{tree}");
+        assert!(tree.contains(&format!("chain.{to}.sum()")), "{tree}");
+    }
+    for name in ["Root", "Child", "Other"] {
+        let tree = calls(&e, &format!("chain.{name}.sum"), IN, json!({"depth":1})).await?;
+        assert_eq!(
+            tree.lines().count(),
+            if name == "Other" { 2 } else { 7 },
+            "{tree}"
+        );
+        assert_eq!(
+            tree.contains("chain.Box.shadow(Other)"),
+            name == "Other",
+            "{tree}"
+        );
+    }
+    Ok(())
+}
