@@ -40,3 +40,5 @@ JavaDocumentationProvider.getHtmlMethodSignatures 依次尝试 JDK 10、8、5 �
 ## 正文与第一张表之间的换行
 
 HtmlToMarkdownConverter.handleStartTag 在 TABLE 开始时依次调用 addNewLineIfNeeded 和 addNewLine。前者仅在已有内容且行末没有换行时补一行，后者无条件追加一行。convert 在整体转换结束时才 trim。Rivo 的正文与标签表由两个渲染器拼接，原先会把正文末尾的两个换行压缩，并对正文开头的引用和表格过早 trim。将同一 @since 接在十二种正文后，涵盖段落、单个和连续 br、列表、引用、预格式文本、嵌套表、无正文。原版 7/12，额外的首录差异见 Commons Lang 的 ExtendedMessageFormat。
+
+24190e6 发布版直接回放，文件范围和链接对照分别为 58/58 与 45/45，配套的两份单文件和两份批量检查响应为 4/4。六项目符号首录从 268/293 增至 270/293，另外三项完整响应与 021be6c 相同。其后修正表格间距，含十二种正文的 58 项文档集成测试通过。

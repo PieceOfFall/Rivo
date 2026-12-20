@@ -195,23 +195,27 @@ impl Comment {
 
         let mut text = String::new();
         let body = markup::render(&self.text, d)?;
+        // The converter trims only the entire document. Preserve newlines
+        // emitted by block tags, including those before a quote or a table.
+        let body = body.trim_start_matches([' ', '\t']);
         let body = if rows.0.is_empty() {
-            body.trim()
+            body.trim_end()
         } else {
-            body.trim_start()
+            body
         };
         if !body.is_empty() {
             text.push('\n');
             text.push_str(body);
         }
-        if !rows.0.is_empty() && text.ends_with('\n') {
-            if !text.ends_with("\n\n") {
-                text.push('\n');
-            }
-            text.push_str(rows.0.trim_start_matches('\n'));
+        // TABLE first ensures the previous line ended, then appends a
+        // newline unconditionally. Skip only that conditional first line
+        // from Sections::row when the body already ended in a line break.
+        let table = if text.ends_with('\n') {
+            rows.0.strip_prefix('\n').unwrap_or(&rows.0)
         } else {
-            text.push_str(&rows.0);
-        }
+            &rows.0
+        };
+        text.push_str(table);
         Ok(text)
     }
 }
