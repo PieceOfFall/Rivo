@@ -12,18 +12,23 @@
 |---|---|---|
 | get_file_problems | [请求和输出](lint-entry.md) → [主检查](main-passes.md) → [普通高亮](general-highlighting.md) → [Java 分派](java-dispatch.md)及[未使用导入](unused-imports.md) | 局部和外部检查执行、profile、抑制、注入、Java 各检查器的内部判断、控制流和数据流 |
 | lint_files | [批量选择、逐文件失败与合并](lint-entry.md) → 与单文件共用的[主检查](main-passes.md)和[注册来源](inspection-registry.md) | 主检查的内部依赖、跨文件取消及缓存、并发结果顺序、无 ID 和非首录检查的来源 |
-| get_symbol_info | [定位与文档目标](symbol-entry.md) → [引用](reference-resolution.md) → [编译声明与源码](classfile-navigation.md) | 编辑器和注入位置、扩展拦截、重载推断、目标生成、正文与标记转换、失效后的恢复 |
-| analyze_calls | [根、树和渲染](calls-entry.md) → [Java 入向与出向](calls-java.md) → [类成员](class-members.md)与[补充声明](generated-members.md) | 索引候选、引用和覆写搜索扩展、可达作用域、泛型和访问控制、合成身份和跨语言归属 |
+| get_symbol_info | [定位与文档目标](symbol-entry.md) → [引用](reference-resolution.md) → [重载选择](overload-order.md)与[泛型会话](inference-container.md) → [编译声明与源码](classfile-navigation.md) | 编辑器和注入位置、扩展拦截、类型替换与访问判断、目标生成、正文与标记转换、失效后的恢复 |
+| analyze_calls | [根、树和渲染](calls-entry.md) → [Java 入向与出向](calls-java.md) → [类成员](class-members.md)与[补充声明](generated-members.md) → [方法候选](method-candidates.md)及[方法引用](method-reference-search.md) | 索引候选、引用和覆写搜索扩展、可达作用域、继承与访问控制、合成身份和跨语言归属 |
 
-共享层从[模块与根](module-order.md)、[上下文](context-selection.md)、[文件视图](file-views.md)分到[Java 源码](java-psi-creation.md)与[二进制](classfile-psi.md)。还要逐层检查源码语法和恢复、索引的读写与有效性、SDK 选择、类型替换与方法候选、控制流与数据流。下面的条目用于复查具体方法，条目数量不能作为完成率。
+共享层从[模块与根](module-order.md)、[上下文](context-selection.md)、[文件视图](file-views.md)分到[Java 源码](java-psi-creation.md)与[二进制](classfile-psi.md)。从[存根写入](stub-index-keys.md)、[声明查找](declaration-lookup.md)和[模块访问](java-module-access.md)可继续追到[方法查找](java-method-lookup.md)、[附加约束](inference-order.md)及[变量回填](inference-bounds.md)。还要逐层检查源码语法和恢复、索引的读写与有效性、SDK 选择、类型替换与转换、控制流与数据流。下面的条目用于复查具体方法，条目数量不能作为完成率。
 
 ## 可追溯的证据
+
+### 入口、请求与输出
 
 * [输入与首录摘要](inputs.md)保留六项目的请求顺序、参数范围、错误响应及超时项。
 * [调用层级入口](calls-entry.md)核对选根、建树、缓存、聚合、排序、分页和普通超时文本的调用位置。
 * [Java 调用层级](calls-java.md)继续追入向搜索和出向树，包括构造器、归属、递归、引用合并与覆写缓存。
 * [符号与文档入口](symbol-entry.md)从 JVM 方法偏移区分引用、文档目标、候选和异步输出，记录两处不同的 Kotlin 默认值。
 * [检查入口与输出](lint-entry.md)按两个入口追踪参数校验、索引同步、主检查预算、写操作、文件级失败与响应聚合。
+
+### 检查、高亮和导入
+
 * [诊断与检查注册](inspection-registry.md)将 109 个首录标识映射到 14 份声明和 15 个实现归档。另有 22 条无标识的诊断。
 * [主检查的构造和合并](main-passes.md)追到六个工厂、并发收集、外部工具条件及各层列表的顺序。
 * [普通高亮的分派](general-highlighting.md)说明 PSI 节点遍历、缓存、访问器替换、父节点跳过、注解器及两种过滤上下文。
@@ -31,34 +36,55 @@
 * [Java 的 82 个访问方法](java-dispatch.md)追到访问器状态、240 个错误标志读取位置、语法错误选择和高亮构造。
 * [Java 文件作用域和候选来源](import-scope.md)说明显式、星号、模块和隐式导入的查找顺序、缓存、遮蔽与候选携带的上下文。
 * [未用导入和输出标识](unused-imports.md)从引用登记追到语句筛选、模块可达性和最终缺失的检查 ID，区分全局检查入口。
+
+### 引用与声明作用域
+
 * [引用、类型与常量缓存](resolve-cache.md)比较八个解析分区、递归退出、临时类型绑定、依赖和失效，区分空数组与空引用。
 * [两类引用和限定符](reference-resolution.md)比较缓存未命中后的变量、方法、类、包分派，核对六种引用、失败重试和替换顺序。
 * [局部声明与变量冲突](lexical-scope.md)逐层还原声明可见区、静态上下文、继承路径和候选集合的就地修改。
 * [类成员缓存与继承遍历](class-members.md)核对按名查找、全量遍历的顺序、作用域修正、原始类型替换和扩展成员入口。
 * [补充成员与导航身份](generated-members.md)从源类内部缓存追到枚举、record、JShell 和 Lombok 声明提供器，区分声明和调用位置扩展。
+
+### 工程、上下文和 PSI
+
 * [解析范围与使用范围](file-scopes.md)核对文件、复制件和注入窗口的搜索起点，区分 Java 配置、依赖方向、JPMS 排序和多版本 JAR。
 * [模块依赖与库的遍历顺序](module-order.md)追到 5 种工作区依赖、编译与测试位、导出边、构建系统处理器和根缓存。
 * [根排名与共享源码](root-ranking.md)从构建配置、代码上下文和文件集追到根的实体标识、比较顺序、重复归属和未知值。
 * [共享文件上下文与失效](context-selection.md)区分任意、默认、候选与首选上下文，核对文件移动、工作区变更及局部重查的失效范围。
 * [文件视图、上下文绑定与复用](file-views.md)从 PsiManager 查文件追到三种缓存、任意上下文的首次绑定、失效重建和智能指针映射。
 * [Java 源文件、语言级别和建树入口](java-psi-creation.md)核对文件类型与语言替换、两种大小限制、源码和库的语言级别，以及普通解析和索引解析的区别。
+
+### 编译声明与源码对应
+
 * [类文件的 PSI、索引与镜像](classfile-psi.md)核对反编译器的选择、内部类识别、损坏类的处理、文档偏移和重新加载。
 * [从编译声明回到源码](classfile-navigation.md)核对运行库、SDK、脚本和多版本 JAR 的源码选择，追到类、字段、方法与参数的对应条件。
 * [Java 二进制的成员和模块](binary-stubs.md)从两次 ASM 遍历追到成员筛选、构造器、省略参数、record、类型注解入口和模块声明顺序。
 * [class 参数的下标、名字与覆盖](binary-parameters.md)追踪修改版 ASM 对调试信息的读取顺序，区分参数注解、局部槽、源码名与镜像名。
 * [二进制泛型签名与类型注解](binary-signatures.md)核对缺失上界的占位、内部类的类型路径、声明注解与类型注解的不同下标、持久化和读取。
+
+### 存根、索引与查名
+
 * [声明索引的构造、读回和失效](stub-lifecycle.md)比较索引准入和现场重建，追踪轻量树、根次序、版本、文件戳和重索引。
 * [Java 声明的 40 个节点与 13 个索引键](stub-index-keys.md)逐项核实序列化、轻量工厂与 PSI 构造的绑定位置，区分类、注解、成员、基类和形参类型的入索引条件。
 * [源码的声明、类型与初始化值](source-stubs.md)沿轻量工厂追到字段、构造器、参数、类型注解、枚举、函数表达式及声明缺失时的 PSI 回退。
 * [短名、全名与声明等价](declaration-lookup.md)区分相同类名的遮蔽、方法和字段的去重、有限收集与三个语言扩展的合并顺序。
+
+### Java 模块系统
+
 * [Java 模块名查找](java-module-lookup.md)区分显式模块、两类自动模块、JPS 回退、描述符版本和 SDK 候选。
 * [描述符归属与可读图](java-module-graph.md)核对生产和测试来源、库根、依赖方向、传递性、导出、服务发现与环。
 * [JPMS 引用和访问判断](java-module-access.md)按代码区分未命名模块、读权限、定向导出、SDK 根和编译选项。
+
+### 方法查找和重载
+
 * [调用入口和构造器](java-method-lookup.md)核对限定表达式、枚举覆写、交集、this、super、new 以及默认构造器的两种加入方式。
 * [方法候选与层级停止](method-candidates.md)区分声明接收、可见性、静态问题、变长副本、结果缓存和重复消解。
 * [Java 重载消解顺序](overload-order.md)对照两遍参数计数、继承签名、访问等级、三态过滤、适用等级和最终等价。
 * [潜在兼容性、适用等级与替换缓存](method-applicability.md)核对实参数目、函数式目标、raw、变长尾部、返回约束和推断错误。
 * [更具体方法与目标类型](method-specificity.md)核对逐位置装箱、双向推断、变长与继承决胜、lambda 和精确方法引用。
+
+### 会话、目标类型及函数式表达式
+
 * [泛型推断入口与嵌套会话](inference-container.md)核对顶层调用选择、可缓存条件、变量克隆、子调用失败恢复和最终回填。
 * [推断变量与约束输入](inference-inputs.md)区分变量创建、初始上界、适用性相关实参、额外约束及忽略传播。
 * [返回目标与通配符捕获](inference-targets.md)核对上下文、提早实例化、捕获上下界、可空性及类型兼容约束。
@@ -69,10 +95,15 @@
 * [异常处理位置与精确重抛](exception-handling.md)核对 catch、finally、初始化器、SAM、Lombok 和三种异常收集入口。
 * [方法引用的成员和两次搜索](method-reference-search.md)追到精确性缓存、限定符、无构造器、数组和零或一偏移的冲突判断。
 * [方法引用的泛型推断](method-reference-inference.md)区分搜索期间的候选推断、作为实参的化简，以及最终返回兼容检查。
+
+### 约束求解和边界
+
 * [约束化简与错误](inference-reduction.md)对照会话去重、失败位置、严格子类型、通配包含与相等约束。
 * [变量边界的传播](inference-incorporation.md)核对并入顺序、通配捕获的三种方向、交叉变量与终止条件。
 * [附加约束与变量顺序](inference-order.md)说明输入、输出、忽略集、临时类型、依赖环和外层继续求界的条件。
 * [求界、一致性和回填](inference-bounds.md)记录普通实例化、合成形参、交集冲突、错误优先级和替换的回写位置。
+* [最小上界与最大下界](generic-lub.md)对照共同父类遍历、实参合并、递归保护、数组和多重 catch 的缓存。
+* [通配符、捕获和类型空性](wildcard-capture.md)追到两遍替换、递归保护、等价性、上下文及空性来源的运算。
 
 ## 复核顺序
 
