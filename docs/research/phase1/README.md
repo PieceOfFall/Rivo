@@ -56,6 +56,8 @@
 * [JPMS 引用和访问判断](java-module-access.md)按代码区分未命名模块、读权限、定向导出、SDK 根和编译选项。
 * [调用入口和构造器](java-method-lookup.md)核对限定表达式、枚举覆写、交集、this、super、new 以及默认构造器的两种加入方式。
 * [方法候选与层级停止](method-candidates.md)区分声明接收、可见性、静态问题、变长副本、结果缓存和重复消解。
+* [Java 重载消解顺序](overload-order.md)对照两遍参数计数、继承签名、访问等级、三态过滤、适用等级和最终等价。
+* [潜在兼容性、适用等级与替换缓存](method-applicability.md)核对实参数目、函数式目标、raw、变长尾部、返回约束和推断错误。
 
 ## 复核顺序
 
