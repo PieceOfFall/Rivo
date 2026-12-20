@@ -9,6 +9,8 @@ use anyhow::Result;
 use rivo_classpath::CheckClasspath;
 use rivo_syntax::{Kind, Symbol};
 
+const CONNECTION: &str =
+    "org.springframework.boot.testcontainers.service.connection.ServiceConnection";
 const MAPPING: &str = "org.springframework.web.bind.annotation.RequestMapping";
 const EVENT: &str = "org.springframework.context.event.EventListener";
 
@@ -40,7 +42,7 @@ impl Support {
         }
         let module = spring::version(classpath, report.budget)?.is_some();
         let project = module
-            || spring::write_annotations_present(r)
+            || (spring::write_annotations_present(r) || annotation(r, CONNECTION))
                 && classpath.has_project_library(
                     report.project,
                     &["spring-core"],
@@ -64,6 +66,16 @@ impl Support {
             || !annotation(r, name)
         {
             return;
+        }
+        // SpringBootTestingImplicitUsageProvider recognizes a service
+        // connection even without a versioned module. For a private field
+        // the local inspection still distinguishes usage from reads.
+        if self.project && meta_matches(r, name, |n| n == CONNECTION && annotation(r, n)) {
+            if matches!(s.kind, Kind::Field | Kind::Constant) && s.has_flag("private") {
+                role.spring.written = true;
+            } else {
+                role.implicit = true;
+            }
         }
         if !s.kind.is_type() && self.project && spring::write_annotation(r, name) {
             if s.kind.callable() {

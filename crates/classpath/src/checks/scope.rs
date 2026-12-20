@@ -201,7 +201,13 @@ impl<'a> Needed<'a> {
         }
     }
 
-    fn follow(&mut self, class: &Unit, used: &HashSet<&str>, budget: &Budget) -> Result<()> {
+    fn follow(
+        &mut self,
+        class: &Unit,
+        used: &HashSet<&str>,
+        annotations_first: bool,
+        budget: &Budget,
+    ) -> Result<()> {
         for (n, member) in class.symbols.iter().enumerate() {
             if n % 128 == 0 {
                 budget.check()?;
@@ -211,7 +217,7 @@ impl<'a> Needed<'a> {
             }
             // Meta-annotations are declarations too. Follow them in the
             // same module selection, with the same byte and class limits.
-            if member.kind == Kind::Annotation {
+            if !annotations_first && member.kind == Kind::Annotation {
                 for annotation in &member.annotations {
                     self.include(&annotation.name);
                 }
@@ -282,15 +288,30 @@ pub(super) fn overlay(
                 .map(|s| s.name.as_str()),
         )
         .collect();
-    let mut extra = Vec::new();
+    let mut extra: Vec<rivo_java::Source> = Vec::new();
     let (mut bytes, mut symbols) = (0, 0);
     let view = if purpose == Purpose::Diagnostics {
         View::Binding
     } else {
         View::CallBinding
     };
-    while let Some((name, loc)) = needed.pending.pop_front() {
+    // A meta-annotation is part of the declaration being inspected. In
+    // particular, importing a method with many overloads must not consume
+    // the class allowance before an annotation's own type can be resolved.
+    // Drain those edges before expanding member signatures. Keep the
+    // existing call/override traversal and all resource caps intact.
+    let annotations_first = purpose == Purpose::Diagnostics;
+    let mut expanded = 0;
+    loop {
         budget.check()?;
+        let Some((name, loc)) = needed.pending.pop_front() else {
+            if !annotations_first || needed.full() || expanded == extra.len() {
+                break;
+            }
+            needed.follow(&extra[expanded].unit, &used, true, budget)?;
+            expanded += 1;
+            continue;
+        };
         let Some(decl) = index
             .archives
             .declaration_in(project, &name, loc, view, budget)?
@@ -302,7 +323,23 @@ pub(super) fn overlay(
         if bytes > MAX_BYTES || symbols > MAX_SYMBOLS {
             break;
         }
-        needed.follow(&decl.unit, &used, budget)?;
+        if annotations_first {
+            for member in decl
+                .unit
+                .symbols
+                .iter()
+                .filter(|m| m.kind == Kind::Annotation)
+            {
+                for annotation in &member.annotations {
+                    if needed.full() {
+                        break;
+                    }
+                    needed.include(&annotation.name);
+                }
+            }
+        } else {
+            needed.follow(&decl.unit, &used, false, budget)?;
+        }
         extra.push(decl);
     }
     if extra.is_empty() {
