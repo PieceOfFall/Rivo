@@ -168,9 +168,14 @@ impl Resolver<'_> {
                 return Resolved::bound(*inner, Ty::named(name));
             }
             let s = self.db.symbol(class);
-            if r.kind == UseKind::Call
-                && args.is_empty()
-                && s.kind == Kind::Record
+            // Both the private component field and the implicit public
+            // accessor navigate to the component. Keep the actual
+            // receiver's type substitution for either view.
+            if s.kind == Kind::Record
+                && ((r.kind == UseKind::Call && args.is_empty())
+                    || (r.kind == UseKind::Value
+                        && level == 0
+                        && self.db.in_private_scope(file, r.owner(), class)))
                 && let Some((i, param)) =
                     s.params.iter().enumerate().find(|(_, p)| p.name == r.name)
             {

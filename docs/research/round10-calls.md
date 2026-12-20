@@ -89,3 +89,5 @@ REA 复核 CallHierarchyNodeDescriptor.getEnclosingElement 和 JavaCallReference
 记录源 AST 到字节码候选之间的各层结果。第一类是已解析成完整嵌套类名的表达式，SDK 源文件表只有顶层类，类型声明查找提前终止。正例为 SplitConstantPool.findPrimitiveEntry 的 ce.value().equals(val)，反例包括 Types.HashCodeVisitor.visitClassType 的 t.tsym.flatName().hashCode()。第二类是 record 的组件字段，REA 复核 LightRecordField、LightRecordMethod，它们共享组件的类型和导航目标，分别用于字段和访问器。第三类在调用者关联阶段就丢失类型，涉及匿名类、局部构造器和字段初始化器。仅在 JVM 的接收者上应用过滤无法恢复这几种源语义。
 
 [record 独立工程](../../tests/fixtures/navigation/call-record/Calls.java) 使用带上界的泛型组件。IDEA 的三棵入向与六棵出向树中原先只对上两棵。组件可以通过当前对象、this、同类另一个实例、内部类读取，形参遮蔽仍优先，Box<Child> 实例的成员绑定到 Child。显式访问器调用还会产生单独的 item() 节点。
+
+在成员解析中将私有字段和隐式访问器都关联到对应的 record 组件，保留接收者的类型实参并应用私有成员作用域。三棵入向和五棵字段出向的公共接口断言从 inside() 缺失到全部通过。第九个请求另需处理隐式访问器在树中的表示。
