@@ -1,7 +1,7 @@
 //! Each method search visits its own direct and overriding references.
 //! Share the walk of the name index, but keep the contributions of the
 //! selected method and *each* deepest super declaration independent.
-use super::{Resolver, SymbolId};
+use super::{CallProvider, Resolver, SymbolId};
 use crate::RefId;
 use crate::resolve::types::{Bindings, Identity, Ty};
 use anyhow::Result;
@@ -313,6 +313,7 @@ impl Resolver<'_> {
         &mut self,
         target: SymbolId,
         owner: SymbolId,
+        provider: &mut dyn CallProvider,
         budget: &Budget,
     ) -> Result<Vec<(SymbolId, usize)>> {
         let mut search = Search::new(self, target, owner, budget)?;
@@ -341,8 +342,12 @@ impl Resolver<'_> {
                 .entry(resolved)
                 .or_insert_with(|| search.matches(self, resolved));
             let count = search.count(self, site, resolved, hits);
+            // The selected method and each deepest super are searched
+            // independently. A caller need only see the declaration its
+            // expression resolves to, which can be in a different archive.
             if count > 0
                 && let Some(caller) = db.call_site_owner(site, true)
+                && provider.visible(db, resolved, caller)?
             {
                 *counts.entry(caller).or_default() += count;
             }

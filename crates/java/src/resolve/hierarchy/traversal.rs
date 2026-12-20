@@ -122,6 +122,7 @@ impl Resolver<'_> {
                 Direction::Incoming,
                 true,
                 &mut BTreeMap::new(),
+                &mut (),
                 budget,
             )?
         };
@@ -212,22 +213,24 @@ impl Builder<'_, '_> {
         }
         if let CallKey::Symbol(id) = key {
             let mut accessors = BTreeMap::new();
-            for (child, sites) in
-                self.resolver
-                    .edges(id, self.direction, strict, &mut accessors, self.budget)?
-            {
-                if self.provider.visible(db, id, child)? {
-                    steps.push(if strict && self.direction == Direction::Incoming {
-                        Step {
-                            key: CallKey::Symbol(child),
-                            signature: db.incoming_signature(child, id),
-                            usages: sites,
-                            external_path: None,
-                        }
-                    } else {
-                        Step::symbol(db, child, sites, strict)
-                    });
-                }
+            for (child, sites) in self.resolver.edges(
+                id,
+                self.direction,
+                strict,
+                &mut accessors,
+                self.provider,
+                self.budget,
+            )? {
+                steps.push(if strict && self.direction == Direction::Incoming {
+                    Step {
+                        key: CallKey::Symbol(child),
+                        signature: db.incoming_signature(child, id),
+                        usages: sites,
+                        external_path: None,
+                    }
+                } else {
+                    Step::symbol(db, child, sites, strict)
+                });
             }
             for ((record, index), usages) in accessors {
                 if self.provider.visible(db, id, record)? {

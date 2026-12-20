@@ -3,7 +3,7 @@
 pub(super) mod incoming;
 pub use incoming::CallQualifier;
 mod presentation;
-use super::{Direction, Resolver};
+use super::{CallProvider, Direction, Resolver};
 use crate::SymbolId;
 use anyhow::Result;
 use rivo_core::Budget;
@@ -17,6 +17,7 @@ impl Resolver<'_> {
         direction: Direction,
         idea_compat: bool,
         accessors: &mut BTreeMap<(SymbolId, u32), usize>,
+        provider: &mut dyn CallProvider,
         budget: &Budget,
     ) -> Result<Vec<(SymbolId, usize)>> {
         let mut counts = BTreeMap::new();
@@ -30,7 +31,7 @@ impl Resolver<'_> {
             && db.unit(target.file).lang == rivo_syntax::Lang::Java
             && let Some(owner) = db.owner_type(target)
         {
-            return self.virtual_callers(target, owner, budget);
+            return self.virtual_callers(target, owner, provider, budget);
         }
         if idea_compat
             && direction == Direction::Outgoing
@@ -38,8 +39,13 @@ impl Resolver<'_> {
         {
             return Ok(vec![]);
         }
+        let binding = if idea_compat && direction == Direction::Incoming {
+            self.source_equivalent(target, budget)?.unwrap_or(target)
+        } else {
+            target
+        };
         let direct =
-            self.sites_with_accessors(target, direction, idea_compat, accessors, budget)?;
+            self.sites_with_accessors(binding, direction, idea_compat, accessors, budget)?;
         for (&owner, sites) in &direct {
             counts.insert(owner, sites.len());
         }
@@ -148,6 +154,12 @@ impl Resolver<'_> {
                 }
             }
         }
-        Ok(counts.into_iter().collect())
+        let mut visible = Vec::with_capacity(counts.len());
+        for (child, count) in counts {
+            if provider.visible(db, binding, child)? {
+                visible.push((child, count));
+            }
+        }
+        Ok(visible)
     }
 }
