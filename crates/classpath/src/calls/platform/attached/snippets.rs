@@ -16,14 +16,16 @@ impl Session {
             return Ok(vec![]);
         }
         let name = &db.symbol(target).name;
-        let locations: Vec<_> = {
+        let (locations, parsed) = {
             let index = self.index(budget)?;
             let Some(ids) = index.memo.scan.examples.get(name) else {
                 return Ok(vec![]);
             };
-            ids.iter()
+            let locations: Vec<_> = ids
+                .iter()
                 .filter_map(|id| index.source_entries.get(id).cloned())
-                .collect()
+                .collect();
+            (locations, index.parsed.clone())
         };
         let mut bytes = 0;
         let mut found = Vec::new();
@@ -42,7 +44,7 @@ impl Session {
                 location: loc,
                 text,
             }
-            .parse(budget)?;
+            .parse_for(super::scope::View::Cached(&parsed), budget)?;
             if !source
                 .unit
                 .doc_references

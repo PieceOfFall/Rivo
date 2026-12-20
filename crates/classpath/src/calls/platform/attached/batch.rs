@@ -1,7 +1,7 @@
 //! Parse a bounded window with at most three temporary helpers. Drain in
 //! archive order so symbol IDs, error selection, and semantic batch boundaries
 //! do not depend on which file happened to finish first.
-use super::{Document, Location, Origin};
+use super::{Document, Location, Origin, scope::View};
 use anyhow::Result;
 use rivo_core::Budget;
 use rivo_java::Source;
@@ -13,7 +13,7 @@ const BYTES: usize = 384 << 10;
 pub(super) struct Batch<'a, F> {
     budget: &'a Budget,
     sink: F,
-    qualifier: Option<&'a str>,
+    view: View<'a>,
     items: Vec<(Document, Origin)>,
     bytes: usize,
     threads: usize,
@@ -24,7 +24,7 @@ impl<'a, F: FnMut(&Location, Origin, Source) -> Result<()>> Batch<'a, F> {
         Self {
             budget,
             sink,
-            qualifier: None,
+            view: View::Full,
             items: Vec::new(),
             bytes: 0,
             threads: std::thread::available_parallelism().map_or(1, |n| n.get().min(4)),
@@ -34,7 +34,12 @@ impl<'a, F: FnMut(&Location, Origin, Source) -> Result<()>> Batch<'a, F> {
     /// Only for ephemeral SDK qualifier facts. Source-only graph nodes
     /// retain local symbol IDs and always require the full caller view.
     pub(super) fn qualifiers_for(mut self, name: &'a str) -> Self {
-        self.qualifier = Some(name);
+        self.view = View::Qualifier(name);
+        self
+    }
+
+    pub(super) fn with_cache(mut self, cache: &'a super::parsed::Parsed) -> Self {
+        self.view = View::Cached(cache);
         self
     }
 
@@ -50,11 +55,11 @@ impl<'a, F: FnMut(&Location, Origin, Source) -> Result<()>> Batch<'a, F> {
 
     fn flush(&mut self) -> Result<()> {
         let budget = self.budget;
-        let qualifier = self.qualifier;
+        let view = self.view;
         budget.check()?;
         if self.threads == 1 || self.items.len() < 2 || self.bytes < 32 << 10 {
             for (doc, origin) in self.items.drain(..) {
-                (self.sink)(&doc.location, origin, doc.parse_for(qualifier, budget)?)?;
+                (self.sink)(&doc.location, origin, doc.parse_for(view, budget)?)?;
             }
         } else {
             let parsed = self.parse_split()?;
@@ -83,11 +88,11 @@ impl<'a, F: FnMut(&Location, Origin, Source) -> Result<()>> Batch<'a, F> {
             .min(self.bytes.div_ceil(80 << 10).max(2));
         let next = AtomicUsize::new(0);
         let budget = self.budget;
-        let qualifier = self.qualifier;
+        let view = self.view;
         let parse = || {
             let mut results = Vec::new();
             while let Some(&(i, doc)) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
-                results.push((i, doc.parse_for(qualifier, budget)));
+                results.push((i, doc.parse_for(view, budget)));
             }
             results
         };

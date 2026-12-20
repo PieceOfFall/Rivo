@@ -8,6 +8,7 @@ mod contracts;
 pub(super) mod fields;
 mod initializers;
 mod memo;
+mod parsed;
 mod scope;
 mod snippets;
 pub(super) use conditional::guards::Scan;
@@ -55,6 +56,7 @@ struct Index {
     // The enclosing SDK graph already tracks runtime generations. A new
     // catalog retires the source side even when only src.zip was replaced.
     catalog: Weak<Catalog>,
+    parsed: Arc<parsed::Parsed>,
     documents: Vec<Document>,
     source_entries: HashMap<usize, Location>,
     conditional: Vec<Location>,

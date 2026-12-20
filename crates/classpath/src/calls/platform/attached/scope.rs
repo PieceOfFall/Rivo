@@ -1,5 +1,5 @@
 //! Resolve candidates with the Java type resolver. A text hit selects a
-//! file to parse, never a callable. Only the resolved rows are retained.
+//! file to parse, never a callable. Reuse is independent of resolution.
 use super::super::graph::Method;
 use super::{Document, HashSet, Index, Location, Origin, Row, Session, initializers};
 use crate::declarations::MAX_SYMBOLS;
@@ -12,9 +12,16 @@ use std::sync::Arc;
 
 // The SDK graph has at most 850,000 methods. Reserve a disjoint range
 // for origins in the sorted source-only list. Recreate the same keys on
-// treePath traversal without retaining parsed source units or method bodies.
+// treePath traversal even if the source parse is no longer in memory.
 pub(super) const SOURCE: u32 = 1 << 31;
 const _: () = assert!(super::MAX_FILES * MAX_SYMBOLS < SOURCE as usize);
+
+#[derive(Clone, Copy)]
+pub(super) enum View<'a> {
+    Full,
+    Cached(&'a super::parsed::Parsed),
+    Qualifier(&'a str),
+}
 
 impl Document {
     fn candidate(&self, finder: &Finder<'_>) -> bool {
@@ -27,13 +34,14 @@ impl Document {
     }
 
     pub(super) fn parse(&self, budget: &Budget) -> Result<Source> {
-        self.parse_for(None, budget)
+        self.parse_for(View::Full, budget)
     }
 
-    pub(super) fn parse_for(&self, qualifier: Option<&str>, budget: &Budget) -> Result<Source> {
-        let unit = match qualifier {
-            Some(name) => parse_qualifier_source(&self.text, name, budget)?,
-            None => parse_call_source(&self.text, budget)?,
+    pub(super) fn parse_for(&self, view: View<'_>, budget: &Budget) -> Result<Source> {
+        let unit = match view {
+            View::Qualifier(name) => parse_qualifier_source(&self.text, name, budget)?,
+            View::Cached(parsed) => parsed.full(&self.text, budget)?,
+            View::Full => parse_call_source(&self.text, budget)?,
         };
         ensure!(
             unit.symbols.len() <= MAX_SYMBOLS,
@@ -102,7 +110,7 @@ impl Query<'_> {
         let file = origin / MAX_SYMBOLS;
         let local = origin % MAX_SYMBOLS;
         let doc = index.documents.get(file).context("Unknown SDK source")?;
-        let source = doc.parse(self.budget)?;
+        let source = doc.parse_for(View::Cached(&index.parsed), self.budget)?;
         let symbol = source
             .unit
             .symbols
@@ -135,7 +143,7 @@ impl Query<'_> {
             if !doc.candidate(&finder) {
                 continue;
             }
-            let source = doc.parse(self.budget)?;
+            let source = doc.parse_for(View::Cached(&index.parsed), self.budget)?;
             symbols += source.unit.symbols.len();
             ensure!(
                 symbols <= MAX_SYMBOLS,
@@ -206,7 +214,8 @@ impl Query<'_> {
             files.push(source);
             origins.push(origin);
             Ok(())
-        });
+        })
+        .with_cache(&index.parsed);
         for (location, initializer) in candidates {
             self.budget.check()?;
             let data = self

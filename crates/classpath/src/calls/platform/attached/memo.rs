@@ -128,6 +128,7 @@ impl Index {
         };
         Ok(Self {
             catalog: Arc::downgrade(&session.catalog),
+            parsed: Default::default(),
             documents,
             source_entries: memo
                 .scan
