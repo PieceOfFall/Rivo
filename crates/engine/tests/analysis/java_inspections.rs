@@ -20,6 +20,7 @@ mod injected_usage;
 mod javadoc_tags;
 mod loops;
 mod nullability;
+mod numeric;
 mod parameter_flow;
 mod registration;
 mod spring_reflection;
