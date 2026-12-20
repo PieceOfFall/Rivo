@@ -21,11 +21,20 @@ impl Literal {
     }
 }
 
+pub(super) fn integral_literal(node: Node<'_>) -> bool {
+    matches!(
+        node.kind(),
+        "decimal_integer_literal"
+            | "hex_integer_literal"
+            | "binary_integer_literal"
+            | "octal_integer_literal"
+            | "character_literal"
+    )
+}
+
 pub(super) fn literal(node: Node<'_>, text: &str) -> Option<Literal> {
-    match node.kind() {
-        "decimal_integer_literal" | "hex_integer_literal" | "binary_integer_literal"
-        | "octal_integer_literal" | "character_literal" => {}
-        _ => return None,
+    if !integral_literal(node) {
+        return None;
     }
     let raw = &text[node.byte_range()];
     if raw.ends_with(['l', 'L']) {
