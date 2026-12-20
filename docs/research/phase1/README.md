@@ -13,6 +13,11 @@
 | get_symbol_info | [符号定位、文档](../round10.md)、[推断](../round10-inference.md)、[相对链接](../idea-shared-semantics.md) | 作用域、SDK 方法事实、注入上下文、文档的生成与缩进变化 |
 | analyze_calls | [调用树与重载](../round10-calls.md)、[链式解析](../idea-shared-semantics.md) | 覆写、调用方向、合成节点身份、JShell 计数、请求次序、分页截断与超时 |
 
+## 可追溯的证据
+
+* [输入与首录摘要](inputs.md)保留六项目的请求顺序、参数范围、错误响应及超时项。
+* [诊断与检查注册](inspection-registry.md)将 109 个首录标识映射到 14 份声明和 15 个实现归档。另有 22 条无标识的诊断。
+
 ## 复核顺序
 
 1. 从同一构建的 MCP 注册和适配代码确定参数、读取范围、线程切换及每种返回。固定首录后再做单变量对照。
