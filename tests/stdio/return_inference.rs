@@ -90,6 +90,11 @@ fn both_arms_can_share_a_long_chain_of_earlier_values() -> Result<()> {
 
 fn contracts(file: &str, source: &str, expected: &[(&str, Option<&str>)]) -> Result<()> {
     let dir = tempfile::tempdir()?;
+    fs::create_dir(dir.path().join(".idea"))?;
+    fs::write(
+        dir.path().join(".idea/misc.xml"),
+        r#"<project><component name="ProjectRootManager" languageLevel="JDK_17" project-jdk-name="temurin21" project-jdk-type="JavaSDK"/></project>"#,
+    )?;
     let folder = source
         .lines()
         .next()
@@ -312,4 +317,74 @@ fn require_non_null_distinguishes_the_supplier_and_custom_overloads() -> Result<
             ("viaLeft", Some("\"true, _, _ -> !null\"")),
         ],
     )
+}
+
+fn method_info(
+    client: &mut Client,
+    request: i32,
+    path: &str,
+    source: &str,
+    name: &str,
+) -> Result<String> {
+    let (row, col) = source
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            line.find(&format!(" {name}("))
+                .map(|column| (row + 1, column + 2))
+        })
+        .unwrap_or_else(|| panic!("No method {name}"));
+    let reply = client.call(
+        request,
+        "get_symbol_info",
+        json!({"filePath":path,"line":row,"column":col}),
+    )?;
+    assert_ne!(reply["isError"], true, "{reply}");
+    let doc = reply["structuredContent"]["documentation"]
+        .as_str()
+        .unwrap()
+        .replace('\u{a0}', " ");
+    assert!(doc.contains(&format!("{name}(")), "{doc}");
+    Ok(doc)
+}
+
+fn annotations(doc: &str) -> Vec<&str> {
+    doc.split("_@")
+        .skip(1)
+        .map(|part| part.split_once("_[").expect(doc).0)
+        .collect()
+}
+
+#[test]
+fn delegation_names_are_merged_before_nullability_is_published() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = "src/reference/Branches.java";
+    let source = include_str!("../fixtures/navigation/returns/Branches.java");
+    fs::create_dir_all(dir.path().join("src/reference"))?;
+    fs::write(dir.path().join(path), source)?;
+    let mut client = Client::new(dir.path(), &[])?;
+    let expected: &[(&str, &[&str])] = &[
+        ("current", &["Contract(value = \" -> this\", pure = true)"]),
+        ("type", &["Contract(pure = true)"]),
+        ("buildStream", &["Contract(\"_ -> !null\")"]),
+        ("different", &["Contract(\"_, _, _ -> !null\")"]),
+        ("same", &["NotNull"]),
+        ("mixed", &["Contract(pure = true)", "NotNull"]),
+        (
+            "nullable",
+            &["Contract(value = \"true, _ -> !null; false, _ -> null\", pure = true)"],
+        ),
+        ("disjoint", &["Contract(\"_, _, _ -> !null\")"]),
+        ("writes", &[]),
+        (
+            "uncertain",
+            &["Contract(value = \"true, _ -> null; false, _ -> param2\", pure = true)"],
+        ),
+        ("cast", &["Contract(value = \"_ -> param1\", pure = true)"]),
+    ];
+    for (i, &(name, expected)) in expected.iter().enumerate() {
+        let doc = method_info(&mut client, i as i32 + 2, path, source, name)?;
+        assert_eq!(annotations(&doc), expected, "{doc}");
+    }
+    Ok(())
 }

@@ -1,7 +1,12 @@
 //! Source-backed facts and IDEA-compatible lightweight source inference
 //! (`JavaSourceInference`, `ParameterNullityInference`, `MethodReturnInferenceVisitor`,
 //! `ContractInferenceInterpreter`, `DelegationContract`) for quick documentation.
+mod calls;
+mod mutation;
 mod returns;
+
+use calls::Inference;
+use mutation::Mutation;
 
 use super::Doc;
 use crate::SymbolId;
@@ -10,10 +15,10 @@ use rivo_syntax::{Kind, Lang};
 use std::collections::{HashSet, VecDeque};
 use tree_sitter::{Node, Tree};
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct InferredAnnotations {
     pub contract: Option<String>,
-    pub pure: bool,
+    mutation: Mutation,
     pub return_not_null: bool,
     pub return_nullable: bool,
     pub not_null_params: Vec<bool>,
@@ -28,21 +33,9 @@ enum InferenceMode {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Nullability {
-    Top,
     NotNull,
     Nullable,
     Unknown,
-}
-
-impl Nullability {
-    fn merge(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Top, x) | (x, Self::Top) => x,
-            (Self::Nullable, _) | (_, Self::Nullable) => Self::Nullable,
-            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
-            (Self::NotNull, Self::NotNull) => Self::NotNull,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -238,7 +231,7 @@ impl Doc<'_> {
     }
 
     pub(super) fn infer_method(&self) -> Result<InferredAnnotations> {
-        let mut visited = HashSet::new();
+        let mut visited = Inference::default();
         self.infer_symbol(self.id, self.text, None, &mut visited)
     }
 
@@ -268,14 +261,14 @@ impl Doc<'_> {
         id: SymbolId,
         text: &str,
         parsed_tree: Option<&Tree>,
-        visited: &mut HashSet<SymbolId>,
+        visited: &mut Inference,
     ) -> Result<InferredAnnotations> {
         let mode = self.inference_mode(id);
         let sym = self.db.symbol(id);
         if mode == InferenceMode::Disabled
             || (mode == InferenceMode::Parameters && sym.params.is_empty())
-            || visited.len() >= 8
-            || !visited.insert(id)
+            || visited.active.len() >= 8
+            || !visited.active.insert(id)
         {
             return Ok(InferredAnnotations::default());
         }
@@ -296,7 +289,7 @@ impl Doc<'_> {
             .and_then(|n| n.child_by_field_name("body"))
             .filter(|n| !n.has_error())
         else {
-            visited.remove(&id);
+            visited.active.remove(&id);
             return Ok(InferredAnnotations::default());
         };
 
@@ -323,10 +316,14 @@ impl Doc<'_> {
                 && sym.params.len() == 1
                 && matches!(sym.params[0].ty.as_str(), "Object" | "java.lang.Object")
                 && !has_explicit_contract(&sym.annotations);
-            visited.remove(&id);
+            visited.active.remove(&id);
             return Ok(InferredAnnotations {
                 contract: is_object_equals.then(|| "null -> false".to_owned()),
-                pure: is_object_equals,
+                mutation: if is_object_equals {
+                    Mutation::Pure
+                } else {
+                    Mutation::Unknown
+                },
                 not_null_params,
                 ..Default::default()
             });
@@ -339,8 +336,6 @@ impl Doc<'_> {
         } else {
             self.infer_return_nullability(id, text, tree, body, visited)?
         };
-
-        let pure = !has_explicit_contract(&sym.annotations) && self.infer_purity(id, text, body);
 
         let is_object_equals = sym.name == "equals"
             && sym.ty == "boolean"
@@ -358,7 +353,13 @@ impl Doc<'_> {
             }
             post_process_contracts(raw, ret_is_prim, ret_nullability, &not_null_params)
         };
-        let pure = pure || (!has_explicit_contract(&sym.annotations) && is_object_equals);
+        let mutation = if has_explicit_contract(&sym.annotations) {
+            Mutation::Unknown
+        } else if is_object_equals {
+            Mutation::Pure
+        } else {
+            self.mutation(id, text, tree, body, visited)?
+        };
 
         if ret_nullability == Nullability::Nullable && contracts.iter().any(|c| c.ret.is_null()) {
             ret_nullability = Nullability::Unknown;
@@ -372,119 +373,14 @@ impl Doc<'_> {
                 .join("; ")
         });
 
-        visited.remove(&id);
+        visited.active.remove(&id);
         Ok(InferredAnnotations {
             contract,
-            pure,
+            mutation,
             return_not_null: !explicit_ret_null && ret_nullability == Nullability::NotNull,
             return_nullable: !explicit_ret_null && ret_nullability == Nullability::Nullable,
             not_null_params,
         })
-    }
-
-    /// Mirrors IDEA's `PurityInferenceVisitor`: a non-void method with `InferenceMode::Enabled`
-    /// is pure if it performs no field/array/parameter mutations, no `volatile` field reads, and
-    /// at most one call which is either a side-effect-free `new` (anonymous class or pure ctor)
-    /// or zero calls.
-    fn infer_purity(&self, id: SymbolId, text: &str, body: Node<'_>) -> bool {
-        let unit = self.db.unit(id.file);
-        let owner = self.db.owner_type(id);
-        let mut volatile_fields = HashSet::new();
-        let mut all_fields = HashSet::new();
-        if let Some(o) = owner {
-            for sym in &unit.symbols {
-                if matches!(sym.kind, Kind::Field | Kind::Constant) && sym.owner == Some(o.local) {
-                    all_fields.insert(sym.name.as_str());
-                    if sym.has_flag("volatile") {
-                        volatile_fields.insert(sym.name.as_str());
-                    }
-                }
-            }
-        }
-        let mut locals = HashSet::new();
-        let mut call_count = 0usize;
-        let mut single_call: Option<Node<'_>> = None;
-        let mut stack = vec![body];
-        while let Some(node) = stack.pop() {
-            match node.kind() {
-                "class_declaration"
-                | "interface_declaration"
-                | "enum_declaration"
-                | "record_declaration"
-                | "lambda_expression"
-                | "class_body" => continue,
-                "local_variable_declaration" => {
-                    let mut c = node.walk();
-                    for ch in node.named_children(&mut c) {
-                        if ch.kind() == "variable_declarator"
-                            && let Some(n) = ch.child_by_field_name("name")
-                        {
-                            locals.insert(&text[n.byte_range()]);
-                        }
-                    }
-                }
-                "assignment_expression" => {
-                    let Some(lhs) = node.child_by_field_name("left").map(skip_parens_and_casts)
-                    else {
-                        return false;
-                    };
-                    if lhs.kind() != "identifier" || !locals.contains(&text[lhs.byte_range()]) {
-                        return false;
-                    }
-                }
-                "update_expression" => {
-                    let mut c = node.walk();
-                    let operand = node
-                        .named_children(&mut c)
-                        .next()
-                        .map(skip_parens_and_casts);
-                    if !operand.is_some_and(|o| {
-                        o.kind() == "identifier" && locals.contains(&text[o.byte_range()])
-                    }) {
-                        return false;
-                    }
-                }
-                "synchronized_statement" => return false,
-                "method_invocation" => {
-                    call_count += 1;
-                    if call_count > 1 {
-                        return false;
-                    }
-                    single_call = Some(node);
-                }
-                "object_creation_expression" => {
-                    call_count += 1;
-                    if call_count > 1 {
-                        return false;
-                    }
-                    single_call = Some(node);
-                }
-                "identifier" if !volatile_fields.is_empty() => {
-                    let name = &text[node.byte_range()];
-                    if volatile_fields.contains(name) && !locals.contains(name) {
-                        return false;
-                    }
-                }
-                _ => {}
-            }
-            let mut cursor = node.walk();
-            for ch in node.named_children(&mut cursor) {
-                stack.push(ch);
-            }
-        }
-        let _ = all_fields;
-        match single_call {
-            None => true,
-            Some(call) if call.kind() == "object_creation_expression" => {
-                // Anonymous class creation (`new TimerTask() { ... }`) or simple value creation
-                // with no nested calls inside constructor arguments is pure.
-                let mut c = call.walk();
-                call.named_children(&mut c)
-                    .any(|ch| ch.kind() == "class_body")
-            }
-            Some(call) if call.kind() == "method_invocation" => is_pure_objects_call(text, call),
-            Some(_) => false,
-        }
     }
 
     fn is_known_nonnull_string_call(&self, id: SymbolId, text: &str, expr: Node<'_>) -> bool {
@@ -557,7 +453,7 @@ impl Doc<'_> {
         text: &str,
         tree: &Tree,
         body: Node<'_>,
-        visited: &mut HashSet<SymbolId>,
+        visited: &mut Inference,
     ) -> Result<Vec<Contract>> {
         let statements = block_statements(body);
         if statements.is_empty() {
@@ -625,6 +521,7 @@ impl Doc<'_> {
 
         let initial_states = vec![vec![Constraint::Any; params.len()]];
         let mut contracts = visit_statements(
+            &|call| visited.nonnull(id, call),
             text,
             &params,
             &prim_params,
@@ -653,7 +550,7 @@ impl Doc<'_> {
         mut expr: Node<'_>,
         mut negated: bool,
         caller_params: &[&str],
-        visited: &mut HashSet<SymbolId>,
+        visited: &mut Inference,
     ) -> Result<Option<Vec<Contract>>> {
         loop {
             match expr.kind() {
@@ -676,22 +573,14 @@ impl Doc<'_> {
         if expr.kind() != "method_invocation" {
             return Ok(None);
         }
-        let Some(callee) = self.resolve_same_file_or_owner_call(id, text, expr) else {
-            return Ok(Some(Vec::new()));
-        };
-        if callee == id || visited.contains(&callee) {
-            return Ok(Some(Vec::new()));
-        }
         let Some(arg_list) = expr.child_by_field_name("arguments") else {
             return Ok(Some(Vec::new()));
         };
         let call_args = named_children_vec(arg_list);
-        let callee_info = if callee.file == id.file {
-            self.infer_symbol(callee, text, Some(tree), visited)?
-        } else {
-            let sub_text = self.db.files[callee.file as usize].checked_text(self.project)?;
-            self.infer_symbol(callee, &sub_text, None, visited)?
-        };
+        let callee_info = self.call_info(id, text, tree, expr, visited)?;
+        if callee_info.recursive {
+            return Ok(Some(Vec::new()));
+        }
         let callee_contracts = callee_info
             .contract
             .as_deref()
@@ -715,108 +604,6 @@ impl Doc<'_> {
             });
         }
         Ok(Some(out))
-    }
-
-    fn resolve_same_file_or_owner_call(
-        &self,
-        caller: SymbolId,
-        text: &str,
-        call: Node<'_>,
-    ) -> Option<SymbolId> {
-        let name_node = call.child_by_field_name("name")?;
-        let name = &text[name_node.byte_range()];
-        let args = call
-            .child_by_field_name("arguments")
-            .map(named_children_vec)
-            .unwrap_or_default();
-        let owner = self.db.owner_type(caller)?;
-        let owner_sym = self.db.symbol(owner);
-        let owner_fqn = self.db.fqn(owner);
-
-        // Determine target owner class from receiver (if any).
-        let target_owner = match call.child_by_field_name("object") {
-            None => owner,
-            Some(recv) => {
-                let raw = text[recv.byte_range()].trim();
-                if raw == "this" || raw == owner_sym.name || raw == owner_fqn {
-                    owner
-                } else {
-                    let fqn = self.target(caller, raw)?;
-                    let [one] = self.db.types_named(&fqn) else {
-                        return None;
-                    };
-                    *one
-                }
-            }
-        };
-
-        let candidates: Vec<SymbolId> = self
-            .db
-            .named(name)
-            .iter()
-            .copied()
-            .filter(|&cand| {
-                let s = self.db.symbol(cand);
-                s.kind == Kind::Method
-                    && self.db.owner_type(cand) == Some(target_owner)
-                    && s.params.len() == args.len()
-            })
-            .collect();
-        if candidates.len() == 1 {
-            return Some(candidates[0]);
-        }
-        if candidates.is_empty() {
-            return None;
-        }
-        // Disambiguate overloads with the same arity using argument expressions.
-        let caller_sym = self.db.symbol(caller);
-        let arg_types: Vec<Option<String>> = args
-            .iter()
-            .map(|&arg| {
-                let a = skip_parens_and_casts(arg);
-                match a.kind() {
-                    "string_literal" | "text_block" => Some("java.lang.String".to_owned()),
-                    "decimal_integer_literal"
-                    | "hex_integer_literal"
-                    | "octal_integer_literal"
-                    | "binary_integer_literal" => Some("int".to_owned()),
-                    "true" | "false" => Some("boolean".to_owned()),
-                    "identifier" => {
-                        let ident = &text[a.byte_range()];
-                        caller_sym
-                            .params
-                            .iter()
-                            .find(|p| p.name == ident)
-                            .map(|p| self.qualified(caller, &p.ty))
-                    }
-                    "method_invocation" => wrapper_value_of_type(text, a),
-                    _ => None,
-                }
-            })
-            .collect();
-        let mut best: Option<(usize, SymbolId)> = None;
-        for cand in candidates {
-            let s = self.db.symbol(cand);
-            let mut score = 0usize;
-            let mut compatible = true;
-            for (arg_ty, param) in arg_types.iter().zip(&s.params) {
-                let p_fqn = self.qualified(cand, &param.ty);
-                if let Some(a_fqn) = arg_ty {
-                    if *a_fqn == p_fqn {
-                        score += 2;
-                    } else if p_fqn == "java.lang.Object" && !is_primitive_type(a_fqn) {
-                        score += 1;
-                    } else {
-                        compatible = false;
-                        break;
-                    }
-                }
-            }
-            if compatible && best.is_none_or(|(b, _)| score > b) {
-                best = Some((score, cand));
-            }
-        }
-        best.map(|(_, id)| id)
     }
 }
 
@@ -1227,6 +1014,7 @@ fn antecedents_returning(contracts: &[Contract], ret: RetVal) -> Vec<Vec<Constra
 }
 
 fn visit_statements(
+    known: &impl Fn(Node<'_>) -> bool,
     text: &str,
     params: &[&str],
     prim_params: &[bool],
@@ -1243,6 +1031,7 @@ fn visit_statements(
             "block" => {
                 let inner = block_statements(stmt);
                 out.extend(visit_statements(
+                    known,
                     text,
                     params,
                     prim_params,
@@ -1257,11 +1046,12 @@ fn visit_statements(
                     break;
                 };
                 let cond_contracts =
-                    visit_expr(text, params, prim_params, bool_params, &states, cond);
+                    visit_expr(known, text, params, prim_params, bool_params, &states, cond);
                 let true_states = antecedents_returning(&cond_contracts, RetVal::True);
                 let false_states = antecedents_returning(&cond_contracts, RetVal::False);
                 if let Some(then_s) = stmt.child_by_field_name("consequence") {
                     out.extend(visit_statements(
+                        known,
                         text,
                         params,
                         prim_params,
@@ -1272,6 +1062,7 @@ fn visit_statements(
                 }
                 if let Some(else_s) = stmt.child_by_field_name("alternative") {
                     out.extend(visit_statements(
+                        known,
                         text,
                         params,
                         prim_params,
@@ -1295,6 +1086,7 @@ fn visit_statements(
             "return_statement" => {
                 if let Some(expr) = first_non_comment_child(stmt) {
                     out.extend(visit_expr(
+                        known,
                         text,
                         params,
                         prim_params,
@@ -1313,6 +1105,7 @@ fn visit_statements(
 }
 
 fn visit_expr(
+    known: &impl Fn(Node<'_>) -> bool,
     text: &str,
     params: &[&str],
     prim_params: &[bool],
@@ -1323,7 +1116,17 @@ fn visit_expr(
     if states.is_empty() || states.len() > 300 {
         return Vec::new();
     }
-    let expr = skip_parens(expr);
+    let mut expr = skip_parens(expr);
+    // ContractInferenceInterpreter follows reference casts only. A primitive
+    // conversion can unbox, throw or produce a different value.
+    while expr.kind() == "cast_expression"
+        && expr
+            .child_by_field_name("type")
+            .is_some_and(|n| !is_primitive_type(&text[n.byte_range()]))
+        && let Some(inner) = expr.child_by_field_name("value")
+    {
+        expr = skip_parens(inner);
+    }
     match expr.kind() {
         "binary_expression" => {
             let (Some(left), Some(op_n), Some(right)) = (
@@ -1395,7 +1198,15 @@ fn visit_expr(
                     let mut final_contracts = Vec::new();
                     let mut cur = states.to_vec();
                     for op_node in [left, right] {
-                        let r = visit_expr(text, params, prim_params, bool_params, &cur, op_node);
+                        let r = visit_expr(
+                            known,
+                            text,
+                            params,
+                            prim_params,
+                            bool_params,
+                            &cur,
+                            op_node,
+                        );
                         final_contracts.extend(r.iter().filter(|c| c.ret == break_val).cloned());
                         cur = antecedents_returning(&r, cont_val);
                     }
@@ -1418,8 +1229,9 @@ fn visit_expr(
             ) else {
                 return Vec::new();
             };
-            let cc = visit_expr(text, params, prim_params, bool_params, states, cond);
+            let cc = visit_expr(known, text, params, prim_params, bool_params, states, cond);
             let mut out = visit_expr(
+                known,
                 text,
                 params,
                 prim_params,
@@ -1428,6 +1240,7 @@ fn visit_expr(
                 t,
             );
             out.extend(visit_expr(
+                known,
                 text,
                 params,
                 prim_params,
@@ -1441,7 +1254,7 @@ fn visit_expr(
             let Some(inner) = expr.named_child(0) else {
                 return Vec::new();
             };
-            visit_expr(text, params, prim_params, bool_params, states, inner)
+            visit_expr(known, text, params, prim_params, bool_params, states, inner)
                 .into_iter()
                 .map(|mut c| {
                     c.ret = c.ret.negate_bool();
@@ -1480,7 +1293,7 @@ fn visit_expr(
                 ret: RetVal::This,
             })
             .collect(),
-        "method_invocation" if is_jdk_nonnull_static_call(text, expr) => states
+        "method_invocation" if known(expr) || is_jdk_nonnull_static_call(text, expr) => states
             .iter()
             .map(|s| Contract {
                 constraints: s.clone(),
@@ -1777,26 +1590,6 @@ fn is_objects_require_non_null(text: &str, call: Node<'_>) -> bool {
     }
 }
 
-fn is_pure_objects_call(text: &str, call: Node<'_>) -> bool {
-    let Some(name) = call.child_by_field_name("name") else {
-        return false;
-    };
-    let mname = &text[name.byte_range()];
-    if !matches!(
-        mname,
-        "requireNonNull" | "equals" | "hashCode" | "isNull" | "nonNull"
-    ) {
-        return false;
-    }
-    match call.child_by_field_name("object") {
-        None => mname == "requireNonNull",
-        Some(obj) => matches!(
-            text[obj.byte_range()].trim(),
-            "Objects" | "java.util.Objects"
-        ),
-    }
-}
-
 fn stmt_requires_nonnull(expr: Node<'_>, name: &str, text: &str) -> bool {
     if expr.kind() != "method_invocation" || !is_objects_require_non_null(text, expr) {
         return false;
@@ -1855,24 +1648,4 @@ fn is_jdk_new_factory(text: &str, call: Node<'_>) -> bool {
         (text[obj.byte_range()].trim(), &text[name.byte_range()]),
         ("Pattern" | "java.util.regex.Pattern", "compile")
     )
-}
-
-fn wrapper_value_of_type(text: &str, call: Node<'_>) -> Option<String> {
-    let name = call.child_by_field_name("name")?;
-    if &text[name.byte_range()] != "valueOf" {
-        return None;
-    }
-    let obj = call.child_by_field_name("object")?;
-    let cls = match text[obj.byte_range()].trim() {
-        "Boolean" | "java.lang.Boolean" => "java.lang.Boolean",
-        "Byte" | "java.lang.Byte" => "java.lang.Byte",
-        "Short" | "java.lang.Short" => "java.lang.Short",
-        "Character" | "java.lang.Character" => "java.lang.Character",
-        "Integer" | "java.lang.Integer" => "java.lang.Integer",
-        "Long" | "java.lang.Long" => "java.lang.Long",
-        "Float" | "java.lang.Float" => "java.lang.Float",
-        "Double" | "java.lang.Double" => "java.lang.Double",
-        _ => return None,
-    };
-    Some(cls.to_owned())
 }

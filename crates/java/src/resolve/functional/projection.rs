@@ -58,7 +58,7 @@ impl Resolver<'_> {
                 release,
                 receiver,
                 &r.name,
-                args,
+                crate::resolve::api::PlatformArguments::invocation(file, r, args),
                 None,
                 platform::Bound::bind,
             )

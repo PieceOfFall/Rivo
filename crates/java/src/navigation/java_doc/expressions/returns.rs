@@ -5,15 +5,41 @@
 //! these dependencies with an explicit stack keeps long chains off the MCP
 //! worker stack. Cache by statement and declaration, so both arms of a ternary
 //! can read the old value without expanding the preceding chain twice.
+use super::Inference;
 use super::{
     Doc, Nullability, first_non_comment_child, skip_parens_and_casts, stmt_requires_nonnull,
 };
 use crate::SymbolId;
 use anyhow::Result;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use tree_sitter::{Node, Tree};
 
-use Nullability::{NotNull, Nullable, Unknown};
+use Returned::{Delegate, NotNull, Nullable, Unknown};
+
+/// A proved non-null delegate keeps its *name* until every reachable
+/// return has been merged. Two different delegate names force Unknown,
+/// even if a contract can still prove each individual call non-null.
+#[derive(Clone, Copy)]
+enum Returned<'t> {
+    Top,
+    Unknown,
+    Nullable,
+    NotNull,
+    Delegate(&'t str),
+}
+
+impl Returned<'_> {
+    fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Top, value) | (value, Self::Top) => value,
+            (Nullable, _) | (_, Nullable) => Nullable,
+            (Unknown, _) | (_, Unknown) => Unknown,
+            (NotNull, value) | (value, NotNull) => value,
+            (Delegate(a), Delegate(b)) if a == b => self,
+            (Delegate(_), Delegate(_)) => Unknown,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Local<'t> {
@@ -23,19 +49,19 @@ struct Local<'t> {
 
 // None means "no evidence here, keep looking". Some(Unknown) is a barrier
 // such as a write inside a loop. Looking past that barrier would be unsound.
-type Evidence = Option<Nullability>;
+type Evidence<'t> = Option<Returned<'t>>;
 
 enum Task<'t> {
-    Value(Evidence),
+    Value(Evidence<'t>),
     Expression(Node<'t>),
     Before(Node<'t>, Local<'t>),
     Remember(Node<'t>, Local<'t>),
     Statement(Node<'t>, Local<'t>),
     Previous(Node<'t>, Local<'t>, bool),
     NextArm(Node<'t>),
-    Merge(Nullability),
+    Merge(Returned<'t>),
     Else(Node<'t>, Local<'t>),
-    JoinIf(Node<'t>, Local<'t>, Evidence),
+    JoinIf(Node<'t>, Local<'t>, Evidence<'t>),
 }
 
 struct Flow<'a, 'db, 't> {
@@ -43,8 +69,8 @@ struct Flow<'a, 'db, 't> {
     id: SymbolId,
     text: &'t str,
     tree: &'t Tree,
-    visited: &'a mut HashSet<SymbolId>,
-    before: HashMap<(Node<'t>, usize), Nullability>,
+    visited: &'a mut Inference,
+    before: HashMap<(Node<'t>, usize), Returned<'t>>,
     work: Vec<Task<'t>>,
 }
 
@@ -55,7 +81,7 @@ impl Doc<'_> {
         text: &'t str,
         tree: &'t Tree,
         body: Node<'t>,
-        visited: &mut HashSet<SymbolId>,
+        visited: &mut Inference,
     ) -> Result<Nullability> {
         let mut flow = Flow {
             doc: self,
@@ -66,7 +92,7 @@ impl Doc<'_> {
             before: HashMap::new(),
             work: Vec::new(),
         };
-        let mut acc = Nullability::Top;
+        let mut acc = Returned::Top;
         let mut exits = false;
         let mut stack = vec![body];
         let mut steps = 0;
@@ -105,16 +131,15 @@ impl Doc<'_> {
             stack.extend(node.named_children(&mut cursor));
         }
         Ok(match acc {
-            Nullability::Top => Unknown,
-            Nullable if exits => Unknown,
-            NotNull if body.has_error() => Unknown,
-            other => other,
+            Nullable if !exits => Nullability::Nullable,
+            NotNull | Delegate(_) if !body.has_error() => Nullability::NotNull,
+            _ => Nullability::Unknown,
         })
     }
 }
 
 impl<'t> Flow<'_, '_, 't> {
-    fn evaluate(&mut self, expr: Node<'t>) -> Result<Nullability> {
+    fn evaluate(&mut self, expr: Node<'t>) -> Result<Returned<'t>> {
         use Task::*;
         self.work.push(Expression(expr));
         let mut result = None;
@@ -187,8 +212,6 @@ impl<'t> Flow<'_, '_, 't> {
             | "character_literal"
             | "true"
             | "false"
-            | "class_literal"
-            | "this"
             | "binary_expression" => Value(Some(NotNull)),
             "identifier" => self.read(expr)?,
             "ternary_expression" => {
@@ -204,25 +227,15 @@ impl<'t> Flow<'_, '_, 't> {
                 }
             }
             "method_invocation" => {
-                let nonnull = if let Some(callee) = self
+                let nonnull = self
                     .doc
-                    .resolve_same_file_or_owner_call(self.id, self.text, expr)
-                {
-                    let sub = if callee.file == self.id.file {
-                        self.doc
-                            .infer_symbol(callee, self.text, Some(self.tree), self.visited)?
-                    } else {
-                        let sub_text = self.doc.db.files[callee.file as usize]
-                            .checked_text(self.doc.project)?;
-                        self.doc
-                            .infer_symbol(callee, &sub_text, None, self.visited)?
-                    };
-                    sub.return_not_null
-                } else {
-                    self.doc
-                        .is_known_nonnull_string_call(self.id, self.text, expr)
-                };
-                Value(Some(if nonnull { NotNull } else { Unknown }))
+                    .call_info(self.id, self.text, self.tree, expr, self.visited)?
+                    .return_not_null;
+                let method = expr.child_by_field_name("name");
+                Value(Some(match method {
+                    Some(name) if nonnull => Delegate(&self.text[name.byte_range()]),
+                    _ => Unknown,
+                }))
             }
             _ => Value(Some(Unknown)),
         };
@@ -363,9 +376,9 @@ impl<'t> Flow<'_, '_, 't> {
         &self,
         stmt: Node<'t>,
         local: Local<'t>,
-        mut left: Evidence,
-        mut right: Evidence,
-    ) -> Result<Evidence> {
+        mut left: Evidence<'t>,
+        mut right: Evidence<'t>,
+    ) -> Result<Evidence<'t>> {
         let then_exits = abrupt(stmt.child_by_field_name("consequence"));
         let else_exits = abrupt(stmt.child_by_field_name("alternative"));
         if let Some(condition) = stmt.child_by_field_name("condition") {
@@ -520,7 +533,7 @@ struct Effects {
 }
 
 impl Effects {
-    fn evidence(&self) -> Evidence {
+    fn evidence(&self) -> Evidence<'static> {
         if self.write {
             Some(Unknown)
         } else {

@@ -33,3 +33,21 @@ Linux x86_64 下通过同一 stdio 客户端发送第一个方法的查询，修
 - [委托返回值](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/intellij/codeInspection/dataFlow/inference/inferenceResults.kt#L129-L167) 检查各委托调用的目标。MyBatis 第 170 项的接收者来自 Class.getDeclaredConstructor，调用目标是 Constructor.newInstance(Object...)。仓库[同版 JDK 注解元数据](../../crates/java-se/data/annotations/README.md)已经记录该声明返回非空。原推断按字符串猜测一部分调用，未查询此声明。
 
 [Purity.java](../../tests/fixtures/navigation/returns/Purity.java) 和 [Mutation.java](../../tests/fixtures/navigation/returns/Mutation.java) 另录了 23 和 24 个方法。包含两个相同参数个数的重载、重名的 Math、别名数组、字段遮蔽、对当前对象及其他对象的调用。实录中 Mutation.local 的形参与成员同名，期望仍是 mutates = "this"。Mutation.readThis 的带限定读取和 Purity.testReadVolatile 的不带限定读取也有区别。公开接口的三组契约断言在 461ad59 均失败，原两项回归继续通过。
+
+[Delegates.java](../../tests/fixtures/navigation/returns/Delegates.java) 在同一份 Java 17 工程里补充 10 个反射和重载用例。前 3 项的返回值有非空标记，用户声明的同名接口方法没有。Objects.requireNonNull 的 String 和 Supplier 重载产生相同的条件契约，Supplier 版本没有 pure。最初仅按类型比较已推断的实参，把 lambda 当成未知类型，无法排除接受 String 的候选。REA 导出 intellij.java.psi.jar（7c83ea6712c7）的 MethodCandidateInfo 与 LambdaUtil，以及 intellij.java.psi.impl.jar（894950f4c796）的 PsiLambdaExpressionImpl 与 JavaMethodsConflictResolver。前者检查每个表达式对候选形参的潜在兼容性，后者在 isPotentiallyCompatible 中先检查是否为函数式接口和形参数量，再检查方法体与返回值。原有源码重载路径已经有前两项判断，Java SE 声明选择缺少调用点的表达式信息。未解析接口不能据此判为不兼容。
+
+### SDK 字节码中的副作用
+
+反编译同一构建的 DataInterpreter、EffectQuantum、DataValue、BytecodeAnalysisConverter 后，核对 Temurin 21 的 java.lang.Throwable、java.lang.Object 与 java.lang.Math 的 Code 属性。DataInterpreter 把写入的接收者、目标字段和调用时的参数分开记录。读 volatile 字段不能当作透明读取。HardCodedPurity 把 Throwable.fillInStackTrace() 记为修改接收者。BytecodeAnalysisConverter.addEffectAnnotations 只在转换构造器的签名时忽略对新实例的写入。Throwable 的构造器同时含有对自身的 putfield、读取静态哨兵和调用 fillInStackTrace，不能从构造器名称推断纯度。Java 17 语言级别的公开接口对照中，修正重载选择后 4 组通过，3 组仍失败。涉及构造器及 Math.abs 的 9 个方法仍缺少纯度或变更目标。
+
+### 分支中的委托方法名
+
+一轮独立回归出现 [buildStream](../../crates/engine/tests/analysis/documentation.rs) 的互补条件合并失效。保留原断言，再以 [Branches.java](../../tests/fixtures/navigation/returns/Branches.java) 在相同 IDEA 环境录制 11 项。两路分别调用 trim 时推断非空。trim 与 strip 或 empty 与 of 分属不同名称时，返回值没有非空注解，但各分支可以产生非空契约。该区别同样适用于不同的 return 语句及赋值分支。返回 this 和类字面量均无自动非空注解。
+
+[ReturnValue.merge](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/intellij/codeInspection/dataFlow/inference/MethodReturnInferenceVisitor.java#L516-L569) 保留委托方法名和表达式范围，不同方法名相遇时引入未知。契约由分开的 MethodCallContract 判断委托目标的空性。二者在 JavaSourceInference.postProcessContracts 处汇合，已推断返回非空时才去掉冗余的非空契约。
+
+### 复测记录
+
+对照文档时只比较原始 MCP 结果，不归一化空白或推断注解。新实现对 18 个 Flow、24 个 Mutation、10 个 Delegates、11 个 Branches 共 63 个请求逐个一致。8 项 stdio 回归及原有的 57 项引擎文档测试全部通过。Java 与 classpath 两个 crate 通过全目标 Clippy。保留之前的 buildStream 断言。6 个真实项目的 293 项符号查询从 245 项完全一致提升至 255 项，新增 Guava 5、Commons Lang 4、MyBatis 1，未丢失已有匹配。
+
+当前限制包括源码委托深度保护、Java SE 外部注解的覆盖面及字节码证明范围。后者使用项目所选 SDK 的实际二进制，按声明参数类型及构造器描述符查询。每次证明有 24 个类、4 MiB 和 4,096 条指令的上限。未识别的副作用、复杂控制流中的接收者身份、无 Code 属性和缺少目标时不证明纯度。完整的静态效果方程求解和所有第三方库方法尚未覆盖。

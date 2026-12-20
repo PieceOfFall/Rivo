@@ -9,6 +9,7 @@ pub(crate) mod owner;
 pub use lines::executable_lines;
 pub(super) mod names;
 pub(crate) mod nullity;
+pub(crate) mod purity;
 pub(super) mod reflection;
 pub(super) mod view;
 use anyhow::{Context, Result, bail, ensure};

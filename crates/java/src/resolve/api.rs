@@ -1,7 +1,11 @@
 //! Shared Java SE member selection. Checking a call may use a throws list
 //! common to multiple overloads. Navigation needs one declaration identity.
 mod fields;
-use super::{Resolver, Ty, applicability::Phase, functional::platform};
+use super::{
+    Resolver, Ty,
+    applicability::{Phase, SourceArguments},
+    functional::platform,
+};
 use crate::RefId;
 use rivo_java_se::generics::Method;
 use rivo_syntax::{Expr, UseKind};
@@ -13,6 +17,14 @@ pub struct ApiMethod {
     pub params: Vec<String>,
     pub is_static: bool,
     pub varargs: bool,
+}
+
+impl ApiMethod {
+    /// JDK external annotations are keyed by the declaration's original
+    /// parameter types, including generic names and varargs as arrays.
+    pub fn annotation_key(&self) -> String {
+        format!("{}#{}({})", self.owner, self.name, self.params.join(","))
+    }
 }
 
 fn declaration(owner: &str, item: &Method) -> Option<ApiMethod> {
@@ -28,6 +40,31 @@ fn declaration(owner: &str, item: &Method) -> Option<ApiMethod> {
             .map(|t| format!("{}{}", t.name, "[]".repeat(t.dimensions)))
             .collect(),
     })
+}
+
+/// Keep the invocation expressions when overload selection starts from
+/// a source call. Projected argument types alone erase lambda arity.
+#[derive(Clone, Copy)]
+pub(super) struct PlatformArguments<'a> {
+    types: &'a [Ty],
+    source: Option<SourceArguments<'a>>,
+}
+
+impl<'a> PlatformArguments<'a> {
+    pub(super) fn invocation(file: u32, site: &'a rivo_syntax::Reference, types: &'a [Ty]) -> Self {
+        Self {
+            types,
+            source: Some(SourceArguments::invocation(file, site)),
+        }
+    }
+}
+impl<'a> From<&'a [Ty]> for PlatformArguments<'a> {
+    fn from(types: &'a [Ty]) -> Self {
+        Self {
+            types,
+            source: None,
+        }
+    }
 }
 
 impl Resolver<'_> {
@@ -167,7 +204,14 @@ impl Resolver<'_> {
             };
         }
         let args = self.arguments(id.file, r);
-        self.select_api(release, &receiver, name, &args, statics, declaration)
+        self.select_platform(
+            release,
+            &receiver,
+            name,
+            PlatformArguments::invocation(id.file, r, &args),
+            statics,
+            |view, index| declaration(&view.name, &view.decl.declarations[index]),
+        )
     }
 
     /// A same-arity family can have several outputs. Try the applicable
@@ -215,9 +259,14 @@ impl Resolver<'_> {
         static_only: Option<bool>,
         select: impl Fn(&str, &Method) -> Option<T>,
     ) -> Option<T> {
-        self.select_platform(release, receiver, name, args, static_only, |view, index| {
-            select(&view.name, &view.decl.declarations[index])
-        })
+        self.select_platform(
+            release,
+            receiver,
+            name,
+            args.into(),
+            static_only,
+            |view, index| select(&view.name, &view.decl.declarations[index]),
+        )
     }
 
     /// JLS 15.12.2 considers fixed arity before boxing and varargs.
@@ -228,8 +277,9 @@ impl Resolver<'_> {
         release: Option<u16>,
         view: &platform::View,
         method: &Method,
-        args: &[Ty],
+        arguments: PlatformArguments<'_>,
     ) -> Option<(Phase, bool)> {
+        let args = arguments.types;
         let params = &method.signature()?.inputs;
         let applicable = |expand: bool| {
             let mut phase = if expand {
@@ -252,6 +302,12 @@ impl Resolver<'_> {
                     {
                         return None;
                     }
+                }
+                if arg.name == "<lambda>"
+                    && let Some(source) = arguments.source
+                    && !self.accepts_functional_argument(source, i, &expected, release)
+                {
+                    return None;
                 }
                 if arg.unknown() || expected.unknown() || arg.name == "<lambda>" {
                     exact = false;
@@ -284,7 +340,7 @@ impl Resolver<'_> {
         release: Option<u16>,
         receiver: &Ty,
         name: &str,
-        args: &[Ty],
+        args: PlatformArguments<'_>,
         static_only: Option<bool>,
         select: impl Fn(&platform::View, usize) -> Option<T>,
     ) -> Option<T> {

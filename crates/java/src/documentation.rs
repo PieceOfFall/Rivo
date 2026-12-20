@@ -231,6 +231,9 @@ impl DocMethod {
 }
 
 pub trait DocLibrary {
+    /// Require a proof from the configured SDK's class files.
+    fn pure_platform_call(&self, method: &crate::ApiMethod) -> anyhow::Result<bool>;
+
     fn qualify(&self, unit: &rivo_syntax::Unit, name: &str) -> Option<String>;
     fn package(&self, name: &str) -> bool;
     fn comment(

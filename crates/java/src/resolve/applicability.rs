@@ -34,6 +34,21 @@ pub(super) struct Applicable {
 }
 
 impl Resolver<'_> {
+    pub(super) fn accepts_functional_argument(
+        &self,
+        source: SourceArguments<'_>,
+        i: usize,
+        target: &Ty,
+        release: Option<u16>,
+    ) -> bool {
+        if self.db.unit(source.file).lang == Lang::Java
+            && let Some(Expr::Functional(offset)) = source.expressions.get(i)
+        {
+            return self.possible_functional_target(source.file, *offset, target, release);
+        }
+        true
+    }
+
     /// Method arguments are resolved in the caller, prior to substituting
     /// the signature in the declaration's own scope.
     pub(super) fn bind_explicit<'a>(
@@ -129,9 +144,7 @@ impl Resolver<'_> {
                 target = self.ty(id.file, Some(id.local), text, &map);
             }
             if actual.name == "<lambda>"
-                && self.db.unit(source.file).lang == Lang::Java
-                && let Some(Expr::Functional(offset)) = source.expressions.get(i)
-                && !self.possible_functional_target(source.file, *offset, &target, release)
+                && !self.accepts_functional_argument(source, i, &target, release)
             {
                 return None;
             }

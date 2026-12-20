@@ -141,7 +141,7 @@ impl Resolver<'_> {
             self.db.release(file),
             receiver,
             name,
-            actuals,
+            actuals.into(),
             None,
             platform::Bound::bind,
         )?;

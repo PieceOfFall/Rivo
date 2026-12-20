@@ -142,6 +142,30 @@ impl<'a> Library<'a> {
 }
 
 impl DocLibrary for Library<'_> {
+    fn pure_platform_call(&self, method: &rivo_java::ApiMethod) -> Result<bool> {
+        let Some(catalog) = self.catalog else {
+            return Ok(false);
+        };
+        let mut bytes_read = 0usize;
+        classfile::purity::proves_pure(method, self.budget, |owner| {
+            let Some(loc) = catalog
+                .get(owner)
+                .and_then(|source| catalog.indexed_binary(owner, source))
+            else {
+                return Ok(None);
+            };
+            if !catalog.archives.roots[loc.root].sdk() {
+                return Ok(None);
+            }
+            let Ok(bytes) = catalog.archives.content(&loc, self.budget) else {
+                self.budget.check()?;
+                return Ok(None);
+            };
+            bytes_read = bytes_read.saturating_add(bytes.len());
+            Ok((bytes_read <= 4 * 1024 * 1024).then_some(bytes))
+        })
+    }
+
     fn qualify(&self, unit: &Unit, name: &str) -> Option<String> {
         let catalog = self.catalog?;
         let mut targets = qualify(catalog, unit, name);

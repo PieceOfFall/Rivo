@@ -341,40 +341,15 @@ impl Doc<'_> {
                 AnnotationSite::Declaration,
             );
             let inferred_info = self.infer_method()?;
-            match (&inferred_info.contract, inferred_info.pure) {
-                (Some(contract), true) => {
-                    let args = format!("(value = \"{contract}\",{NBSP}pure = true)");
-                    text.push_str(&format!(
-                        "{}{NBSP}\n",
-                        self.inferred_ann(
-                            "org.jetbrains.annotations.Contract",
-                            "Contract",
-                            Some(&args)
-                        )
-                    ));
-                }
-                (Some(contract), false) => {
-                    let args = format!("(\"{contract}\")");
-                    text.push_str(&format!(
-                        "{}{NBSP}\n",
-                        self.inferred_ann(
-                            "org.jetbrains.annotations.Contract",
-                            "Contract",
-                            Some(&args)
-                        )
-                    ));
-                }
-                (None, true) => {
-                    text.push_str(&format!(
-                        "{}{NBSP}\n",
-                        self.inferred_ann(
-                            "org.jetbrains.annotations.Contract",
-                            "Contract",
-                            Some("(pure = true)")
-                        )
-                    ));
-                }
-                (None, false) => {}
+            if let Some(args) = inferred_info.contract_attributes() {
+                text.push_str(&format!(
+                    "{}{NBSP}\n",
+                    self.inferred_ann(
+                        "org.jetbrains.annotations.Contract",
+                        "Contract",
+                        Some(&args)
+                    )
+                ));
             }
             if inferred_info.return_not_null {
                 text.push_str(&format!(

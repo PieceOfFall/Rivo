@@ -32,7 +32,7 @@ impl Target {
         match &self.member {
             Item::Type => self.owner.clone(),
             Item::Field(name) => format!("{}#{name}", self.owner),
-            Item::Method(api) => format!("{}#{}({})", self.owner, api.name, api.params.join(",")),
+            Item::Method(api) => api.annotation_key(),
         }
     }
 
