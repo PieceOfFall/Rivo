@@ -251,6 +251,8 @@
 * [Bean 的有效类型](spring-effective-types.md)五个提供方的输入、顺序、失败、额外类型与泛型回退。
 * [FactoryBean 的产物](spring-factory-products.md)对照 100 条资源记录和实际选择，追踪继承、源码、ASM 指令与两层泛型回退。
 * [工厂属性与专用解析器](spring-factory-resolvers.md)固定名称、Java setter、XML 引用、代理、方法、字段、Mapper 及字符串回溯。
+* [抑制器选择与 ID](suppression-dispatch.md)涵盖 2308 个声明的名称来源、专用覆写、模板语言、别名回退和登记顺序。
+* [Java 语句和声明抑制](java-suppression.md)追到注释分组、变量常量、Generated、包、反查及高亮位置。
 
 ## 复核顺序
 
