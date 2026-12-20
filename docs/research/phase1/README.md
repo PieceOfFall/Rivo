@@ -243,6 +243,11 @@
 * [局部检查可用性](local-gates.md)2,252 条局部声明的文件入口、特性要求和会话钩子。
 * [输出调用的日志断点建议](logpoint-inspection.md)解析两种 println，区分模块关闭、注册和最终输出，追到行间断点的类型、行和占位。
 * [日志断点目标行](logpoint-anchors.md)查找语句、分支可达性、块尾兜底和调试器实际遍历 PSI 的两套判断。
+* [Spring 库与版本判断](spring-library.md)项目库表、坐标与文件名、模块版本、预发布标记比较和根变动失效。
+* [Spring 组件语义](spring-stereotypes.md)跟踪 SemService 和 JAM 的子键、直接注解模式、组合注解、扩展与缓存。
+* [字段注入建议](spring-fields.md)从 UAST 入口追到模块注解集、元注解作用域、后处理器、整类排除与源注解定位。
+* [Spring Bean 的两次检索](spring-bean-search.md)区分存在性与具体映射、两种模型遍历、声明和有效类型、同名筛选与缓存。
+* [Spring 模型的选择](spring-model-selection.md)从类找到上下文，区分模块与依赖、显式配置、局部模型缓存和自动发现的强连通分量。
 
 ## 复核顺序
 
