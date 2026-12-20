@@ -1,8 +1,10 @@
 //! Java inspection IDs can have aliases that differ from the configured rule.
 mod annotations;
+mod declarations;
 mod statements;
 
 use crate::Collector;
+use declarations::Declarations;
 use rivo_classpath::CheckClasspath;
 use rivo_syntax::{Kind, javadoc};
 use std::sync::Arc;
@@ -50,7 +52,7 @@ impl Collector<'_> {
 /// statement. Resolve their constant values once per file.
 #[derive(Default)]
 pub(super) struct Scopes {
-    declarations: Ranges,
+    declarations: Declarations,
     statements: Option<statements::Statements>,
 }
 
@@ -97,9 +99,8 @@ impl Scopes {
             }
         }
         annotations::collect(&mut declarations, tree, text, resolver, file, classpath, report)?;
-        declarations.sort_unstable_by_key(|(range, _)| range.start);
         Ok(Self {
-            declarations,
+            declarations: Declarations::build(declarations, report.budget)?,
             statements,
         })
     }
@@ -118,11 +119,7 @@ impl Scopes {
 
     fn covers_byte(&self, byte: usize, id: &str) -> bool {
         self.statements.as_ref().is_some_and(|s| s.covers(byte, id))
-            || self
-                .declarations
-                .iter()
-                .take_while(|(range, _)| range.start <= byte)
-                .any(|(range, list)| range.contains(&byte) && java_ids(list, id))
+            || self.declarations.covers(byte, id)
     }
 }
 
