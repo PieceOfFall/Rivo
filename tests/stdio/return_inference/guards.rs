@@ -1,0 +1,175 @@
+//! Same-source controls for the call matcher and delegate mapping.
+use super::{Client, Result, fs, json, sdk_project};
+const PRECONDITIONS: &str =
+    include_str!("../../fixtures/navigation/returns/guards/Preconditions.java");
+const VALIDATE: &str = include_str!("../../fixtures/navigation/returns/guards/Validate.java");
+const SHAPES: &str = include_str!("../../fixtures/navigation/returns/guards/Shapes.java");
+
+fn query(source: &str, class: &str, cases: &[(&str, &[&str])]) -> Result<()> {
+    let dir = sdk_project()?;
+    let pkg = source
+        .lines()
+        .next()
+        .unwrap()
+        .trim_start_matches("package ")
+        .trim_end_matches(';');
+    let folder = format!("src/{}", pkg.replace('.', "/"));
+    let path = format!("{folder}/{class}.java");
+    fs::create_dir_all(dir.path().join(&folder))?;
+    fs::write(dir.path().join(&path), source)?;
+    let mut mcp = Client::new(dir.path(), &[])?;
+    let mut diffs = Vec::new();
+    for (i, (token, expected)) in cases.iter().enumerate() {
+        let (line, column) = source
+            .lines()
+            .enumerate()
+            .find_map(|(i, l)| l.find(token).map(|j| (i + 1, j + 1)))
+            .unwrap_or_else(|| panic!("{token}"));
+        let reply = mcp.call(
+            2 + i as i32,
+            "get_symbol_info",
+            json!({"filePath":path,"line":line,"column":column}),
+        )?;
+        assert_ne!(reply["isError"], true, "{reply}");
+        let doc = reply["structuredContent"]["documentation"]
+            .as_str()
+            .unwrap()
+            .replace('\u{a0}', " ");
+        let method = token.split('(').next().unwrap();
+        assert!(doc.contains(&format!("{method}(")), "{doc}");
+        let actual = doc
+            .split("_@")
+            .skip(1)
+            .filter_map(|s| s.split_once("_[").map(|r| r.0))
+            .collect::<Vec<_>>();
+        if &actual[..] != *expected {
+            diffs.push(format!("{token} {actual:?} expected {expected:?}"));
+        }
+    }
+    assert!(diffs.is_empty(), "{pkg}.{class}\n{}", diffs.join("\n"));
+    Ok(())
+}
+
+#[test]
+fn library_contracts_use_the_resolved_declaration_and_arity() -> Result<()> {
+    let check = r#"Contract(value = "false -> fail", pure = true)"#;
+    let param = r#"Contract(value = "_ -> param1", pure = true)"#;
+    let guard = r#"Contract(value = "null -> fail; _ -> param1", pure = true)"#;
+    query(
+        PRECONDITIONS,
+        "Preconditions",
+        &[
+            (
+                "checkState(boolean condition, String",
+                &[r#"Contract(value = "false, _, _ -> fail", pure = true)"#],
+            ),
+            ("checkState(boolean condition)", &[check]),
+            ("checkState()", &[]),
+            ("checkState(boolean condition, Object", &[]),
+            (
+                "checkArgument(",
+                &[r#"Contract(value = "false, _ -> fail", pure = true)"#],
+            ),
+            ("checkNotNull(T", &[guard]),
+            (
+                "checkNotNull(Object x, String message,",
+                &[r#"Contract(value = "null, _, _ -> fail; _, _, _ -> param1", pure = true)"#],
+            ),
+            (
+                "checkNotNull(Object x, String message)",
+                &[
+                    r#"Contract(value = "null, _ -> fail; _, _ -> param1", pure = true)"#,
+                    "NotNull",
+                ],
+            ),
+            (
+                "checkNotNull(Object x, int",
+                &[r#"Contract(value = "_, _ -> param1", pure = true)"#],
+            ),
+            ("checkNotNull(int", &[guard]),
+            ("checkOther(", &[]),
+            ("testCall(", &[check]),
+            (
+                "testNonNull(",
+                &[r#"Contract(value = "null -> fail; !null -> param1", pure = true)"#],
+            ),
+        ],
+    )?;
+    query(
+        &PRECONDITIONS.replace("com.google.common.base", "tester"),
+        "Preconditions",
+        &[
+            ("checkState(boolean condition, String", &[]),
+            ("checkNotNull(T", &[param]),
+            ("checkArgument(", &[]),
+        ],
+    )?;
+    for (pkg, class) in [
+        ("org.apache.commons.lang3", "Validate"),
+        ("org.apache.commons.lang", "Validate"),
+        ("org.springframework.util", "Assert"),
+    ] {
+        query(
+            &VALIDATE
+                .replace("org.apache.commons.lang3", pkg)
+                .replace("Validate", class),
+            class,
+            &[
+                (
+                    "isTrue(",
+                    &[r#"Contract(value = "false, _ -> fail", pure = true)"#],
+                ),
+                ("state(boolean", &[check]),
+                ("state()", &[]),
+                ("notNull(Object x)", &[guard]),
+                (
+                    "notNull(Object x, String",
+                    &[r#"Contract(value = "null, _ -> fail", pure = true)"#],
+                ),
+            ],
+        )?;
+    }
+    query(
+        &VALIDATE.replace("org.apache.commons.lang3", "tester"),
+        "Validate",
+        &[
+            ("isTrue(", &[]),
+            ("state(boolean", &[]),
+            ("notNull(Object x)", &[param]),
+        ],
+    )
+}
+
+#[test]
+fn delegation_treats_an_absent_receiver_separately_from_an_explicit_this() -> Result<()> {
+    query(
+        SHAPES,
+        "Shapes",
+        &[
+            (
+                "testDirect(",
+                &[r#"Contract(value = " -> this", pure = true)"#],
+            ),
+            ("testForward(", &["Contract(pure = true)"]),
+            ("testForwardStatic(", &[r#"Contract(mutates = "this")"#]),
+            ("testForwardParam(", &[r#"Contract(mutates = "this")"#]),
+        ],
+    )
+}
+
+#[test]
+fn passing_a_value_is_not_a_dereference_in_return_inference() -> Result<()> {
+    query(
+        SHAPES,
+        "Shapes",
+        &[("testRequire(", &[r#"Contract("_, _, _ -> param1")"#])],
+    )?;
+    query(
+        VALIDATE,
+        "Validate",
+        &[(
+            "testRequire(",
+            &[r#"Contract(value = "_ -> param1", pure = true)"#],
+        )],
+    )
+}

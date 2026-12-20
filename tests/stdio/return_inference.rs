@@ -664,3 +664,6 @@ fn short_annotations_need_resolved_imports_and_module_defaults_are_the_fallback(
     assert!(!doc.contains("_@NotNull_"), "{doc}");
     Ok(())
 }
+
+#[path = "return_inference/guards.rs"]
+mod guards;
