@@ -23,7 +23,7 @@ REA 核对分发包 `plugins/java/lib/modules/intellij.java.analysis.impl.jar`�
 
 ## 验证状态
 
-上述两个 Java 文件来自 IDEA 实录。其余输入是根据实现推导的回归用例，覆盖改动前后常量数值相同的跨文件编辑、遮蔽、括号、重载、变参、复合赋值、移位、等价、带副作用的表达式和独立抑制。它们尚未在该 IDEA 构建上单独回放。云端终端离线期间保留在独立候选分支。需要运行以下测试和工作区门禁，再比较真实项目增减的诊断及延迟。
+上述两个 Java 文件来自 IDEA 实录。其余输入是根据实现推导的回归用例，覆盖改动前后常量数值相同的跨文件编辑、遮蔽、括号、重载、变参、复合赋值、移位、等价、带副作用的表达式和独立抑制。终端恢复后，按固定构建录制 12 份 Java 文件的两种公开请求。增量和取消另外在 Rust 测试中执行。
 
 ```bash
 cargo test --locked -p rivo-engine --test analysis java_inspections::numeric
@@ -41,7 +41,7 @@ cargo build --release --bin rivo --locked
 
 [候选查询](../../crates/java/src/resolve/numeric.rs)使用字段名和本文件局部声明名的并集。名字较少时按名称获取当前文件的倒排表切片。名字多于当前文件的引用总数时逐个检查文件内引用，用二分查找确认字段名。两个入口都只保留值引用，调用同一解析器确认实际声明，排除参数，再按声明编号核实初始化器。按名称去重不会把不同位置的同名引用合并。两条路径按文件内引用编号返回，后续期望类型检查相同。
 
-[Bindings.java](../../tests/fixtures/inspections/numeric/Bindings.java)在有无 256 个额外字段及其引用的情况下都应报告 4 处。另有[只改引用的增量与取消测试](../../crates/java/tests/index.rs)，先建立没有同名引用的快照，再引入限定引用，最后改成同名参数。独立离线模型对两种候选枚举和全量值引用枚举进行了差分检查。尚待原生测试和发布版计时。
+[Bindings.java](../../tests/fixtures/inspections/numeric/Bindings.java)在有无 256 个额外字段及其引用的情况下都应报告 4 处。另有[只改引用的增量与取消测试](../../crates/java/tests/index.rs)，先建立没有同名引用的快照，再引入限定引用，最后改成同名参数。独立离线模型对两种候选枚举和全量值引用枚举进行了差分检查。原生测试已通过，发布版计时见下文。
 
 期望类型复用已有的类型解析、数值提升、方法重载及函数式接口结果。连续的同种中缀运算按 [Pratt 解析器](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-syntax/src/com/intellij/java/syntax/parser/PrattExpressionParser.kt#L880-L906)聚合。泛型目标解析、复杂条件分支和 switch 表达式仍受已有类型系统限制。推断不出目标时不发出这条诊断。
 
@@ -57,7 +57,7 @@ cargo build --release --bin rivo --locked
 
 [InspectionRunner](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/InspectionRunner.java#L445-L455)在当前检查关注的元素集合上逐一派发访问。方法返回值检查不拥有返回表达式的其他检查。[ExpectedTypeUtils](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/ExpectedTypeUtils.java#L460-L468) 对 return 委托给 [PsiTypesUtil](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-psi-api/src/com/intellij/psi/util/PsiTypesUtil.java#L401-L412)。后者查找最近的方法或 lambda，遇到 lambda 则使用[函数式接口方法的替换后返回类型](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-psi-api/src/com/intellij/psi/LambdaUtil.java#L54-L75)。
 
-[LambdaFrames.java](../../tests/fixtures/inspections/numeric/LambdaFrames.java) 将相同的十六进制值放在表达式体和块体、不同返回类型的接口、外层方法和显式转换里。另有一处无需推断函数式返回类型的移位。Rivo 在 lambda 边界清空外层方法，原遍历对无方法的 return 提前 continue，连子节点也不入栈。在这份语法树上重放遍历控制流，8 个相关表达式只访问到 3 个。调整后的遍历预期到达全部 8 个，随后才由各检查决定是否报告。此项为源码推导及控制流检查，尚待原生复测。
+[LambdaFrames.java](../../tests/fixtures/inspections/numeric/LambdaFrames.java) 将相同的十六进制值放在表达式体和块体、不同返回类型的接口、外层方法和显式转换里。另有一处无需推断函数式返回类型的移位。Rivo 在 lambda 边界清空外层方法，原遍历对无方法的 return 提前 continue，连子节点也不入栈。在这份语法树上重放遍历控制流，8 个相关表达式只访问到 3 个。调整后的遍历预期到达全部 8 个，随后才由各检查决定是否报告。原生数值回归 11 项通过，包含块式 lambda 用例。
 
 共享遍历还会经过方法调用。[IgnoreResultOfCallInspection](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-impl-inspections/src/com/siyeh/ig/bugs/IgnoreResultOfCallInspection.java#L257-L263) 先询问 [ExpressionUtils.isVoidContext](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/ExpressionUtils.java#L1494-L1511)，独立表达式语句和直接用作 lambda 表达式体的调用分开处理。块中 `return s.trim();` 的调用以返回语句为父级，结果已使用。[公开接口测试](../../crates/engine/tests/analysis/java_inspections/discarded.rs) 在同一块里先单独调用 `s.length();`，再返回 `s.trim()`，预期仅前者触发 `IgnoreResultOfCall`。这组预期来自上述源码，尚未录制。
 
@@ -82,23 +82,23 @@ cargo build --release --bin rivo --locked
 * [多元比较](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/EquivalenceChecker.java#L1253-L1259) 要求运算符、个数、操作数顺序一致。Rivo 原先递归比较 tree-sitter 的二元左子树，最内层两个操作数可能被错误交换，导致 `(x+y+z) ^ (y+x+z)` 被判为等价。`((x+y)+z) ^ ((y+x)+z)` 有显式分组，内层加法仍然可以交换。
 * [二元比较](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/EquivalenceChecker.java#L1261-L1279) 依据 [PsiPrecedenceUtil](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-psi-api/src/com/intellij/psi/util/PsiPrecedenceUtil.java#L85-L98) 确认运算符及非字符串结果类型。可交换的两个操作数会[按去括号后的 PSI 类和文本排序](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/EquivalenceChecker.java#L137-L141)，再[逐项比较](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/EquivalenceChecker.java#L1312-L1339)。同类元素按 Java 的 UTF-16 字符串顺序配对。字面量的[类型和值](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-analysis-impl/src/com/siyeh/ig/psiutils/EquivalenceChecker.java#L918-L927)在配对后比较。无条件尝试两种排列会扩大等价范围。
 
-[Equivalence.java](../../tests/fixtures/inspections/numeric/Equivalence.java) 新增连续与嵌套加法、相同声明的不同限定方式、相同整数的不同进制等用例，正反例按上述实现推导，尚待原生复测和单独录制。
+[Equivalence.java](../../tests/fixtures/inspections/numeric/Equivalence.java) 新增连续与嵌套加法、相同声明的不同限定方式、相同整数的不同进制等用例，正反例按上述实现推导，并在固定构建中单独录制。
 
 ## 分开复测两处性能改动
 
-[数值检查基准](../../benchmarks/strict_numeric.py)调用[严格回放](../../benchmarks/strict_replay.py)。在 Linux 上每组创建独立的临时工程。每轮交替两个发布版的先后顺序，每个进程用独立缓存，同一进程依次执行冷、热两遍。每遍按文件单独调用 32 次 `lint_files`。首行记录输入内容的摘要和每份文件的预期数值诊断。计时在收到响应时结束。随后核对文件、错误、数值检查 ID、位置、级别、顺序和次数，还要比较前后版本完整响应的指纹。基准不接受空结果、超时、未分析或被截断的批次。
+[数值检查基准](../../benchmarks/strict_numeric.py)调用[严格回放](../../benchmarks/strict_replay.py)。在 Linux 上每组创建独立的临时工程。每轮交替两个发布版的先后顺序，每个进程用独立缓存，同一进程依次执行冷、热两遍。脚本默认每遍按文件单独调用 32 次，本次使用 128 次 `lint_files`。首行记录输入内容的摘要和每份文件的预期数值诊断。计时在收到响应时结束。随后核对文件、错误、数值检查 ID、位置、级别、顺序和次数，还要比较前后版本完整响应的指纹。基准不接受空结果、超时、未分析或被截断的批次。
 
 | 对比提交 | 场景 | 含义 |
 |---|---|---|
-| `b36d738c` → `dfd2d90d` | sparse / dense | 两组都读取接口字段，另有同名参数作反例。dense 在目标文件以外增加 4,096 个有引用的字段 |
-| `f3d159e6` → `bbc87a03` | arithmetic / bitwise | 分别增加 256 个加法或按位或运算符。只有位运算组应额外报告一次无效位运算 |
+| `dd147448` → `10bced0d` | sparse / dense | 两组都读取接口字段，另有同名参数作反例。dense 在目标文件以外增加 4,096 个有引用的字段 |
+| `4c1f7e9f` → `6e6e8706` | arithmetic / bitwise | 分别增加 256 个加法或按位或运算符。只有位运算组应额外报告一次无效位运算 |
 
 下面的命令在包含上述提交的分支根目录执行，要求已装 Rust stable、项目依赖及 Python 3。四个版本共享一个临时编译目录，保留各自的可执行文件。比较时都使用当前分支的基准脚本。
 
 ```bash
 set -eu
 bench_dir=$(mktemp -d)
-for rev in b36d738c dfd2d90d f3d159e6 bbc87a03
+for rev in dd147448 10bced0d 4c1f7e9f 6e6e8706
 do
   mkdir "$bench_dir/$rev"
   git archive "$rev" | tar -xf - -C "$bench_dir/$rev"
@@ -108,16 +108,37 @@ do
 done
 for scenario in sparse dense
 do
-  python3 benchmarks/strict_numeric.py "$scenario" \
-    --compare-bin "$bench_dir/rivo-b36d738c" --bin "$bench_dir/rivo-dfd2d90d"
+  python3 benchmarks/strict_numeric.py "$scenario" --files 128 --rounds 11 \
+    --compare-bin "$bench_dir/rivo-dd147448" --bin "$bench_dir/rivo-10bced0d"
 done
 for scenario in arithmetic bitwise
 do
-  python3 benchmarks/strict_numeric.py "$scenario" \
-    --compare-bin "$bench_dir/rivo-f3d159e6" --bin "$bench_dir/rivo-bbc87a03"
+  python3 benchmarks/strict_numeric.py "$scenario" --files 128 --rounds 11 \
+    --compare-bin "$bench_dir/rivo-4c1f7e9f" --bin "$bench_dir/rivo-6e6e8706"
 done
 ```
 
 两组之间有相等比较的语义变更，不能将第一组基线与第二组结果当作纯性能对照。合成输入只用于隔离改动，真实工程仍按[第十轮测量方法](../PERFORMANCE.md#第十轮真实工程回放)另行回放。
 
-当前仅在离线模型中按脚本语法树展开输入和验证条件。四组默认配置共生成 196 份 Java 输入，均通过语法表检查。模型接受 128 份符合预期的模拟响应，拒绝 1,152 份含错位、遗漏、重复或其他错误的模拟响应。此处没有 Python 进程、Rust 编译或运行时测量结果。
+### 原生配对结果
+
+Linux x86-64、4 个可用 CPU、Rust 1.100.1，release 构建。每个场景有 11 轮，每轮各版都跑冷、热两遍。每个场景的 44 组响应摘要一致。总耗时取 128 个请求在各轮的中位数，P95 先在每轮内按请求求值，再取各轮的中位数。时间单位为毫秒，内存为进程峰值 RSS 的中位数，单位 MiB。
+
+| 场景 | 缓存 | 总耗时，前 → 后 | 单次 P95，前 → 后 | 峰值 RSS，前 → 后 |
+|---|---|---|---|---|
+| sparse | 冷 | 110.590 → 106.492 | 1.206 → 1.165 | 24.77 → 24.95 |
+| sparse | 热 | 88.339 → 90.214 | 1.014 → 1.120 | 24.78 → 24.96 |
+| dense | 冷 | 207.767 → 149.937 | 1.801 → 1.157 | 32.13 → 32.18 |
+| dense | 热 | 123.442 → 75.135 | 1.367 → 0.878 | 32.14 → 32.18 |
+| arithmetic | 冷 | 270.135 → 294.043 | 2.987 → 2.838 | 25.93 → 26.03 |
+| arithmetic | 热 | 248.638 → 236.269 | 3.125 → 2.698 | 25.99 → 26.07 |
+| bitwise | 冷 | 507.051 → 319.649 | 4.673 → 2.961 | 26.09 → 26.21 |
+| bitwise | 热 | 501.461 → 270.578 | 5.560 → 2.862 | 26.15 → 26.27 |
+
+dense 和 bitwise 热缓存分别为原速度的 1.64 和 1.85 倍。sparse 热缓存和 arithmetic 冷缓存的总耗时上升，分别为 2.1% 和 8.9%。该结果仅适用于这两对版本及这些合成输入。
+
+### IDEA 对照
+
+Linux IU-263.8311.190、Temurin 21.0.13.1、索引就绪。对 Bindings、Bits、Bitwise、Calls、Controls、Edges、Equivalence、Expected、LambdaFrames、Mask、Masks、Use 逐文件调用两种工具。与 de25037 的 release 比较，两个数值检查在 `lint_files` 中各版共 77 条，保留重复次数后 12/12 文件内容相同，9/12 顺序也相同。`get_file_problems` 没有检查 ID，按同文件对应数值诊断的消息筛选，两版均 77 条，12/12 内容、10/12 顺序相同。计入文件中的其他检查以及完整顺序后，24 个请求只有 7 个严格一致。
+
+在原始 `lint_files` 回放中，Controls、LambdaFrames 和 Mask 的两个检查输出顺序不同。另启 IDEA 进程对这三个文件各重放七轮，进程内七轮的顺序稳定，但 Controls 和 Mask 的首次顺序与重放不同。LambdaFrames 的跨行诊断次序在两次启动中一致，仍与 Rivo 有差异。不能把全部顺序差异归于启动时机。
