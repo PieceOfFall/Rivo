@@ -115,3 +115,7 @@ Commons 的 31 个根请求加四次换序，Fraction.hashCode 和 Range.hashCod
 REA 复核 JavaFullClassNameIndex、JavaFileManagerImpl、ProjectAndLibrariesScope.compare 和 JavaQualifiedNameProvider。第一步按全名索引取类，在该构建里源码与库之间的 scope 比较为零，保留索引先交付的类。取得类后同名字段优先。字段不能作为本次方法根，后续仍走 GotoSymbolModel2。DefaultMethodNavigationContributor 用按名称处理方法的索引，不会因项目里已有同名类删除全部库方法。DefaultChooseByNameItemProvider 对同名候选使用模型或位置比较器排序后，MCP 按身份保留首项。Rivo 原先在加载候选前就删除项目同名库类。无法从工程内容还原 IDEA 的 VFS 分配顺序，首次限定名查找暂保留项目先到的稳定次序。
 
 对照语句和字段索引共享解析与分派判定。JDK 源码沿用首次调用索引扫描，记录注释内的候选标识符和文件序号，在命中后才解析完整文件及示例，并剔除源宿主的普通执行引用。独立工程的公开断言中 MethodHandle 示例由 0/10 到 10/10，普通工程的六个示例请求及路径回读通过。
+
+## SDK 限定类型查询的解析开销
+
+e2da17e 的 Guava 调用组冷启动 CPU 采样共 3,292 个样本，其中 1,521 个在 parse_call_source 的调用栈。PetClinic 占比 32.0%，Commons 占比 8.5%。REA 复核 JavaLightStubBuilder.isCodeBlockWithoutStubs 和 CodeBlockVisitor。IDEA 可以按词法判定跳过不产生桩的代码块，遇到局部类、匿名类、注解、lambda 和方法引用等则保留结构。限定类型查询只访问一个方法名，不对外暴露临时文件中的局部编号。实验只用于这些查询，保留完整候选方法体、所有声明、行号和原始字节位置。有歧义时使用原解析器。基准为未裁剪的同一版本，需逐项比较完整请求。

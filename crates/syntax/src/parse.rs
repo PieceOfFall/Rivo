@@ -168,6 +168,11 @@ pub fn parse_call_source(source: &str, budget: &Budget) -> Result<Unit> {
     extract_unit(Lang::Java, source, budget, View::Callers)
 }
 
+/// Transient SDK qualifier view for a single method name.
+pub fn parse_qualifier_source(source: &str, _name: &str, budget: &Budget) -> Result<Unit> {
+    parse_call_source(source, budget)
+}
+
 /// Equivalent to parsing a source file then calling Unit::discard_references.
 /// Use only for declaration views. Attached sources used as callers need
 /// the reference model from [parse_call_source].
