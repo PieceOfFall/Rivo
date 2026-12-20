@@ -159,6 +159,9 @@
 * [外部正文提取](javadoc-external.md)核对异步候选循环、读取方式、强制锚点、编码重读、段落顺序与链接改写。
 * [方法注释和继承](javadoc-inheritance.md)从模板与导航元素追到委托、匿名类、父类和接口、Object、字段回退与继承行。
 * [JavaDoc 表格和标签取值](javadoc-sections.md)区分按前缀或全名取标签，核对参数、返回值、异常、另见和未知标签的来源与顺序。
+* [其他声明的正文](javadoc-declarations.md)类、类型形参、字段和颜色预览、局部与模式变量、参数、record、包与模块各自的入口和回退。
+* [快速文档签名与类型](javadoc-signatures.md)核查修饰符、方法缩进、形参原始类型、类型界、数组、通配、泛型替换和 unresolved 回退。
+* [文档注解的筛选与打印](javadoc-annotations.md)声明和数组维度的来源、可见性、重复、解析失败、字段值链接与推断提示。
 
 ## 复核顺序
 
