@@ -133,6 +133,8 @@
 * [源码推断索引](source-inference-index.md)核对方法序号、轻树和 PSI 的绑定、序列化、分离方法体与不一致时的处理。
 * [单文件分析缓存](file-gists.md)区分未保存文档、持久化内容、项目键、失效戳、空值和批量文件事件。
 * [参数非空推断](parameter-inference.md)按轻树节点还原队列、忽略和解引用，核实 try、短路、数组和同步块的处理次序。
+* [源码副作用推断](purity-inference.md)核对实例写入、volatile 的局部查找、数组来源、递归和唯一调用的判定。
+* [源码方法返回推断](return-inference.md)追查 switch 和 yield、反向查找变量值、空性合并、委托调用和递归。
 
 ## 复核顺序
 
