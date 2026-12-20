@@ -64,3 +64,39 @@ class Box<T> {}"#;
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn sibling_suppressions_do_not_mask_a_parent_or_leak_to_later_fields() -> Result<()> {
+    use std::fmt::Write;
+
+    let mut java = String::from(
+        "package tester;\nclass Box<T> {}\n@SuppressWarnings(\"deprecation\")\nclass Fields {\n",
+    );
+    let mut expected = Vec::new();
+    for i in 0_u64..48 {
+        let ids = match i % 4 {
+            0 => r#""rawtypes""#,
+            1 => r#"{"unused", "RawUseOfParameterized"}"#,
+            2 => r#""ALL""#,
+            _ => {
+                expected.push((6 + 2 * i, 5));
+                r#""unchecked""#
+            }
+        };
+        writeln!(java, "    @SuppressWarnings({ids})\n    Box field{i};")?;
+    }
+    java.push_str(
+        r#"    @SuppressWarnings("rawtypes")
+    static class Nested {
+        @SuppressWarnings("unused")
+        Box inherited;
+    }
+    Box after;
+}"#,
+    );
+    expected.push((106, 5));
+    let (_root, engine) = workspace(&[("Fields.java", &java)])?;
+    let rows = findings(&engine, "Fields", "warning").await?;
+    assert_eq!(at(&rows, RAW), expected);
+    Ok(())
+}
