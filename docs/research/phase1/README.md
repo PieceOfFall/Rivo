@@ -253,6 +253,8 @@
 * [工厂属性与专用解析器](spring-factory-resolvers.md)固定名称、Java setter、XML 引用、代理、方法、字段、Mapper 及字符串回溯。
 * [抑制器选择与 ID](suppression-dispatch.md)涵盖 2308 个声明的名称来源、专用覆写、模板语言、别名回退和登记顺序。
 * [Java 语句和声明抑制](java-suppression.md)追到注释分组、变量常量、Generated、包、反查及高亮位置。
+* [Lombok 文档抑制](lombok-suppression.md)核对首个标签、库与导入可用性、字段和类处理器的两组查重规则。
+* [Lombok 命名与配置](lombok-naming.md)区分可生成名称和查重名称，追到配置词法、索引、目录操作和失效。
 
 ## 复核顺序
 
