@@ -248,6 +248,9 @@
 * [字段注入建议](spring-fields.md)从 UAST 入口追到模块注解集、元注解作用域、后处理器、整类排除与源注解定位。
 * [Spring Bean 的两次检索](spring-bean-search.md)区分存在性与具体映射、两种模型遍历、声明和有效类型、同名筛选与缓存。
 * [Spring 模型的选择](spring-model-selection.md)从类找到上下文，区分模块与依赖、显式配置、局部模型缓存和自动发现的强连通分量。
+* [Bean 的有效类型](spring-effective-types.md)五个提供方的输入、顺序、失败、额外类型与泛型回退。
+* [FactoryBean 的产物](spring-factory-products.md)对照 100 条资源记录和实际选择，追踪继承、源码、ASM 指令与两层泛型回退。
+* [工厂属性与专用解析器](spring-factory-resolvers.md)固定名称、Java setter、XML 引用、代理、方法、字段、Mapper 及字符串回溯。
 
 ## 复核顺序
 
