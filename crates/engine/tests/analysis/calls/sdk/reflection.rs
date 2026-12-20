@@ -199,6 +199,17 @@ class Key {
             json!({"depth":1,"maxChildren":1000,"maxNodes":2000,"timeout":90000}),
         )
         .await?;
+        if home.join("jmods/jdk.compiler.jmod").is_file() {
+            assert_eq!(
+                tree.matches(
+                    r#"treePath=["com.sun.tools.javac.launcher.Main.MemoryClassLoader.PROTOCOL"]"#
+                )
+                .count(),
+                count,
+                "{name}"
+            );
+            assert!(!tree.contains("Main.MemoryClassLoader(Map<"), "{name}");
+        }
         assert_eq!(
             tree.matches(r#"treePath=["java.lang.runtime.ObjectMethods"]"#)
                 .count(),
