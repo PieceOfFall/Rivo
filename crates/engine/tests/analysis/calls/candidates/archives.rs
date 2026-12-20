@@ -539,3 +539,86 @@ final class Totals {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn equivalent_source_references_reach_a_binary_root_without_copying_its_body() -> Result<()> {
+    let Some(home) = java_home() else {
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    compile_library(
+        &home,
+        dir.path(),
+        r#"package ledger;
+final class Meter {
+    private int amount, read, hashCode, fee;
+    public int fee(long n) {return read((int)n);}
+    public int fee(int n) {return n;}
+    public int amount() {return read(1);}
+    public static int read(int n) {return n;}
+    @Override public int hashCode() {return amount();}
+}"#,
+        "Meter",
+    )?;
+    fs::write(
+        dir.path().join("Meter.java"),
+        r#"package ledger;
+final class Meter {
+    private int amount, read, hashCode, fee;
+    public int fee(long n) {return read((int)n);}
+    public int fee(int n) {return n;}
+    public int amount() {return read(1);}
+    public int amount(int extra) {return extra;}
+    public static int read(int n) {return n;}
+    @Override public int hashCode() {return amount();}
+}
+class Shop {
+    int total(Meter m) {return m.amount();}
+    int other(Meter m) {return m.amount(2);}
+    int quote(Meter m) {return m.fee(1L);}
+    int discount(Meter m) {return m.fee(1);}
+    int hash(Meter m) {return m.hashCode();}
+    int live() {return Meter.read(3);}
+}"#,
+    )?;
+    let engine = Engine::new(&[dir.path().to_owned()], Config::default())?;
+    // Only one declaration has overloads named amount. Its navigation
+    // key includes the signature, while the other declaration's does not.
+    let key = "ledger.Meter.amount()";
+    assert_eq!(alternatives(&engine, key).await?, [key, key]);
+    for (method, expected, excluded) in [
+        (
+            "fee(long)",
+            "ledger.Shop.quote(Meter)",
+            "ledger.Shop.discount(Meter)",
+        ),
+        (
+            "read(int)",
+            "ledger.Shop.live()",
+            "ledger.Shop.total(Meter)",
+        ),
+        ("hashCode", "ledger.Shop.hash(Meter)", "ledger.Shop.live()"),
+    ] {
+        let name = format!("ledger.Meter.{method}");
+        let incoming = calls(
+            &engine,
+            &name,
+            super::IN,
+            json!({"depth":1,"maxChildren":1000}),
+        )
+        .await?;
+        assert!(
+            incoming.contains("lib/report.jar!/ledger/Meter.class"),
+            "{incoming}"
+        );
+        assert!(incoming.contains(expected), "{incoming}");
+        assert!(!incoming.contains(excluded), "{incoming}");
+        let outgoing = calls(&engine, &name, OUT, json!({"depth":1})).await?;
+        assert!(
+            outgoing.contains("lib/report.jar!/ledger/Meter.class"),
+            "{outgoing}"
+        );
+        assert_eq!(outgoing.lines().count(), 1, "{outgoing}");
+    }
+    Ok(())
+}

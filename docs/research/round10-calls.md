@@ -119,3 +119,11 @@ REA 复核 JavaFullClassNameIndex、JavaFileManagerImpl、ProjectAndLibrariesSco
 ## SDK 限定类型查询的解析开销
 
 e2da17e 的 Guava 调用组冷启动 CPU 采样共 3,292 个样本，其中 1,521 个在 parse_call_source 的调用栈。PetClinic 占比 32.0%，Commons 占比 8.5%。REA 复核 JavaLightStubBuilder.isCodeBlockWithoutStubs 和 CodeBlockVisitor。IDEA 可以按词法判定跳过不产生桩的代码块，遇到局部类、匿名类、注解、lambda 和方法引用等则保留结构。限定类型查询只访问一个方法名，不对外暴露临时文件中的局部编号。实验只用于这些查询，保留完整候选方法体、所有声明、行号和原始字节位置。有歧义时使用原解析器。基准为未裁剪的同一版本，需逐项比较完整请求。
+
+## 同名源码和编译类的引用
+
+沿用上述构建和 SDK。将四个 Java 17 类各以项目源码和未附源码的 JAR 形式加入同一模块。分别让两处、仅项目、仅 JAR 或两处均无同名字段。每个类取三个方法的双向一层树，共 24 个请求。这次 IDEA 的根全部来自 JAR。对照 `Both.amount`，项目调用者计入入向树，出向树没有借用项目代码。另一个委托方法的入向树包含该类源码内的两个方法和文件外的一个方法。72eefe5 中选中前者的编译声明后却没有调用者。遇到同名源码和编译类，按唯一类型取类的步骤同时丢掉了限定类型和声明的继承链。
+
+REA 核对 PsiManagerImpl.areElementsEquivalent、ClsMethodImpl.isEquivalentTo、PsiClassImplUtil.isClassEquivalentTo、isMethodEquivalentTo、compareParamTypes 和 MethodTextOccurrenceProcessor。归档 SHA-256 前缀分别为 178a9422569c、894950f4c796 和 b104b8fb2650。索引内同限定名的源类和库类可等价。方法还要比较名称、参数个数、数组层数和类身份，类型变量需比较名字、位置及上界。返回值和普通类型实参不参与。方法引用先做直接匹配，非静态方法再做覆盖检查。声明自身的继承链和方法体仍来自选中位置。用有重载、静态方法和 Object 覆盖的独立工程验证，并保留原先签名选择、候选歧义和只读隔离断言。
+
+在仅源码含额外重载的对照中，IDEA 和原版 Rivo 均对 `amount()` 给出两条相同的歧义提示。一边的 JavaQualifiedNameProvider 标识带参数而另一边不带，不能在候选收集时按显示名称合并。静态 `read(int)`、覆盖方法 `hashCode` 的 JAR 根都缺少调用者。两处重载相同的公开接口测试也在 JAR 根 `fee(long)` 没有调用者处失败。
