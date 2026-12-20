@@ -14,6 +14,7 @@ mod raw;
 mod receivers;
 mod reflection;
 mod sdk;
+mod snippets;
 use anyhow::Result;
 use rivo_engine::{Config, Engine};
 use serde_json::{Value, json};
