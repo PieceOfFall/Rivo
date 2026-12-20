@@ -275,7 +275,14 @@ fn module(root: &Path, jdk: &Path, version: &str, tests: bool) -> Result<()> {
         ),
     )?;
     let manifest = root.join("manifest");
-    fs::write(&manifest, format!("Implementation-Version: {version}\n\n"))?;
+    fs::write(
+        &manifest,
+        if version.is_empty() {
+            "Manifest-Version: 1.0\n\n".to_owned()
+        } else {
+            format!("Implementation-Version: {version}\n\n")
+        },
+    )?;
     let output = Command::new(jdk.join("bin/jar"))
         .current_dir(root.join("empty"))
         .arg("cfm")
@@ -402,6 +409,176 @@ async fn field_injection_distinguishes_read_write_version_source_set_and_anchor(
                     "Package-private field 'dependency' is assigned but never accessed"
                 ),
             ]
+        );
+    }
+    Ok(())
+}
+
+async fn unused_in(root: &Path, file: &str) -> Result<Vec<(u64, u64, String)>> {
+    let engine = Engine::new(&[root.into()], Config::default())?;
+    let out = engine
+        .call(
+            "lint_files",
+            json!({"files":[file],"min_severity":"warning"}),
+            Default::default(),
+        )
+        .await?;
+    let item = &out["items"][0];
+    ensure!(
+        item["filePath"] == file && item["notAnalyzedReason"].is_null() && item["timedOut"] != true,
+        "{item}"
+    );
+    let mut rows = item["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["inspectionId"] == "unused")
+        .map(|r| {
+            (
+                r["line"].as_u64().unwrap(),
+                r["column"].as_u64().unwrap(),
+                r["description"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect::<Vec<_>>();
+    rows.sort_unstable();
+    Ok(rows)
+}
+
+#[tokio::test]
+async fn service_connections_require_spring_and_do_not_implicitly_read_private_fields() -> Result<()>
+{
+    let Some(jdk) = rivo_toolchain::jdk::java_home() else {
+        return Ok(());
+    };
+    for (version, expected) in [
+        (None, vec![9, 10, 11, 12, 13, 14, 15, 16, 20]),
+        (Some(""), vec![9, 11, 13, 15, 16, 20]),
+        (Some("7.1.0"), vec![9, 11, 13, 15]),
+    ] {
+        let root = tempfile::tempdir()?;
+        let src = root.path().join("src");
+        if let Some(v) = version {
+            module(root.path(), &jdk, v, false)?;
+        } else {
+            fs::create_dir(&src)?;
+            mapping_annotations(&src)?;
+        }
+        for (name, pkg, meta) in [
+            (
+                "ServiceConnection",
+                "org.springframework.boot.testcontainers.service.connection",
+                "",
+            ),
+            ("Container", "org.testcontainers.junit.jupiter", ""),
+            (
+                "SpringBootConfiguration",
+                "org.springframework.boot",
+                "@org.springframework.context.annotation.Configuration",
+            ),
+            (
+                "SpringBootApplication",
+                "org.springframework.boot.autoconfigure",
+                "@org.springframework.boot.SpringBootConfiguration",
+            ),
+        ] {
+            fs::write(
+                src.join(format!("{name}.java")),
+                format!("package {pkg}; {meta} public @interface {name} {{}}"),
+            )?;
+        }
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/fixtures/inspections/entry_points/BootHooks.java"),
+            src.join("BootHooks.java"),
+        )?;
+        let rows = unused_in(root.path(), "src/BootHooks.java").await?;
+        assert_eq!(
+            rows.iter().map(|r| r.0).collect::<Vec<_>>(),
+            expected,
+            "{version:?} {rows:?}"
+        );
+        let private = &rows.iter().find(|r| r.0 == 13).unwrap().2;
+        assert_eq!(
+            private,
+            if version.is_some() {
+                "Private field 'hidden' is assigned but never accessed"
+            } else {
+                "Private field 'hidden' is never used"
+            }
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn overload_fanout_does_not_displace_compiled_annotation_declarations() -> Result<()> {
+    let Some(jdk) = rivo_toolchain::jdk::java_home() else {
+        return Ok(());
+    };
+    for count in [1, 128] {
+        let root = tempfile::tempdir()?;
+        module(root.path(), &jdk, "7.0.11", false)?;
+        let input = tempfile::tempdir()?;
+        let mut files = mapping_annotations(input.path())?;
+        for (name, meta) in [
+            ("Scene", "org.springframework.stereotype.Controller"),
+            (
+                "Route",
+                "org.springframework.web.bind.annotation.GetMapping",
+            ),
+        ] {
+            let path = input.path().join(format!("{name}.java"));
+            fs::write(
+                &path,
+                format!("package api; @{meta} public @interface {name} {{}}"),
+            )?;
+            files.push(path);
+        }
+        let mut text = String::from(
+            "package api; public class Catalog { public static void select(String x) {}",
+        );
+        for i in 0..count {
+            text.push_str(&format!(
+                " public static class Choice{i} {{}} public static void select(Choice{i} x) {{}}"
+            ));
+        }
+        text.push('}');
+        let path = input.path().join("Catalog.java");
+        fs::write(&path, text)?;
+        files.push(path);
+        compile(&jdk, input.path(), files)?;
+        let project = tempfile::tempdir()?;
+        let project = project.path();
+        fs::create_dir_all(project.join("lib"))?;
+        let mf = input.path().join("version");
+        fs::write(&mf, "Implementation-Version: 7.0.11\n\n")?;
+        let dep = project.join("lib/spring-core-7.0.11.jar");
+        fs::copy(input.path().join("lib/api.jar"), &dep)?;
+        let output = Command::new(jdk.join("bin/jar"))
+            .arg("ufm")
+            .arg(dep)
+            .arg(&mf)
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::copy(
+            root.path().join("spring-core-4.3.0.jar"),
+            project.join("lib/spring-webmvc-7.0.11.jar"),
+        )?;
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/fixtures/inspections/entry_points/LoadedHooks.java"),
+            project.join("LoadedHooks.java"),
+        )?;
+        let got = unused_in(project, "LoadedHooks.java").await?;
+        assert_eq!(
+            got.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(),
+            [(10, 17), (13, 7), (14, 17)],
+            "overloads {count} {got:?}"
         );
     }
     Ok(())

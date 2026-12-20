@@ -50,3 +50,11 @@ REA 复核 junit.jar（SHA-256 前缀 f8a26ef748d8）的 JUnitEntryPoint、JUnit
 * SpringStaticMembersAutowiringInspection 报在字段或方法名。SpringUastAutowiredMembersChecker 处理不在有效 Bean 中的直接 Autowired，报在注解名称上。要区分可用组件、检测到的 Bean、可作为基类的组件、测试上下文和额外支持的父类型。两者都没有上一个检查的测试目录和 4.3 条件。上述三个 JVM 检查来自 intellij.spring.core.analysis.jvm.jar（de7a497b6e4f），第一项字段注入建议另见对应类的取证记录。
 
 对应[公开回归](../../crates/engine/tests/analysis/dependency_checks/annotations/spring.rs)在 4.2.9 生产源码上先得到空的 Spring 结果，分离模块、源码类型和字段读写后，4.2.9、4.3.0 测试和 4.3.0 生产三组的提示位置、ID、严重性、消息和六个字段文案均通过。Bean 映射只对可解析的注解、继承关系和 Java 工厂声明收集证据，未实现完整 XML 应用上下文和自定义后处理器。
+
+## 组合注解与类路径上限
+
+[BootHooks](../../tests/fixtures/inspections/entry_points/BootHooks.java) 只声明源码注解时，IDEA 报 9 条 unused。给同一项目添加无版本的 spring-core 标记库时剩 6 条。真实依赖 Spring Boot 4.2.0、Spring 7.1.0、Testcontainers 2.0.5 时剩 4 条。SpringBootTestingImplicitUsageProvider（intellij.spring.boot.core.jar，93b197374acf）单独判断项目是否已配置 Spring、注解类是否可解析且直接或间接具有 ServiceConnection。它没有隐式读取字段。只有 Container 的声明仍未使用。启动类则走上面的模块组件路径。
+
+在 PetClinic 的 CrashControllerIntegrationTests 中记录临时类路径的请求顺序，发现导入的 Assertions 中，assertThat 重载的参数和返回类型抢先占满了 96 个类的额度。直接导入的 SpringBootApplication 和 SpringBootTest 都在，但间接依赖的 Configuration、Component 和 BootstrapWith 没能加载。引入字段检查后出现 8 条新错误，因此该版本不作为已通过的结果发布。
+
+在 [LoadedHooks](../../tests/fixtures/inspections/entry_points/LoadedHooks.java) 中，含有组合注解的 JAR 只把静态导入的一个方法从 1 个额外重载改为 128 个。两组均有匹配 String 的声明。IDEA 对两组各两次都只报 3 条 unused。e9b0638 分别报 3 和 5 条，后者多报第 8、9 行。反编译 MetaAnnotationUtil.findAnnotationsByMeta、metaAnnotationCached（intellij.java.jar，ed520b01a271），IDEA 按被使用的注解声明追踪元注解，以已访问的声明去环，不需要先展开同文件其他成员的重载。对照目标为保留原有类、字节、符号和查找上限，在加载成员签名之前解析诊断所需的注解关系。
