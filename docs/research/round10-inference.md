@@ -19,3 +19,5 @@ MethodReturnInferenceVisitor.isDereferencedInside 只把局部引用用于限定
 使用同组 Shapes 的第 51–61 项作为对照。MethodReturnInferenceVisitor.getResult 根据返回表达式的形态、方法名和分支结果合并证据，MethodReturnInferenceResult.FromDelegate.getMutability 只在没有另一条直接非空结果时合并委托。直接返回 null 的分支不妨碍另一分支提供视图信息，直接 new 一个集合或不同名的两个委托会使推断失效。JavaSourceInference.findMutability 还会检查声明的返回类型本身是否不可变。
 
 Mutability.getMutability 按 Unmodifiable、UnmodifiableView 的次序查询。AnnotationUtil.isAnnotated 的标志 15 包含推断注解，它以返回值非空为准。DefaultInferredAnnotationProvider.findInferredAnnotation 第 92–95 行对这两种查询都返回实际推断的注解，不再逐个核对名字。于是 JDK 的外部 UnmodifiableView 返回给直接调用方时仍是视图，而再委托给这个源码方法时，第一个查询就成功。直接调用、源码再委托和普通可变集合分别设有断言。另一个分歧在 SDK 索引，Contract 的 value 和 mutates 属性以 Java 字符串字面量存放，消费契约前要先取得字符串值。List.of 的零参和有参重载有不同的契约，不能由工厂名决定。
+
+另录 Flow 的 47 个请求，a93ddac 命中 20/47。返回字符串的同一委托在声明类型 Object 上有 Unmodifiable，在 String 上没有。两个同名调用可以合并，两个不同名的调用不能。局部变量间接返回的委托也参与这个判断。核查 ClassUtils.isImmutable(type, false) 与 FromDelegate.getDelegateMutability 后再处理这两种情况。

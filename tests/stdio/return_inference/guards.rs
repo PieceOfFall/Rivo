@@ -218,3 +218,46 @@ fn collection_delegates_preserve_mutability_and_literal_contracts() -> Result<()
         ],
     )
 }
+
+const FLOW: &str = include_str!("../../fixtures/navigation/returns/guards/Flow.java");
+
+#[test]
+fn return_type_and_return_value_have_independent_mutability() -> Result<()> {
+    let frozen = &["Contract(pure = true)", "NotNull", "Unmodifiable"][..];
+    query(
+        FLOW,
+        "Flow",
+        &[
+            ("testString(", frozen),
+            ("testPlain(", &["Contract(pure = true)", "NotNull"]),
+            ("testStringSDK(", frozen),
+            ("testNoElements(", frozen),
+            (
+                "testMany(",
+                &[
+                    r#"Contract(value = " -> new", pure = true)"#,
+                    "NotNull",
+                    "Unmodifiable",
+                ],
+            ),
+            ("testBoth(", &["NotNull", "UnmodifiableView"]),
+            ("testOther(", &[r#"Contract("_ -> !null")"#]),
+            (
+                "testViewLocal(",
+                &["Contract(pure = true)", "NotNull", "UnmodifiableView"],
+            ),
+            ("testCopyLocal(", frozen),
+            (
+                "testCopyOrNew(",
+                &[r#"Contract("_, true -> new")"#, "NotNull"],
+            ),
+            (
+                "testNullable(",
+                &[
+                    r#"Contract(value = "true -> !null; false -> null", pure = true)"#,
+                    "Unmodifiable",
+                ],
+            ),
+        ],
+    )
+}
