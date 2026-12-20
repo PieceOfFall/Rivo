@@ -346,12 +346,7 @@ class Client {
     Ok(())
 }
 
-#[tokio::test]
-async fn spring_class_and_mapping_providers_have_different_library_scopes() -> Result<()> {
-    let Some(jdk) = rivo_toolchain::jdk::java_home() else {
-        return Ok(());
-    };
-    let tmp = tempfile::tempdir()?;
+fn mapping_annotations(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for (package, name, meta, value) in [
         ("stereotype", "Component", "", false),
@@ -379,7 +374,7 @@ async fn spring_class_and_mapping_providers_have_different_library_scopes() -> R
             false,
         ),
     ] {
-        let path = tmp.path().join(format!("{name}.java"));
+        let path = dir.join(format!("{name}.java"));
         let value = if value {
             "String[] value() default {};"
         } else {
@@ -393,6 +388,16 @@ async fn spring_class_and_mapping_providers_have_different_library_scopes() -> R
         )?;
         files.push(path);
     }
+    Ok(files)
+}
+
+#[tokio::test]
+async fn spring_class_and_mapping_providers_have_different_library_scopes() -> Result<()> {
+    let Some(jdk) = rivo_toolchain::jdk::java_home() else {
+        return Ok(());
+    };
+    let tmp = tempfile::tempdir()?;
+    let files = mapping_annotations(tmp.path())?;
     compile(&jdk, tmp.path(), files.clone())?;
     let mf = tmp.path().join("manifest");
     fs::write(&mf, "Implementation-Version: 7.0.11\n\n")?;
@@ -509,5 +514,81 @@ async fn spring_class_and_mapping_providers_have_different_library_scopes() -> R
         }
     }
     assert!(mismatches.is_empty(), "{mismatches:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn spring_entry_methods_and_aspect_advice_do_not_hide_helpers() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    mapping_annotations(root.path())?;
+    for (pkg, name, body) in [
+        ("jakarta.annotation", "Resource", ""),
+        ("org.aspectj.lang.annotation", "Aspect", ""),
+        ("org.aspectj.lang.annotation", "After", "String value();"),
+        ("org.aspectj.lang.annotation", "Pointcut", "String value();"),
+        ("org.springframework.context.event", "EventListener", ""),
+        (
+            "org.springframework.beans.factory.annotation",
+            "Autowired",
+            "boolean required() default true;",
+        ),
+    ] {
+        fs::write(
+            root.path().join(format!("{name}.java")),
+            format!("package {pkg}; public @interface {name} {{ {body} }}"),
+        )?;
+    }
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/inspections/entry_points/BeanHooks.java"),
+        root.path().join("BeanHooks.java"),
+    )?;
+    let engine = Engine::new(&[root.path().into()], Config::default())?;
+    let out = engine
+        .call(
+            "lint_files",
+            json!({"files":["BeanHooks.java"],"min_severity":"warning"}),
+            Default::default(),
+        )
+        .await?;
+    let item = &out["items"][0];
+    ensure!(
+        item["filePath"] == "BeanHooks.java"
+            && item["notAnalyzedReason"].is_null()
+            && item["timedOut"] != true,
+        "{item}"
+    );
+    let mut got = item["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["inspectionId"] == "unused")
+        .map(|r| (r["line"].as_u64().unwrap(), r["column"].as_u64().unwrap()))
+        .collect::<Vec<_>>();
+    got.sort_unstable();
+    assert_eq!(
+        got,
+        [
+            (21, 35),
+            (22, 34),
+            (23, 30),
+            (26, 10),
+            (30, 7),
+            (31, 45),
+            (32, 34),
+            (33, 5),
+            (34, 42),
+            (35, 10),
+            (38, 7),
+            (39, 27),
+            (40, 38),
+            (42, 10),
+            (49, 10),
+            (53, 53),
+            (54, 16),
+            (54, 26),
+            (54, 44)
+        ]
+    );
     Ok(())
 }
