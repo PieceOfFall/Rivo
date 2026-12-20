@@ -35,7 +35,7 @@ where
 }
 
 impl Value {
-    fn integral(&self) -> Option<i64> {
+    pub(super) fn integral(&self) -> Option<i64> {
         match self {
             Self::Int(v) => Some(*v as i64),
             Self::Long(v) => Some(*v),

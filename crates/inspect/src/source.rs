@@ -268,7 +268,7 @@ impl Collector<'_> {
                 file,
                 text,
                 level,
-                tree.root_node(),
+                &tree,
             )?;
             crate::nullability::check_overrides(
                 self,
@@ -348,12 +348,13 @@ impl Collector<'_> {
         file: u32,
         text: &str,
         level: Option<u16>,
-        root: tree_sitter::Node<'_>,
+        tree: &tree_sitter::Tree,
     ) -> Result<()> {
+        let root = tree.root_node();
         let unit = r.db.unit(file);
         let results = self.result_check_enabled();
         let containers = crate::containers::enabled(self);
-        let mut style = crate::style::Checks::new(self, text, level, r, classpath, file);
+        let mut style = crate::style::Checks::new(self, text, level, r, classpath, file, tree);
         let level = level.filter(|&v| v < crate::language::LATEST_FEATURE);
         let console = crate::console::enabled(self) && text.contains("print");
         let mut stack = vec![(root, None)];

@@ -1,7 +1,12 @@
 //! Numeric checks use source spelling and binding separately. In particular,
 //! folding a declaration to -1 erases the distinction between decimal, binary,
 //! hexadecimal, and a reference to another constant.
+mod bitwise;
+mod equiv;
 mod expected;
+mod numbers;
+mod operands;
+pub(super) use bitwise::{BITWISE, bitwise, prefix};
 
 use crate::{Collector, Severity};
 use anyhow::Result;

@@ -41,7 +41,9 @@ const ARRAY: &str = "CStyleArrayDeclaration";
 const MONITOR: &str = "SynchronizationOnLocalVariableOrMethodParameter";
 const CHARACTERS: &str = "NonAsciiCharacters";
 
-pub(super) struct Checks {
+pub(super) struct Checks<'tree> {
+    tree: &'tree tree_sitter::Tree,
+    bitwise: bool,
     casts: bool,
     unchecked_cast: bool,
     use_hashcode: bool,
@@ -94,7 +96,7 @@ pub(super) struct Checks {
     anno_defaults: annotations::DefaultsCache,
 }
 
-impl Checks {
+impl<'tree> Checks<'tree> {
     pub(super) fn new(
         report: &Collector<'_>,
         text: &str,
@@ -102,6 +104,7 @@ impl Checks {
         resolver: &Resolver<'_>,
         classpath: &CheckClasspath,
         file: u32,
+        tree: &'tree tree_sitter::Tree,
     ) -> Option<Self> {
         let javadoc_ref = report
             .profile
@@ -121,6 +124,8 @@ impl Checks {
                 .is_some_and(|severity| severity >= report.minimum)
         };
         Some(Self {
+            tree,
+            bitwise: enabled(numeric::BITWISE),
             casts: enabled(casts::RULE),
             unchecked_cast: enabled(casts::UNCHECKED),
             use_hashcode: enabled(hashcode::RULE),
@@ -218,7 +223,11 @@ impl Checks {
             "spread_parameter" if self.varargs => {
                 modifiers::check_varargs(report, resolver, file, node, text, self.level)
             }
+            "unary_expression" if self.bitwise => numeric::prefix(report, node, text),
             "binary_expression" => {
+                if self.bitwise {
+                    numeric::bitwise(report, resolver, classpath, file, node, text, self.tree)?;
+                }
                 if self.sizes {
                     sizes::check(report, resolver, file, node, text)?;
                 }
@@ -474,4 +483,19 @@ fn warn(
         report.add(position, level, Some(rule), description);
     }
     Ok(())
+}
+
+// ProblemDescriptorUtil.extractHighlightedText counts Java UTF-16 units
+// before collapsing whitespace in the selected source range.
+fn highlighted(text: &str) -> String {
+    let mut units = text.encode_utf16();
+    let mut label = String::from_utf16_lossy(&units.by_ref().take(100).collect::<Vec<_>>());
+    if units.next().is_some() {
+        label.push_str("...");
+    }
+    label
+        .split([' ', '\t', '\n'])
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }

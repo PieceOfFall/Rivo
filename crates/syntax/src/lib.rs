@@ -5,7 +5,7 @@ mod compact;
 pub use compact::Names;
 mod entry;
 mod integral;
-pub use integral::Integral;
+pub use integral::{Integral, long_literal};
 mod java;
 mod java_identifiers;
 pub mod javadoc;

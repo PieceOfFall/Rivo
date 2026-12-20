@@ -50,23 +50,8 @@ impl Value {
             return Some(Self::Bool(value));
         }
         let text = text.replace('_', "");
-        if let Some(digits) = text.strip_suffix(['l', 'L']) {
-            let value = if let Some(hex) = digits
-                .strip_prefix("0x")
-                .or_else(|| digits.strip_prefix("0X"))
-            {
-                u64::from_str_radix(hex, 16).ok()? as i64
-            } else if let Some(bin) = digits
-                .strip_prefix("0b")
-                .or_else(|| digits.strip_prefix("0B"))
-            {
-                u64::from_str_radix(bin, 2).ok()? as i64
-            } else if digits.starts_with('0') && digits.len() > 1 {
-                u64::from_str_radix(digits, 8).ok()? as i64
-            } else {
-                digits.parse().ok()?
-            };
-            return Some(Self::Long(value));
+        if text.ends_with(['l', 'L']) {
+            return rivo_syntax::long_literal(&text).map(Self::Long);
         }
         if let Ok(n) = text.parse::<i32>() {
             return Some(Self::Int(n));
@@ -203,6 +188,35 @@ impl Resolver<'_> {
             Some(Value::Text(value)) => Some(value),
             _ => None,
         })
+    }
+
+    /// Evaluate a source expression under Java constant variable rules.
+    /// A non-final variable is never a constant even when initialized to
+    /// a literal. Use the same classpath and recursion limits as annotations.
+    pub fn integral_expression(
+        &self,
+        node: Node<'_>,
+        source: (u32, &str, &Tree),
+        project: &Project,
+        budget: &Budget,
+        binary: impl Fn(&str, &str) -> Result<Option<String>>,
+    ) -> Result<Option<i64>> {
+        let (file, text, tree) = source;
+        budget.check()?;
+        let mut evaluation = Evaluation {
+            input: Input::Source {
+                file,
+                text,
+                tree,
+                binary: &binary,
+            },
+            project,
+            budget,
+            resolver: Resolver::new(self.db),
+            remaining: 256,
+            visited: Vec::new(),
+        };
+        Ok(evaluation.expr(file, text, node, 0)?.and_then(|v| v.integral()))
     }
 
     /// ValueDocTagInfo checks the initializer expression itself. References
