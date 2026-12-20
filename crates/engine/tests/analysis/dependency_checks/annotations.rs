@@ -345,3 +345,169 @@ class Client {
     assert_eq!(lines, [5, 6, 7], "{out}");
     Ok(())
 }
+
+#[tokio::test]
+async fn spring_class_and_mapping_providers_have_different_library_scopes() -> Result<()> {
+    let Some(jdk) = rivo_toolchain::jdk::java_home() else {
+        return Ok(());
+    };
+    let tmp = tempfile::tempdir()?;
+    let mut files = Vec::new();
+    for (package, name, meta, value) in [
+        ("stereotype", "Component", "", false),
+        ("stereotype", "Service", "@Component", false),
+        ("stereotype", "Controller", "@Component", false),
+        (
+            "context.annotation",
+            "Configuration",
+            "@org.springframework.stereotype.Component",
+            false,
+        ),
+        ("context.annotation", "Bean", "", false),
+        ("web.bind.annotation", "RequestMapping", "", true),
+        ("web.bind.annotation", "GetMapping", "@RequestMapping", true),
+        (
+            "web.bind.annotation",
+            "PostMapping",
+            "@RequestMapping",
+            true,
+        ),
+        (
+            "web.bind.annotation",
+            "RestController",
+            "@org.springframework.stereotype.Controller",
+            false,
+        ),
+    ] {
+        let path = tmp.path().join(format!("{name}.java"));
+        let value = if value {
+            "String[] value() default {};"
+        } else {
+            ""
+        };
+        fs::write(
+            &path,
+            format!(
+                "package org.springframework.{package}; {meta} public @interface {name} {{ {value} }}"
+            ),
+        )?;
+        files.push(path);
+    }
+    compile(&jdk, tmp.path(), files.clone())?;
+    let mf = tmp.path().join("manifest");
+    fs::write(&mf, "Implementation-Version: 7.0.11\n\n")?;
+    let empty = tmp.path().join("empty");
+    fs::create_dir(&empty)?;
+    let marker = tmp.path().join("spring-webmvc-7.0.11.jar");
+    let out = Command::new(jdk.join("bin/jar"))
+        .current_dir(&empty)
+        .arg("cf")
+        .arg(&marker)
+        .arg(".")
+        .output()?;
+    ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut mismatches = Vec::new();
+    for (case, core, web) in [
+        ("missing", false, false),
+        ("source", false, false),
+        ("unversioned", false, false),
+        ("core", true, false),
+        ("web", false, true),
+        ("both", true, true),
+    ] {
+        let root = tempfile::tempdir()?;
+        let lib = root.path().join("lib");
+        fs::create_dir(&lib)?;
+        match case {
+            "missing" => {}
+            "source" => {
+                for path in &files {
+                    fs::copy(path, root.path().join(path.file_name().unwrap()))?;
+                }
+            }
+            _ => {
+                let jar = lib.join(if core || case == "unversioned" {
+                    "spring-core-7.0.11.jar"
+                } else {
+                    "api.jar"
+                });
+                fs::copy(tmp.path().join("lib/api.jar"), &jar)?;
+                if core {
+                    let out = Command::new(jdk.join("bin/jar"))
+                        .arg("ufm")
+                        .arg(jar)
+                        .arg(&mf)
+                        .output()?;
+                    ensure!(
+                        out.status.success(),
+                        "{}",
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                }
+            }
+        }
+        if web {
+            fs::copy(&marker, lib.join(marker.file_name().unwrap()))?;
+        }
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/fixtures/inspections/entry_points/MappedHooks.java"),
+            root.path().join("MappedHooks.java"),
+        )?;
+        let engine = Engine::new(&[root.path().into()], Config::default())?;
+        let out = engine
+            .call(
+                "lint_files",
+                json!({"files":["MappedHooks.java"],"min_severity":"warning"}),
+                Default::default(),
+            )
+            .await?;
+        let item = &out["items"][0];
+        ensure!(
+            item["filePath"] == "MappedHooks.java"
+                && item["notAnalyzedReason"].is_null()
+                && item["timedOut"] != true,
+            "{item}"
+        );
+        let mut got = item["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["inspectionId"] == "unused")
+            .map(|r| (r["line"].as_u64().unwrap(), r["column"].as_u64().unwrap()))
+            .collect::<Vec<_>>();
+        let mut expected = vec![
+            (19, 19),
+            (25, 10),
+            (31, 7),
+            (35, 10),
+            (41, 10),
+            (44, 18),
+            (44, 31),
+            (45, 16),
+            (45, 31),
+            (46, 7),
+            (46, 20),
+        ];
+        if !core {
+            expected.extend([(14, 14), (23, 7), (39, 7)]);
+        }
+        if !(core && web) {
+            expected.extend([(15, 40), (16, 42), (17, 29), (24, 39), (32, 41), (33, 29)]);
+        }
+        if case == "missing" {
+            expected.extend([(18, 46), (34, 26), (40, 25)]);
+        }
+        got.sort_unstable();
+        expected.sort_unstable();
+        if got != expected {
+            mismatches.push((case, expected, got));
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+    Ok(())
+}

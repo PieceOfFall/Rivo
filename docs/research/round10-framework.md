@@ -15,3 +15,24 @@ REA 复核 junit.jar（SHA-256 前缀 f8a26ef748d8）的 JUnitEntryPoint、JUnit
 原实现先对所有内部类执行静态限制，从而跳过了上述第二条路径。对照保留普通内部类、私有内部类里的测试方法和未标记的辅助方法。
 
 `junit_and_testng_apply_distinct_class_visibility_and_method_rules` 先在同样的 17 处位置失败。分离类的隐式使用和方法的测试入口后，8 处位置逐一匹配，原集中的 JUnit 4、JUnit 5、TestNG、模块和其他入口测试共 10 项通过。
+
+## Spring 的隐式使用
+
+[MappedHooks](../../tests/fixtures/inspections/entry_points/MappedHooks.java) 同时包含直接注解、自定义组合注解、普通类中的映射方法、没有继承或入口的 Component 和 Service、辅助方法。下表来自同一 JPS 项目结构下每种环境的两次独立请求，各行内两次得到同一组位置。依赖用模块库，不执行项目构建。真实依赖为 Spring 7.0.10。缺依赖行另有 22 条无法解析等诊断。
+
+| IDEA 所见的依赖 | unused 条数 |
+| --- | ---: |
+| 无注解声明 | 23 |
+| 九个源码注解 | 20 |
+| 同样声明编译到 spring-core-7.0.10.jar，无版本清单 | 20 |
+| 同样声明编译到 spring-core-7.0.11.jar，有 Implementation-Version | 17 |
+| 源码注解和真实 spring-core | 17 |
+| 保留其他依赖和 spring-web、spring-webmvc，单独去除 spring-core | 20 |
+| 实际依赖齐全 | 11 |
+| 实际依赖再加 Boot 4.1.2 启动类 | 11 |
+
+首次跑公开的 lint_files 输入，未修复版本所有环境都给出 22 条。源码中能从 import 猜出名字的直接 RequestMapping 也被当作已解析，直接 Bean 没有接入 Spring 的方法入口。先区分三个阶段。
+
+1. REA 复核 SpringImplicitUsageProviderBase、SpringImplicitUsageProvider 和 SpringMVCImplicitUsageProvider。直接 MVC 注解须绑定到声明。非抽象方法的 Bean 等生命周期检查独立于模块是否启用 Spring。这些隐式使用不让所在类和所有参数自动成为入口。
+2. SpringCommonUtils.isSpringBeanCandidateClassInSpringProject 和 SpringImplicitUsageProvider.isMappedBeanClass 检查可用的类与组件元注解。直接标有 Component 或 Service 时，还要区分非 Object、Record 的已解析父类型、带入口方法以及构造器路径。SpringLibraryUtil.hasSpringLibrary 和 JavaLibraryUtil.getJpsLibraryVersion（intellij.java.jar，SHA-256 前缀 ed520b01a271）将项目的库名判断和模块的版本判断分开。JPS 在主清单查 Implementation-Version，缺失时查 Spring-Version。ANY 从 1.0 起。
+3. SpringMVCSemContributor.isAvailable（intellij.spring.mvc.impl.jar，496813048753）检查项目里是否有 spring-web、spring-webmvc 或 spring-webflux。SpringControllerUtils.isJamRequestHandler 要求非静态且非构造器。SpringSemContributorUtil.createFunction（intellij.spring.jar，8295c2e647d2）在为组合注解建立模型前又分别检查项目与所属模块的 Spring 核心库，随后才按元注解声明查找 RequestMapping。这个条件解释了单独去掉核心库时的 20 条。
