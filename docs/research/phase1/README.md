@@ -12,7 +12,7 @@
 |---|---|---|
 | get_file_problems | [请求和输出](lint-entry.md) → [主检查](main-passes.md) → [普通高亮](general-highlighting.md) → [Java 分派](java-dispatch.md)及[未使用导入](unused-imports.md) | 局部和外部检查执行、profile、抑制、注入、Java 各检查器的内部判断、控制流和数据流 |
 | lint_files | [批量选择、逐文件失败与合并](lint-entry.md) → 与单文件共用的[主检查](main-passes.md)和[注册来源](inspection-registry.md) | 主检查的内部依赖、跨文件取消及缓存、并发结果顺序、无 ID 和非首录检查的来源 |
-| get_symbol_info | [定位与文档目标](symbol-entry.md) → [引用](reference-resolution.md) → [重载选择](overload-order.md)与[泛型会话](inference-container.md) → [替换](type-substitution.md)与[访问判断](member-access.md) → [编译声明与源码](classfile-navigation.md) → [文档分派](javadoc-generation.md)、[链接](javadoc-links.md)及[Markdown 转换](symbol-markdown.md) | 编辑器和注入位置、扩展拦截、目标指针、每种声明和注释的正文生成、外部文档、失效后的恢复 |
+| get_symbol_info | [定位与文档目标](symbol-entry.md) → [引用](reference-resolution.md) → [重载选择](overload-order.md)与[泛型会话](inference-container.md) → [替换](type-substitution.md)与[访问判断](member-access.md) → [编译声明与源码](classfile-navigation.md) → [文档分派](javadoc-generation.md)、[签名](javadoc-signatures.md)、[常量](constant-evaluation.md)、[标签](javadoc-sections.md)、[外部文档](javadoc-external.md)及[Markdown 转换](symbol-markdown.md) | 编辑器和注入位置、扩展拦截、目标指针、注释正文与片段、高亮、外部读取和失效后的恢复 |
 | analyze_calls | [根、树和渲染](calls-entry.md) → [Java 入向与出向](calls-java.md) → [类成员](class-members.md)与[补充声明](generated-members.md) → [方法候选](method-candidates.md)及[方法引用](method-reference-search.md) → [继承签名](method-hierarchy.md)与[父方法](super-search.md) | 索引候选、引用和覆写搜索扩展、可达作用域、合成身份和跨语言归属 |
 
 共享层从[模块与根](module-order.md)、[上下文](context-selection.md)、[文件视图](file-views.md)分到[Java 源码](java-psi-creation.md)与[二进制](classfile-psi.md)。从[存根写入](stub-index-keys.md)、[声明查找](declaration-lookup.md)和[模块访问](java-module-access.md)可继续追到[方法查找](java-method-lookup.md)、[附加约束](inference-order.md)及[变量回填](inference-bounds.md)。还要逐层检查源码语法和恢复、索引的读写与有效性、SDK 选择、类型转换、空性和契约的来源、控制流与数据流。下面的条目用于复查具体方法，条目数量不能作为完成率。
@@ -169,6 +169,14 @@
 * [缩进的采样、统计和回写](indent-detection.md)从行首块遍历到父级缩进栈、严格阈值和异步失效，核对语法树近似的差异。
 * [EditorConfig 搜索和合并](editorconfig-resolution.md)追踪项目边界、错误、ec4j 分段、glob、默认缩进和缓存失效。
 * [EditorConfig 选项和提供器](editorconfig-options.md)核对有效配置怎样拦截自动检测、通用和语言选项的两次遍历、依赖写入及旧模式。
+
+### 初始化器和共享常量求值
+
+* [初始化器、值标签和常量显示](javadoc-initializers.md)分开原文、计算值、枚举实参、值标签渲染和检查器的要求。
+* [Java 字面量的求值](constant-literals.md)验证数字边界、文本块的缩进与尾空白、Unicode 和八进制转义，并记录反编译器的局部变量误读。
+* [从常量表达式到值](constant-evaluation.md)语言分派、结构判断、编译节点、访问顺序、表达式缓存、字段缓存与递归。
+* [求值器的表达式与运算](constant-operators.md)还原取值顺序、数值转换、类对象拼接、比较、位移与两种溢出模式。
+* [字段初始化器的可信性](initializer-trust.md)核查三个扩展、Lombok 注解和索引状态、构造器、异常、分支和方法递归。
 
 ## 复核顺序
 
