@@ -90,10 +90,19 @@ impl Resolver<'_> {
             .collect()
     }
 
+    // A type element on the left of :: selects the method, but is not
+    // an expression whose run-time type constrains the incoming search.
+    pub(in crate::resolve) fn without_qualifier_expression(&mut self, site: RefId) -> bool {
+        let r = self.db.reference(site);
+        r.receiver == Expr::Unqualified
+            || r.kind == UseKind::MethodLookup
+            || (r.kind == UseKind::MethodRef && self.type_qualifier(site))
+    }
+
     pub fn call_qualifier(&mut self, site: RefId) -> Option<(SymbolId, CallQualifier)> {
         let caller = self.db.call_site_owner(site, true)?;
         let r = self.db.reference(site);
-        let qualifier = if r.receiver == Expr::Unqualified {
+        let qualifier = if self.without_qualifier_expression(site) {
             CallQualifier::Implicit
         } else if r.receiver.is_super() {
             CallQualifier::Super
@@ -211,8 +220,7 @@ impl Search {
         }
         let db = resolver.db;
         let reference = db.reference(site);
-        let bare =
-            reference.receiver == Expr::Unqualified || reference.kind == UseKind::MethodLookup;
+        let bare = resolver.without_qualifier_expression(site);
         let receiver = if bare {
             None
         } else {

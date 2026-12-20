@@ -102,7 +102,7 @@ impl Resolver<'_> {
                         .into_iter()
                         .filter(|&at| {
                             let reference = self.db.reference(at);
-                            if reference.kind == rivo_syntax::UseKind::MethodLookup {
+                            if self.without_qualifier_expression(at) {
                                 return true;
                             }
                             let receiver = self.receiver(at.file, reference);

@@ -9,15 +9,24 @@ use crate::{
 use rivo_syntax::{Expr, Kind, UseKind};
 
 impl Resolver<'_> {
-    fn type_qualifier(&mut self, id: RefId) -> bool {
+    pub(in crate::resolve) fn type_qualifier(&mut self, id: RefId) -> bool {
         let r = self.db.reference(id);
         match &r.receiver {
             Expr::Ref(start) => {
                 let Some(at) = self.db.reference_at(id.file, *start) else {
                     return false;
                 };
-                let Some(d) = self.definition(at) else {
-                    return self.db.reference(at).kind == UseKind::Type;
+                let binding = self.resolve(at);
+                let Some(d) = binding.def else {
+                    // When reading just an SDK caller, its type may only
+                    // exist in the archive catalog. Never bypass a variable
+                    // binding, even if the spelling is also a class name.
+                    let input = self.db.reference(at);
+                    return input.kind == UseKind::Type
+                        || (input.kind == UseKind::Value
+                            && binding.ambiguous.is_empty()
+                            && binding.ty.name.rsplit('.').next() == Some(input.name.as_str())
+                            && self.catalog.is_some_and(|known| known(&binding.ty.name)));
                 };
                 d.parameter.is_none() && self.db.symbol(d.symbol).kind.is_type()
             }

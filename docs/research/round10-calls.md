@@ -73,3 +73,9 @@ Temurin 21.0.13.1 的 ObjectMethods.java 第 92 至 97 行对应类初始化器�
 逐个核对 SDK 的五个普通源码调用方，缺失的都是 Type::toString 的未绑定引用。REA 复核同一版本 PsiMethodReferenceExpressionImpl.getQualifier 与 getQualifierExpression，限定元素可以是类型元素或者表达式，只有后者有表达式类型。CallerMethodsTreeStructure 从限定表达式取接收者类，取不到则回退到已解析方法的声明类。JavaCallReferenceProcessor 对有表达式限定的父方法搜索还要检查类型及同签名的实际实现。
 
 [限定符对照](../../tests/fixtures/navigation/call-qualified/Calls.java) 分别使用继承同一父方法的兄弟类和接口。在 Target.describe、Custom.describe 的入向树，Sibling::describe 都出现，s::describe、s.describe()、this::describe 和碰巧与类型同名的参数 Target::describe 均不出现。Right::name 出现在 Impl.name 的树中，Right 类型的实例调用和绑定方法引用均不出现。修复前 3/6 一致。一个未限定的继承调用在字段初始化器内，IDEA 将其归到字段，另一个归到方法。
+
+区分方法引用的限定符后，六个请求全部一致。SDK 单类工程的 toString 从 618 增至 623 个节点，新增的五个均为 IDEA 也给出的类型限定引用。尚缺十个 Javadoc 示例中的合成节点，另多三项。
+
+## 调用者为字段或初始化块
+
+REA 复核 CallHierarchyNodeDescriptor.getEnclosingElement 和 JavaCallReferenceProcessor.process，查到引用后按实际所属成员合并。JDK 21 Main.MemoryClassLoader 的非静态 PROTOCOL 字段中存在无显式接收者的 hashCode()，在编译结果中被移到构造器。独立工程与两个 Commons 查询都将它归到了构造器，IDEA 列出字段名。逐层追踪发现，SDK 虚方法父声明的搜索有这个调用，恢复来源时却把父声明分支的输入固定为空，未访问该文件。旧的 SDK 来源缓存只有方法编号和是否为父声明两个维度，同一个父方法在不同项目中可有不同的候选调用者。归属恢复还需要校验本次候选初始化器及计数。
