@@ -28,8 +28,13 @@ impl Value {
             Self::Text(s) => s.clone(),
             Self::Type(ty) => format!("PsiType:{ty}"),
             Self::Float(v) if v.is_infinite() => Self::Double(*v as f64).plain(),
-            Self::Double(v) if v.is_infinite() =>
-                if v.is_sign_negative() { "-Infinity".into() } else { "Infinity".into() },
+            Self::Double(v) if v.is_infinite() => {
+                if v.is_sign_negative() {
+                    "-Infinity".into()
+                } else {
+                    "Infinity".into()
+                }
+            }
             Self::Float(v) => format!("{v:?}"),
             Self::Double(v) => format!("{v:?}"),
             Self::Char(c) => c.to_string(),
@@ -59,7 +64,9 @@ impl Value {
         if let Some(float) = text.strip_suffix(['f', 'F']) {
             return Some(Self::Float(float.parse().ok()?));
         }
-        Some(Self::Double(text.trim_end_matches(['d', 'D']).parse().ok()?))
+        Some(Self::Double(
+            text.trim_end_matches(['d', 'D']).parse().ok()?,
+        ))
     }
 
     fn display(&self, spec: Option<&str>) -> Option<String> {
@@ -119,7 +126,7 @@ impl Value {
             return (left.len() <= 65536).then_some(Self::Text(left));
         }
         let boolean = match (self, right) {
-            (Self::Text(a), Self::Text(b)) if matches!(op, "=="|"!=") => (a == b) == (op == "=="),
+            (Self::Text(a), Self::Text(b)) if matches!(op, "==" | "!=") => (a == b) == (op == "=="),
             (Self::Bool(a), Self::Bool(b)) => match op {
                 "&&" | "&" => a && b,
                 "||" | "|" => a || b,
@@ -216,7 +223,9 @@ impl Resolver<'_> {
             remaining: 256,
             visited: Vec::new(),
         };
-        Ok(evaluation.expr(file, text, node, 0)?.and_then(|v| v.integral()))
+        Ok(evaluation
+            .expr(file, text, node, 0)?
+            .and_then(|v| v.integral()))
     }
 
     /// ValueDocTagInfo checks the initializer expression itself. References
@@ -226,7 +235,8 @@ impl Resolver<'_> {
         id: SymbolId,
         project: &Project,
         library: &dyn DocLibrary,
-        budget: &Budget) -> Result<bool> {
+        budget: &Budget,
+    ) -> Result<bool> {
         let mut evaluation = Evaluation {
             input: Input::Documentation { doc: None, library },
             project,
@@ -269,7 +279,9 @@ impl Evaluation<'_, '_> {
             return Ok(value);
         }
         self.visited.push(id);
-        let result = if let Input::Source { file, text, tree, .. } = self.input
+        let result = if let Input::Source {
+            file, text, tree, ..
+        } = self.input
             && id.file == file
         {
             self.initializer(id, text, tree, depth)?
@@ -294,9 +306,9 @@ impl Evaluation<'_, '_> {
 
     fn binary_field(&self, owner: &str, field: &str) -> Result<Option<Value>> {
         match self.input {
-            Input::Documentation { library, .. } => Ok(library.declaration(owner)?.and_then(|class| {
-                class.fields.get(field)?.as_deref().and_then(Value::literal)
-            })),
+            Input::Documentation { library, .. } => Ok(library
+                .declaration(owner)?
+                .and_then(|class| class.fields.get(field)?.as_deref().and_then(Value::literal))),
             Input::Source { binary, .. } => {
                 Ok(binary(owner, field)?.as_deref().and_then(Value::literal))
             }
@@ -308,7 +320,8 @@ impl Evaluation<'_, '_> {
         id: SymbolId,
         text: &str,
         tree: &Tree,
-        depth: usize) -> Result<Option<Value>> {
+        depth: usize,
+    ) -> Result<Option<Value>> {
         let span = self.resolver.db.symbol(id).at;
         let Some(node) = tree
             .root_node()
@@ -318,7 +331,7 @@ impl Evaluation<'_, '_> {
             .and_then(|decl| decl.child_by_field_name("value"))
             .filter(|n| !n.has_error() && n.byte_range().len() <= 65536)
         else {
-            return Ok(None)
+            return Ok(None);
         };
         self.expr(id.file, text, node, depth + 1)
     }
@@ -328,7 +341,8 @@ impl Evaluation<'_, '_> {
         file: u32,
         text: &str,
         node: Node<'_>,
-        depth: usize) -> Result<Option<Value>> {
+        depth: usize,
+    ) -> Result<Option<Value>> {
         if depth >= 32 || self.remaining == 0 {
             return Ok(None);
         }
@@ -353,7 +367,7 @@ impl Evaluation<'_, '_> {
                     .unwrap_or(node)
                     .start_byte() as u32;
                 let Some(reference) = self.resolver.db.reference_at(file, at) else {
-                    return Ok(None)
+                    return Ok(None);
                 };
                 let Some(definition) = self.resolver.definition(reference) else {
                     // The local snapshot may have no ABI for this owner.
@@ -377,51 +391,69 @@ impl Evaluation<'_, '_> {
             }
             "parenthesized_expression" => {
                 let Some(inner) = node.named_child(0) else {
-                    return Ok(None)
+                    return Ok(None);
                 };
                 return self.expr(file, text, inner, depth + 1);
             }
             _ if let Some(n) = self
                 .resolver
-                .constant_int(
-                    file,
-                    &expression(Lang::Java, text, Some(node))
-                ) => Some(Value::Int(n)),
+                .constant_int(file, &expression(Lang::Java, text, Some(node))) =>
+            {
+                Some(Value::Int(n))
+            }
             "unary_expression" => {
-                let (Some(op), Some(arg)) = (node.child_by_field_name("operator"), node
-                    .child_by_field_name("operand")) else { return Ok(None) };
-                self.expr(file, text, arg, depth + 1)?.and_then(|v| v.prefix(op.kind()))
+                let (Some(op), Some(arg)) = (
+                    node.child_by_field_name("operator"),
+                    node.child_by_field_name("operand"),
+                ) else {
+                    return Ok(None);
+                };
+                self.expr(file, text, arg, depth + 1)?
+                    .and_then(|v| v.prefix(op.kind()))
             }
             "cast_expression" => {
-                let (Some(ty), Some(arg)) = (node.child_by_field_name("type"), node
-                    .child_by_field_name("value")) else { return Ok(None) };
-                self.expr(file, text, arg, depth + 1)?.and_then(|v| v.cast(&text[ty.byte_range()]))
+                let (Some(ty), Some(arg)) = (
+                    node.child_by_field_name("type"),
+                    node.child_by_field_name("value"),
+                ) else {
+                    return Ok(None);
+                };
+                self.expr(file, text, arg, depth + 1)?
+                    .and_then(|v| v.cast(&text[ty.byte_range()]))
             }
             "ternary_expression" => {
                 let (Some(cond), Some(yes), Some(no)) = (
                     node.child_by_field_name("condition"),
                     node.child_by_field_name("consequence"),
-                    node.child_by_field_name("alternative")
-                ) else { return Ok(None) };
-                let Some(Value::Bool(test)) = self.expr(
-                    file,
-                    text,
-                    cond,
-                    depth + 1
-                )? else { return Ok(None) };
-                let Some(yes) = self.expr(file, text, yes, depth + 1)? else { return Ok(None) };
-                let Some(no) = self.expr(file, text, no, depth + 1)? else { return Ok(None) };
+                    node.child_by_field_name("alternative"),
+                ) else {
+                    return Ok(None);
+                };
+                let Some(Value::Bool(test)) = self.expr(file, text, cond, depth + 1)? else {
+                    return Ok(None);
+                };
+                let Some(yes) = self.expr(file, text, yes, depth + 1)? else {
+                    return Ok(None);
+                };
+                let Some(no) = self.expr(file, text, no, depth + 1)? else {
+                    return Ok(None);
+                };
                 Some(if test { yes } else { no })
             }
             "binary_expression" => {
                 let (Some(left), Some(right), Some(op)) = (
                     node.child_by_field_name("left"),
                     node.child_by_field_name("right"),
-                    node.child_by_field_name("operator")) else {
-                    return Ok(None)
-                    };
-                let Some(a) = self.expr(file, text, left, depth + 1)? else { return Ok(None) };
-                let Some(b) = self.expr(file, text, right, depth + 1)? else { return Ok(None) };
+                    node.child_by_field_name("operator"),
+                ) else {
+                    return Ok(None);
+                };
+                let Some(a) = self.expr(file, text, left, depth + 1)? else {
+                    return Ok(None);
+                };
+                let Some(b) = self.expr(file, text, right, depth + 1)? else {
+                    return Ok(None);
+                };
                 a.binary(op.kind(), b)
             }
             "decimal_integer_literal"
@@ -463,16 +495,18 @@ pub(in super::super) fn render(d: &Doc<'_>, text: &str) -> Result<Option<String>
         &shorthand
     };
     let Some(link) = Link::parse(target).filter(|l| l.label.is_none()) else {
-        return Ok(None)
+        return Ok(None);
     };
-    let Some(target) = d.find_doc_target(link)? else { return Ok(None) };
+    let Some(target) = d.find_doc_target(link)? else {
+        return Ok(None);
+    };
     let (value, local) = match target.field {
         Some(Field::Source(id)) => (evaluation.field(id, 0)?, id == d.id),
         Some(Field::Binary(literal)) => (literal.as_deref().and_then(Value::literal), false),
         None => return Ok(None),
     };
     let Some(value) = value.and_then(|v| v.display(spec)) else {
-        return Ok(None)
+        return Ok(None);
     };
     Ok(Some(if local {
         value

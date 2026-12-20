@@ -17,12 +17,9 @@ fn outer(mut node: Node<'_>) -> Node<'_> {
 }
 
 fn declared_long(declaration: Node<'_>, declarator: Node<'_>) -> bool {
-    declaration
-        .child_by_field_name("type")
-        .is_some_and(|t| {
-            t.kind() == "integral_type" && t.child(0).is_some_and(|n| n.kind() == "long")
-        })
-        && declarator.child_by_field_name("dimensions").is_none()
+    declaration.child_by_field_name("type").is_some_and(|t| {
+        t.kind() == "integral_type" && t.child(0).is_some_and(|n| n.kind() == "long")
+    }) && declarator.child_by_field_name("dimensions").is_none()
 }
 
 impl Context<'_, '_> {
@@ -134,8 +131,10 @@ impl Context<'_, '_> {
                 "lambda_expression" => {
                     let owner = std::iter::successors(scope.parent(), |n| n.parent())
                         .find_map(|n| match n.kind() {
-                            "method_declaration" | "constructor_declaration"
-                            | "variable_declarator" | "class_declaration" => self.declaration(n),
+                            "method_declaration"
+                            | "constructor_declaration"
+                            | "variable_declarator"
+                            | "class_declaration" => self.declaration(n),
                             _ => None,
                         })
                         .map(|id| id.local);
@@ -160,7 +159,9 @@ impl Context<'_, '_> {
                 {
                     return Some(false);
                 }
-                self.r.db.reference_at(self.file, name.start_byte() as u32)?
+                self.r
+                    .db
+                    .reference_at(self.file, name.start_byte() as u32)?
             }
             "object_creation_expression" => {
                 constructor(self.r.db, self.file, call.child_by_field_name("type")?)?
@@ -193,9 +194,10 @@ impl Context<'_, '_> {
         if self.r.db.symbol(owner).kind != Kind::Annotation {
             return None;
         }
-        let member = self.r.db.unit(owner.file).symbols.iter().find(|s| {
-            s.owner == Some(owner.local) && s.kind == Kind::Method && s.name == name
-        })?;
+        let member =
+            self.r.db.unit(owner.file).symbols.iter().find(|s| {
+                s.owner == Some(owner.local) && s.kind == Kind::Method && s.name == name
+            })?;
         Some(member.ty == "long")
     }
 }

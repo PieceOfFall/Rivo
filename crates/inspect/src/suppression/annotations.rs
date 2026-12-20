@@ -28,8 +28,9 @@ impl Values<'_, '_> {
         self.budget.check()?;
         let reference = match node.kind() {
             "string_literal" => {
-                return Ok(rivo_java::java_string_literal(&self.text[node.byte_range()])
-                    .map(Arc::from));
+                return Ok(
+                    rivo_java::java_string_literal(&self.text[node.byte_range()]).map(Arc::from),
+                );
             }
             "identifier" => node,
             "field_access" => {
@@ -40,7 +41,10 @@ impl Values<'_, '_> {
             }
             _ => return Ok(None),
         };
-        let Some(site) = self.resolver.db.reference_at(self.file, reference.start_byte() as u32)
+        let Some(site) = self
+            .resolver
+            .db
+            .reference_at(self.file, reference.start_byte() as u32)
         else {
             return Ok(None);
         };
@@ -70,7 +74,10 @@ impl Values<'_, '_> {
         let Some(args) = annotation.child_by_field_name("arguments") else {
             return Ok(());
         };
-        let Some(first) = args.named_children(&mut args.walk()).find(|n| !n.is_extra()) else {
+        let Some(first) = args
+            .named_children(&mut args.walk())
+            .find(|n| !n.is_extra())
+        else {
             return Ok(());
         };
         let value = if first.kind() == "element_value_pair" {
@@ -128,15 +135,22 @@ pub(super) fn collect(
             file,
             local: index as u32,
         };
-        let parameters = symbol.params.iter().flat_map(|p| unit.parameter_annotations(p));
+        let parameters = symbol
+            .params
+            .iter()
+            .flat_map(|p| unit.parameter_annotations(p));
         for annotation in symbol.annotations.iter().chain(parameters) {
-            if !matches!(annotations::short(&annotation.name), "Generated" | "SuppressWarnings")
-                || !seen.insert(annotation.at.start)
+            if !matches!(
+                annotations::short(&annotation.name),
+                "Generated" | "SuppressWarnings"
+            ) || !seen.insert(annotation.at.start)
             {
                 continue;
             }
             let at = annotation.at.range();
-            let Some(node) = tree.root_node().named_descendant_for_byte_range(at.start, at.end)
+            let Some(node) = tree
+                .root_node()
+                .named_descendant_for_byte_range(at.start, at.end)
             else {
                 continue;
             };

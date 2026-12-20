@@ -98,7 +98,15 @@ impl Scopes {
                 }
             }
         }
-        annotations::collect(&mut declarations, tree, text, resolver, file, classpath, report)?;
+        annotations::collect(
+            &mut declarations,
+            tree,
+            text,
+            resolver,
+            file,
+            classpath,
+            report,
+        )?;
         Ok(Self {
             declarations: Declarations::build(declarations, report.budget)?,
             statements,
@@ -114,7 +122,9 @@ impl Scopes {
         if self.declarations.is_empty() && self.statements.is_none() {
             return false;
         }
-        lines.offset(pos).is_ok_and(|byte| self.covers_byte(byte, id))
+        lines
+            .offset(pos)
+            .is_ok_and(|byte| self.covers_byte(byte, id))
     }
 
     fn covers_byte(&self, byte: usize, id: &str) -> bool {

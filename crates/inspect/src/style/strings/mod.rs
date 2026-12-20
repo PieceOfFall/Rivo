@@ -536,12 +536,7 @@ pub(super) fn string_repeat(
     } else {
         "Can be replaced with 'String.repeat()'".to_owned()
     };
-    warn(
-        report,
-        node.start_byte(),
-        STRING_REPEAT,
-        message,
-    )
+    warn(report, node.start_byte(), STRING_REPEAT, message)
 }
 
 fn counting_update_direction(update: Node<'_>, counter: &str, text: &str) -> Option<bool> {

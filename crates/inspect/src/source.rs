@@ -262,14 +262,7 @@ impl Collector<'_> {
         }
         if let Some(tree) = tree {
             self.library_usage(&mut resolver, file, tree.root_node(), project_files)?;
-            self.check_tree(
-                &mut resolver,
-                classpath,
-                file,
-                text,
-                level,
-                &tree,
-            )?;
+            self.check_tree(&mut resolver, classpath, file, text, level, &tree)?;
             crate::nullability::check_overrides(
                 self,
                 &resolver,

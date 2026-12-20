@@ -26,10 +26,7 @@ fn ends_block(node: Node<'_>) -> bool {
 
 /// A bare return is redundant only when normal completion would also
 /// exit the same method. In particular, don't cross a loop or finally.
-pub(super) fn terminal_return(
-    report: &mut Collector<'_>,
-    node: Node<'_>,
-) -> Result<()> {
+pub(super) fn terminal_return(report: &mut Collector<'_>, node: Node<'_>) -> Result<()> {
     let mut tail = !children(node).any(|n| n.is_named());
     let mut child = node;
     for parent in std::iter::successors(node.parent(), |p| p.parent()).take(128) {

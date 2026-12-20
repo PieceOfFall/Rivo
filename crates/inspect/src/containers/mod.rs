@@ -86,12 +86,7 @@ pub(super) fn check(
     Ok(())
 }
 
-fn warn(
-    report: &mut Collector<'_>,
-    text: &str,
-    family: Family,
-    receiver: Node<'_>,
-) -> Result<()> {
+fn warn(report: &mut Collector<'_>, text: &str, family: Family, receiver: Node<'_>) -> Result<()> {
     if !report.suppressed(receiver.start_byte(), EMPTY) {
         let label = family.label();
         let object = &text[receiver.byte_range()];

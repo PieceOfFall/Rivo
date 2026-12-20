@@ -59,7 +59,10 @@ class Box<T> {}"#;
         assert!(at(&rows, "rawtypes").is_empty());
         for problem in rows.iter().filter(|p| p["inspectionId"] == RAW) {
             assert_eq!(problem["severity"], "ERROR");
-            assert_eq!(problem["description"], "Raw use of parameterized class 'Box'");
+            assert_eq!(
+                problem["description"],
+                "Raw use of parameterized class 'Box'"
+            );
         }
     }
     Ok(())

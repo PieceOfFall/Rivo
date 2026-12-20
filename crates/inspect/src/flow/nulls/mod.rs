@@ -98,10 +98,7 @@ impl<'s> Checks<'s> {
         })
     }
 
-    pub(super) fn publish(
-        self,
-        report: &mut Collector<'_>,
-    ) -> Result<()> {
+    pub(super) fn publish(self, report: &mut Collector<'_>) -> Result<()> {
         for (byte, id, severity, message) in self.warnings {
             if report.suppressed(byte, id) {
                 continue;

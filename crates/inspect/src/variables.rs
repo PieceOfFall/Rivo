@@ -57,7 +57,8 @@ pub(super) fn pattern(
             at,
             Severity::Warning,
             Some("PatternVariableHidesField"),
-            format!("Pattern variable '{name}' hides field in class '{class}'"));
+            format!("Pattern variable '{name}' hides field in class '{class}'"),
+        );
     }
     // PsiUtil.isIgnoredName matches "ignored?[A-Za-z0-9]*".
     if !name
@@ -70,7 +71,8 @@ pub(super) fn pattern(
             at,
             Severity::Warning,
             Some("unused"),
-            format!("Pattern variable '{name}' is never used"));
+            format!("Pattern variable '{name}' is never used"),
+        );
     }
     Ok(())
 }

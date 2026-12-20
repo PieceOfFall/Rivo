@@ -4,9 +4,7 @@
 pub(super) mod local;
 mod source;
 
-use crate::{
-    Collector, Severity, containers::Family, flow::children, source::unparen,
-};
+use crate::{Collector, Severity, containers::Family, flow::children, source::unparen};
 use anyhow::Result;
 use rivo_java::{ApiMethod, Resolver};
 use tree_sitter::Node;

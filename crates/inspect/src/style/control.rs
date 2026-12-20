@@ -93,10 +93,7 @@ pub(super) fn empty_body(report: &mut Collector<'_>, node: Node<'_>) -> Result<(
 
 // Semicolons that terminate declarations and expressions are children of
 // those statements. Only direct block children are standalone empty statements.
-pub(super) fn extra_semicolons(
-    report: &mut Collector<'_>,
-    block: Node<'_>,
-) -> Result<()> {
+pub(super) fn extra_semicolons(report: &mut Collector<'_>, block: Node<'_>) -> Result<()> {
     for semi in children(block).filter(|n| n.kind() == ";") {
         warn(
             report,

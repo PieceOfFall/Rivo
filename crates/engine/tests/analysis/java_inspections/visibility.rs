@@ -11,7 +11,12 @@ const DESCRIPTOR: &str = "module demo.library { exports api to java.base; opens 
 fn configured(options: &str) -> Result<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    for path in [".idea/inspectionProfiles", "src/api", "src/internal", "test/api"] {
+    for path in [
+        ".idea/inspectionProfiles",
+        "src/api",
+        "src/internal",
+        "test/api",
+    ] {
         fs::create_dir_all(root.join(path))?;
     }
     fs::write(
@@ -24,13 +29,16 @@ fn configured(options: &str) -> Result<tempfile::TempDir> {
         <content url="file://$MODULE_DIR$">
             <sourceFolder url="file://$MODULE_DIR$/src" isTestSource="false"/>
             <sourceFolder url="file://$MODULE_DIR$/test" isTestSource="true"/>
-        </content></component></module>"#)?;
+        </content></component></module>"#,
+    )?;
     if !options.is_empty() {
         fs::write(
             root.join(".idea/inspectionProfiles/Project_Default.xml"),
-            format!(r#"<component name="InspectionProjectProfileManager"><profile version="1.0"><option name="myName" value="Project Default"/>
+            format!(
+                r#"<component name="InspectionProjectProfileManager"><profile version="1.0"><option name="myName" value="Project Default"/>
             <inspection_tool class="{RULE}" enabled="true" level="ERROR" enabled_by_default="true">{options}</inspection_tool>
-            </profile></component>"#),
+            </profile></component>"#
+            ),
         )?;
     }
     Ok(dir)
@@ -138,7 +146,11 @@ class Host { public static class Public {} }"#;
             unexported(10, 28, "Hidden"),
         ]
     );
-    assert!(inspect(&engine, "test/api/Tests.java", "WARNING").await?.is_empty());
+    assert!(
+        inspect(&engine, "test/api/Tests.java", "WARNING")
+            .await?
+            .is_empty()
+    );
     for descriptor in [None, Some("module demo.library { opens api; }")] {
         let (_dir, engine) = project(source, descriptor, "")?;
         assert_eq!(
@@ -258,10 +270,7 @@ public class Surface {
     let (_dir, engine) = project(source, Some(DESCRIPTOR), profile)?;
     assert_eq!(
         inspect(&engine, "src/api/Surface.java", "ERROR").await?,
-        [
-            ordinary(4, 5, "Hidden"),
-            ordinary(4, 18, "Hidden"),
-        ]
+        [ordinary(4, 5, "Hidden"), ordinary(4, 18, "Hidden"),]
     );
     Ok(())
 }

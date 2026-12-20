@@ -54,7 +54,9 @@ impl Declarations {
                 .take_while(|(range, _)| range.start <= byte)
                 .any(|(range, list)| range.contains(&byte) && java_ids(list, id));
         }
-        let mut before = self.entries.partition_point(|(range, _)| range.start <= byte);
+        let mut before = self
+            .entries
+            .partition_point(|(range, _)| range.start <= byte);
         while before > 0 {
             let i = before - 1;
             let (range, list) = &self.entries[i];

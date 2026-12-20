@@ -50,12 +50,7 @@ pub(super) fn identifier(report: &mut Collector<'_>, id: Node<'_>, text: &str) -
         }
         if !ch.is_ascii() && previous_ascii {
             let at = id.start_byte() + offset;
-            warn(
-                report,
-                at,
-                CHARACTERS,
-                "Non-ASCII characters".into(),
-            )?;
+            warn(report, at, CHARACTERS, "Non-ASCII characters".into())?;
             if mixed {
                 warn(
                     report,

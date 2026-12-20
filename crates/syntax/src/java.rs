@@ -313,7 +313,10 @@ pub(crate) fn visit<'t>(
 
 fn is_hex_literal(mut node: Node<'_>) -> bool {
     while node.kind() == "parenthesized_expression" {
-        let Some(inner) = node.named_children(&mut node.walk()).find(|n| !n.is_extra()) else {
+        let Some(inner) = node
+            .named_children(&mut node.walk())
+            .find(|n| !n.is_extra())
+        else {
             return false;
         };
         node = inner;

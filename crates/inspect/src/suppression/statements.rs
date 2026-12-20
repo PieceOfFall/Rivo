@@ -81,7 +81,10 @@ fn statement(node: Node<'_>) -> bool {
         return true;
     }
     let parent = node.parent().map(|p| p.kind());
-    if matches!(parent, Some("block" | "constructor_body" | "switch_block_statement_group")) {
+    if matches!(
+        parent,
+        Some("block" | "constructor_body" | "switch_block_statement_group")
+    ) {
         // Local declarations (including a local class) have a declaration
         // statement in PSI. A block can also be a statement on its own.
         return (node.is_named() || kind == ";") && !node.is_extra();
@@ -89,14 +92,23 @@ fn statement(node: Node<'_>) -> bool {
     matches!(kind, "block" | ";")
         && matches!(
             parent,
-            Some("if_statement" | "while_statement" | "do_statement" | "labeled_statement"
-                | "for_statement" | "enhanced_for_statement")
+            Some(
+                "if_statement"
+                    | "while_statement"
+                    | "do_statement"
+                    | "labeled_statement"
+                    | "for_statement"
+                    | "enhanced_for_statement"
+            )
         )
 }
 
 impl Statements {
     pub(super) fn covers(&self, byte: usize, id: &str) -> bool {
-        let mut current = self.tree.root_node().descendant_for_byte_range(byte, byte + 1);
+        let mut current = self
+            .tree
+            .root_node()
+            .descendant_for_byte_range(byte, byte + 1);
         while let Some(node) = current {
             if statement(node) {
                 return node
@@ -117,7 +129,10 @@ mod tests {
 
     #[test]
     fn suppression_comment_captures_only_the_id_list() {
-        assert_eq!(line_ids("// noinspection a.b,  C-D  reason"), Some("a.b,  C-D"));
+        assert_eq!(
+            line_ids("// noinspection a.b,  C-D  reason"),
+            Some("a.b,  C-D")
+        );
         assert_eq!(line_ids("//noinspection abc def,ghi"), Some("abc"));
         assert_eq!(line_ids("//noinspection\tunused,"), Some("unused"));
         assert_eq!(line_ids("//noinspectionFoo"), None);

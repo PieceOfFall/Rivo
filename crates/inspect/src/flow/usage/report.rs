@@ -16,11 +16,7 @@ pub(super) const RULES: [&str; 6] = [
 ];
 
 impl Usage<'_> {
-    pub(in crate::flow) fn publish(
-        &self,
-        report: &mut Collector<'_>,
-        text: &str,
-    ) -> Result<()> {
+    pub(in crate::flow) fn publish(&self, report: &mut Collector<'_>, text: &str) -> Result<()> {
         if self.exhausted {
             return Ok(());
         }

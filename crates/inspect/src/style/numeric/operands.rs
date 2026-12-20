@@ -75,7 +75,12 @@ impl<'t> Group<'t> {
     }
 
     pub fn splice(&self, text: &str, first: usize, last: usize, value: &str) -> String {
-        self.replace(text, self.at(first).start_byte(), self.at(last).end_byte(), value)
+        self.replace(
+            text,
+            self.at(first).start_byte(),
+            self.at(last).end_byte(),
+            value,
+        )
     }
 
     fn replace(&self, text: &str, from: usize, to: usize, value: &str) -> String {

@@ -101,9 +101,9 @@ impl Context<'_, '_> {
             return false;
         }
         let mut pair = |k1: &str, k2: &str| {
-            field(a, k1).zip(field(b, k2)).is_some_and(|(x, y)| {
-                self.same_read(x, y, depth + 1, remaining)
-            })
+            field(a, k1)
+                .zip(field(b, k2))
+                .is_some_and(|(x, y)| self.same_read(x, y, depth + 1, remaining))
         };
         match a.kind() {
             "this" | "super" => true,
@@ -182,7 +182,10 @@ impl Context<'_, '_> {
             "identifier" => node,
             _ => return None,
         };
-        let site = self.r.db.reference_at(self.file, name.start_byte() as u32)?;
+        let site = self
+            .r
+            .db
+            .reference_at(self.file, name.start_byte() as u32)?;
         Some((site, self.r.definition(site)?))
     }
 
@@ -209,7 +212,10 @@ impl Context<'_, '_> {
             }
             // SideEffectChecker tests getters before treating exceptional
             // contracts as observable even on otherwise pure methods.
-            if db.unit(first.symbol.file).returned_member(first.symbol.local).is_none()
+            if db
+                .unit(first.symbol.file)
+                .returned_member(first.symbol.local)
+                .is_none()
                 && ["assert", "check", "require"]
                     .iter()
                     .any(|s| declaration.name.starts_with(*s))
@@ -233,7 +239,9 @@ impl Context<'_, '_> {
         Some(match (left, right) {
             (None, None) => true,
             (Some(q), None) | (None, Some(q)) if matches!(q.kind(), "this" | "super") => {
-                let owner = db.unit(self.file).enclosing_type(db.reference(site).owner())?;
+                let owner = db
+                    .unit(self.file)
+                    .enclosing_type(db.reference(site).owner())?;
                 let member = db.owner_type(first.symbol)?;
                 member.file == self.file && member.local as usize == owner
             }

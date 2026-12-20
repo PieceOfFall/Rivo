@@ -423,8 +423,7 @@ impl Collector<'_> {
             };
             let eligible = candidate(r, id, role, level, overrides, self.enhanced)
                 && !(s.kind == Kind::Method && r.has_sibling_super(id, self.budget)?);
-            if check_unused && !self.suppressed(s.at.start as usize, "unused")
-            {
+            if check_unused && !self.suppressed(s.at.start as usize, "unused") {
                 if !role.injected && parameter_candidate(r, id, level, overrides) {
                     self.unused_parameters(r, id, root, &entries)?;
                 }

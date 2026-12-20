@@ -24,7 +24,10 @@ fn workspace(
         fs::copy(fixture.join(name), file)?;
     }
     if with_descriptor {
-        fs::copy(fixture.join("module-info.java"), src.join("module-info.java"))?;
+        fs::copy(
+            fixture.join("module-info.java"),
+            src.join("module-info.java"),
+        )?;
     }
     let engine = Engine::new(&[dir.path().to_owned()], Config::default())?;
     Ok((dir, engine))
@@ -174,10 +177,7 @@ async fn exported_packages_include_qualified_exports_but_not_opens() -> Result<(
         &engine,
         "api/Results.java",
         "WARNING",
-        &[
-            hidden(4, 12, "Hidden"),
-            hidden(5, 12, "hidden.Detail"),
-        ],
+        &[hidden(4, 12, "Hidden"), hidden(5, 12, "hidden.Detail")],
     )
     .await?;
     check(
@@ -223,19 +223,14 @@ async fn exported_packages_include_qualified_exports_but_not_opens() -> Result<(
         &engine,
         "hidden/Detail.java",
         "WARNING",
-        &[
-            ordinary(4, 12, "Local"),
-            ordinary(4, 23, "Local"),
-        ],
+        &[ordinary(4, 12, "Local"), ordinary(4, 23, "Local")],
     )
     .await?;
     check(
         &engine,
         "exportsome/Other.java",
         "WARNING",
-        &[
-            hidden(3, 12, "hidden.Detail"),
-        ],
+        &[hidden(3, 12, "hidden.Detail")],
     )
     .await?;
     check(
@@ -309,9 +304,7 @@ async fn identical_declarations_in_an_unnamed_module_only_use_ordinary_visibilit
         &engine,
         "api/Results.java",
         "WARNING",
-        &[
-            ordinary(4, 12, "Hidden"),
-        ],
+        &[ordinary(4, 12, "Hidden")],
     )
     .await?;
     check(
@@ -357,10 +350,7 @@ async fn identical_declarations_in_an_unnamed_module_only_use_ordinary_visibilit
         &engine,
         "hidden/Detail.java",
         "WARNING",
-        &[
-            ordinary(4, 12, "Local"),
-            ordinary(4, 23, "Local"),
-        ],
+        &[ordinary(4, 12, "Local"), ordinary(4, 23, "Local")],
     )
     .await?;
     check(&engine, "exportsome/Other.java", "WARNING", &[]).await?;
@@ -439,10 +429,7 @@ async fn annotation_elements_enum_bodies_and_records_have_distinct_api_rules() -
         &engine,
         "api/Chain.java",
         "WARNING",
-        &[
-            hidden(7, 5, "Choice"),
-            hidden(7, 18, "Choice"),
-        ],
+        &[hidden(7, 5, "Choice"), hidden(7, 18, "Choice")],
     )
     .await?;
     check(
@@ -476,7 +463,8 @@ async fn annotation_elements_enum_bodies_and_records_have_distinct_api_rules() -
 }
 
 #[tokio::test]
-async fn qualified_and_annotated_references_keep_their_own_highlight_and_suppression() -> Result<()> {
+async fn qualified_and_annotated_references_keep_their_own_highlight_and_suppression() -> Result<()>
+{
     let (_root, engine) = workspace("types", TYPES, true, "")?;
     let hidden = outside("alpha.beta");
     check(
@@ -495,9 +483,7 @@ async fn qualified_and_annotated_references_keep_their_own_highlight_and_suppres
         &engine,
         "api/Inherited.java",
         "WARNING",
-        &[
-            hidden(4, 12, "Parent.Member"),
-        ],
+        &[hidden(4, 12, "Parent.Member")],
     )
     .await?;
     check(
@@ -547,10 +533,7 @@ async fn qualified_and_annotated_references_keep_their_own_highlight_and_suppres
         &engine,
         "api/Suppress.java",
         "WARNING",
-        &[
-            hidden(9, 12, "Item"),
-            hidden(15, 10, "Item"),
-        ],
+        &[hidden(9, 12, "Item"), hidden(15, 10, "Item")],
     )
     .await?;
     check(
@@ -575,10 +558,7 @@ async fn package_members_follow_the_configured_visibility_and_severity() -> Resu
         &engine,
         "api/Published.java",
         "ERROR",
-        &[
-            ordinary(11, 5, "Private"),
-            ordinary(11, 21, "Private"),
-        ],
+        &[ordinary(11, 5, "Private"), ordinary(11, 21, "Private")],
     )
     .await?;
     check(&engine, "api/Kind.java", "ERROR", &[]).await?;
@@ -600,9 +580,7 @@ async fn package_members_follow_the_configured_visibility_and_severity() -> Resu
         &engine,
         "api/ScopeOrder.java",
         "ERROR",
-        &[
-            ordinary(5, 9, "S"),
-        ],
+        &[ordinary(5, 9, "S")],
     )
     .await?;
     Ok(())

@@ -66,9 +66,15 @@ pub fn long_literal(text: &str) -> Option<i64> {
     let digits = text.strip_suffix(['l', 'L'])?;
     let normalized = digits.contains('_').then(|| digits.replace('_', ""));
     let digits = normalized.as_deref().unwrap_or(digits);
-    if let Some(hex) = digits.strip_prefix("0x").or_else(|| digits.strip_prefix("0X")) {
+    if let Some(hex) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
         Some(u64::from_str_radix(hex, 16).ok()? as i64)
-    } else if let Some(bin) = digits.strip_prefix("0b").or_else(|| digits.strip_prefix("0B")) {
+    } else if let Some(bin) = digits
+        .strip_prefix("0b")
+        .or_else(|| digits.strip_prefix("0B"))
+    {
         Some(u64::from_str_radix(bin, 2).ok()? as i64)
     } else if digits.starts_with('0') && digits.len() > 1 {
         Some(u64::from_str_radix(digits, 8).ok()? as i64)

@@ -277,7 +277,10 @@ async fn source_suppressions_and_profile_levels_remain_independent() -> Result<(
     let rows = findings(&promoted, "Controls", "warning").await?;
     assert_eq!(at(&rows, HEX), [(4, 31), (7, 32)]);
     assert!(at(&rows, BITS).is_empty());
-    assert!(rows.iter().all(|p| p["inspectionId"] != HEX || p["severity"] == "ERROR"));
+    assert!(
+        rows.iter()
+            .all(|p| p["inspectionId"] != HEX || p["severity"] == "ERROR")
+    );
     Ok(())
 }
 

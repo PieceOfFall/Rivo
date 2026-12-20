@@ -372,8 +372,11 @@ public class Entry {
 }"#;
     let (_root, engine) = workspace(&[
         ("Entry.java", source),
-        ("Ids.java", r#"package tester;
-interface Ids { String LOG = "JavaPrint" + "ToLogpoint"; }"#),
+        (
+            "Ids.java",
+            r#"package tester;
+interface Ids { String LOG = "JavaPrint" + "ToLogpoint"; }"#,
+        ),
     ])?;
     let rows = findings(&engine, "Entry", "warning").await?;
     assert_eq!(at(&rows, "JavaPrintToLogpoint"), [(6, 20), (16, 20)]);

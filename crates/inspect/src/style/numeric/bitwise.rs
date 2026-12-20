@@ -49,8 +49,12 @@ fn with_prefix(sign: char, node: Node<'_>, text: &str) -> String {
     let value = &text[node.byte_range()];
     if matches!(
         node.kind(),
-        "binary_expression" | "cast_expression" | "ternary_expression"
-            | "assignment_expression" | "instanceof_expression" | "lambda_expression"
+        "binary_expression"
+            | "cast_expression"
+            | "ternary_expression"
+            | "assignment_expression"
+            | "instanceof_expression"
+            | "lambda_expression"
     ) {
         format!("{sign}({value})")
     } else {
@@ -103,7 +107,9 @@ impl Action {
             }
             Self::Pair(i, relation) => {
                 let value = match (relation, group.op) {
-                    (Relation::Complement, Operator::And) | (Relation::Equal, Operator::Xor) => zero,
+                    (Relation::Complement, Operator::And) | (Relation::Equal, Operator::Xor) => {
+                        zero
+                    }
                     (Relation::Complement, _) => ones,
                     _ => &text[group.at(i).byte_range()],
                 };

@@ -491,12 +491,7 @@ impl<'tree> Checks<'tree> {
     }
 }
 
-fn warn(
-    report: &mut Collector<'_>,
-    offset: usize,
-    rule: &str,
-    description: String,
-) -> Result<()> {
+fn warn(report: &mut Collector<'_>, offset: usize, rule: &str, description: String) -> Result<()> {
     if !report.suppressed(offset, rule) {
         let position = report.lines.position(offset)?;
         let level = if matches!(

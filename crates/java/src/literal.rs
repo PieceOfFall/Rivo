@@ -57,7 +57,10 @@ fn block_content(token: &str) -> Option<String> {
         if i != 0 {
             content.push('\n');
         }
-        let start = line.char_indices().nth(indent).map_or(line.len(), |(pos, _)| pos);
+        let start = line
+            .char_indices()
+            .nth(indent)
+            .map_or(line.len(), |(pos, _)| pos);
         content.push_str(trim_end(&line[start..]));
     }
     Some(content)
@@ -99,8 +102,14 @@ fn trailing_unicode(line: &str) -> Option<(&str, char)> {
     if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let prefix = line[..start].strip_suffix('u')?.trim_end_matches('u').strip_suffix('\\')?;
-    Some((prefix, char::from_u32(u32::from_str_radix(digits, 16).ok()?)?))
+    let prefix = line[..start]
+        .strip_suffix('u')?
+        .trim_end_matches('u')
+        .strip_suffix('\\')?;
+    Some((
+        prefix,
+        char::from_u32(u32::from_str_radix(digits, 16).ok()?)?,
+    ))
 }
 
 type Units<'a> = Peekable<EncodeUtf16<'a>>;
@@ -182,7 +191,11 @@ mod tests {
             (r#""\\u006e""#, "\\u006e"),
             (r#""\s""#, " "),
         ] {
-            assert_eq!(java_string_literal(source).as_deref(), Some(expected), "{source}");
+            assert_eq!(
+                java_string_literal(source).as_deref(),
+                Some(expected),
+                "{source}"
+            );
         }
         assert_eq!(java_string_literal(r#""\u00ZZ""#), None);
         assert_eq!(java_character_literal(r"'\123'"), Some('S'));
@@ -192,7 +205,10 @@ mod tests {
     #[test]
     fn incidental_indentation_is_stripped_before_escapes() {
         let block = "\"\"\"\r\n    first\\\r\n    second\\s  \r\n    last\\u0020\r\n  \"\"\"";
-        assert_eq!(java_string_literal(block).as_deref(), Some("  first  second \n  last\n"));
+        assert_eq!(
+            java_string_literal(block).as_deref(),
+            Some("  first  second \n  last\n")
+        );
         assert_eq!(java_string_literal("\"\"\"invalid\"\"\""), None);
     }
 }

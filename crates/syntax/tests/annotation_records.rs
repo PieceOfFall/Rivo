@@ -26,7 +26,10 @@ fn annotation_members_keep_their_owner_and_source_offsets_in_all_views() -> Resu
             .find(|(_, s)| s.kind == Kind::Record && s.name == "Item")
             .unwrap();
         let owner = &unit.symbols[item.owner.unwrap() as usize];
-        assert_eq!((owner.kind, owner.name.as_str()), (Kind::Annotation, "Surface"));
+        assert_eq!(
+            (owner.kind, owner.name.as_str()),
+            (Kind::Annotation, "Surface")
+        );
         assert_eq!(&SURFACE[item.at.range()], "Item");
         assert_eq!(item.params.len(), 1);
         let component = &item.params[0];
