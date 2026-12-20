@@ -241,6 +241,8 @@
 * [AutoCloseableResource 独有判断](auto-closeable.md)追构造、调用、构造器引用、Files 流、契约、Lombok 和方法排除。
 * [Java 特性和语言级别](java-features.md)按同版 88 个特性、37 个语言级别追可用性、预览与退出条件。
 * [局部检查可用性](local-gates.md)2,252 条局部声明的文件入口、特性要求和会话钩子。
+* [输出调用的日志断点建议](logpoint-inspection.md)解析两种 println，区分模块关闭、注册和最终输出，追到行间断点的类型、行和占位。
+* [日志断点目标行](logpoint-anchors.md)查找语句、分支可达性、块尾兜底和调试器实际遍历 PSI 的两套判断。
 
 ## 复核顺序
 
