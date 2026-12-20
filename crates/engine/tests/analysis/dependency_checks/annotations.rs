@@ -65,7 +65,7 @@ pub(super) fn navigation(jdk: &Path, root: &Path, hidden: bool) -> Result<()> {
     compile(jdk, root, files)
 }
 
-fn compile(jdk: &Path, root: &Path, files: Vec<PathBuf>) -> Result<()> {
+pub(super) fn compile(jdk: &Path, root: &Path, files: Vec<PathBuf>) -> Result<()> {
     fs::create_dir_all(root.join("lib"))?;
     let tmp = tempfile::tempdir()?;
     let classes = tmp.path().join("classes");
