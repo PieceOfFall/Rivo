@@ -62,6 +62,9 @@
 * [泛型推断入口与嵌套会话](inference-container.md)核对顶层调用选择、可缓存条件、变量克隆、子调用失败恢复和最终回填。
 * [推断变量与约束输入](inference-inputs.md)区分变量创建、初始上界、适用性相关实参、额外约束及忽略传播。
 * [返回目标与通配符捕获](inference-targets.md)核对上下文、提早实例化、捕获上下界、可空性及类型兼容约束。
+* [表达式兼容约束](expression-inference.md)区分缺类型、nullType、未解析类、嵌套 poly 调用以及失败和擦除传播。
+* [函数式接口与 ground target](lambda-interface.md)追到单抽象方法的筛选、交集、通配符和显式形参约束。
+* [Lambda 目标和返回兼容](lambda-compatibility.md)区分候选共识、潜在兼容、实际接受与推断约束，记录控制流取消路径。
 
 ## 复核顺序
 
