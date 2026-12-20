@@ -21,3 +21,5 @@ collectCallees 递归访问方法体内的子元素。普通调用解析方法�
 REA 核对同版 JavaMethodsConflictResolver.checkApplicability、MethodCandidateInfo.getPertinentApplicabilityLevelInner、InferenceSession、TypeCompatibilityConstraint、GenericsUtil 和 TypeConversionUtil。候选先检查适用性，再比较特异性。类型实参需满足替换后的上界，判断依据是可赋值关系。TypeConversionUtil 中两个类型都已解析时查继承关系和类型实参。一个已解析、一个未解析时，除 Object 等先处理的情况，不能将这次失败当作适用。两个均未解析时才另有文本比较分支。SDK 类型是否可知取决于调用者 Java 版本的类型表，是否附加了 SDK 导航源码和这个判断无关。
 
 对照 [Checks](../../tests/fixtures/navigation/call-attachments/compiled/types/Checks.java) 的无界、接口、Comparable 和 Throwable 重载，16ab9d6 的公开测试 10 个方法中 7 个失败。附加 4 个移除中间父接口的请求、12 个含装箱与 SDK 类型的请求和 12 个移除上界声明的请求。包括缺失依赖的项目在内，IDEA 仍可选择唯一适用的方法，合计 38 项均有返回。Rivo 仅 3/38 与 IDEA 完全一致。
+
+Java 类型转换已失败、且至少一侧有可识别声明时按上界不满足处理。SDK 查询使用调用处的版本，平台继承表本身不完整时保留不确定结果。复测 38/38 完全一致，公开的 10 个方法全部通过，PetClinic 第 76 项也已恢复。

@@ -177,11 +177,19 @@ impl Resolver<'_> {
                 if self.conversion_at(actual, &bound, release).is_some() {
                     continue;
                 }
+                // GenericsUtil checks the substituted bound by assignability.
+                // TypeConversionUtil does not treat an unresolved class on
+                // just one side as a possible match for a known declaration.
+                // SDK types can be known without a navigable source unit.
+                let resolved = |ty: &Ty| {
+                    self.class(ty).is_some()
+                        || rivo_java_se::reference_assignable(&ty.name, "Object", release)
+                            == Some(true)
+                };
                 if actual.dims > 0
                     || bound.dims > 0
-                    || rivo_java_se::reference_assignable(&actual.name, &bound.name, release)
-                        == Some(false)
-                    || (self.class(actual).is_some() && self.class(&bound).is_some())
+                    || ((resolved(actual) || resolved(&bound))
+                        && !self.undecided_platform(actual, &bound, release))
                 {
                     return None;
                 }
