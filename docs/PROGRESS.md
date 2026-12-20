@@ -1,5 +1,7 @@
 # 功能状态
 
+IDEA 对齐按[执行方案](IDEA_ALIGNMENT.md)推进。[工具与共享能力清单](research/idea-tool-map.md)及[共享语义复核](research/idea-shared-semantics.md)分别记录入口和行为证据。
+
 Rivo 是开发中的无头 JVM 工具。首版以 Linux x86_64、Java 8 工程和 IntelliJ IDEA 2026.3.1 的非界面 MCP 接口为验收范围。先按 [本地运行](../README.md#本地运行) 构建，使用只读权限熟悉工程，再按任务授予写入和执行权限。
 
 ## 能力与边界

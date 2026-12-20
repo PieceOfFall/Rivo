@@ -137,3 +137,29 @@ async fn same_project_as_reference_produces_identical_navigation_results() -> Re
     }
     Ok(())
 }
+
+#[test]
+fn the_alignment_map_covers_each_strict_tool_once() -> Result<()> {
+    let contract: Value =
+        serde_json::from_str(include_str!("../crates/engine/protocol/idea/2026.3.1.json"))?;
+    let mut remaining: BTreeSet<_> = contract["schemas"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    for name in ["open_file_in_editor", "get_all_open_file_paths"] {
+        assert!(remaining.remove(name));
+    }
+    for row in include_str!("../docs/research/idea-tool-map.md").lines() {
+        let Some((_, tools)) = row.split_once(" | `") else {
+            continue;
+        };
+        for tool in tools.trim_end_matches(" |").split_whitespace() {
+            let name = tool.trim_matches('`');
+            assert!(remaining.remove(name), "Unexpected or repeated tool {name}");
+        }
+    }
+    assert!(remaining.is_empty(), "Missing tools in map: {remaining:?}");
+    Ok(())
+}
