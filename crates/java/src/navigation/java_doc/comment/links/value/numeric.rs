@@ -29,7 +29,7 @@ where T: std::ops::Add<Output = T> + std::ops::Sub<Output = T> + std::ops::Mul<O
 }
 
 impl Value {
-    fn integral(&self) -> Option<i64> {
+    pub(super) fn integral(&self) -> Option<i64> {
         match self {
             Self::Int(v) => Some(*v as i64),
             Self::Long(v) => Some(*v),

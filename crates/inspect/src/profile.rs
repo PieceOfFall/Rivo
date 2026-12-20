@@ -28,6 +28,7 @@ pub struct Profile {
     pub(crate) entry_prefixes: BTreeSet<String>,
     pub(crate) ignore_module_entries: bool,
     pub(crate) visibility: VisibilityOptions,
+    pub(crate) evaluate_bitwise_constants: bool,
 }
 impl Profile {
     pub fn read(p: &Project, budget: &Budget) -> Result<Self> {
@@ -117,6 +118,13 @@ impl Profile {
                             n.attribute("name")
                                 == Some("ADD_EXPORTED_PACKAGES_AND_SERVICES_TO_ENTRIES")
                                 && n.attribute("value") == Some("false")
+                        });
+                    }
+                    if id == "PointlessBitwiseExpression" {
+                        profile.evaluate_bitwise_constants = tool.children().any(|n| {
+                            n.has_tag_name("option")
+                                && n.attribute("name") == Some("m_ignoreExpressionsContainingConstants")
+                                && n.attribute("value").is_some_and(|v| v.eq_ignore_ascii_case("false"))
                         });
                     }
                     if id == "ClassEscapesItsScope" {

@@ -1,5 +1,6 @@
 //! ClassEscapesItsScopeInspection visits Java references in signatures.
 //! Module API and ordinary Java visibility are separate, ordered checks.
+use super::highlighted;
 use crate::{Collector, Severity};
 use anyhow::Result;
 use rivo_classpath::CheckClasspath;
@@ -235,17 +236,4 @@ fn class_name<'a>(node: Node<'_>, text: &'a str) -> Cow<'a, str> {
             }
         }
     }
-}
-
-fn highlighted(text: &str) -> String {
-    let mut units = text.encode_utf16();
-    let mut label = String::from_utf16_lossy(&units.by_ref().take(100).collect::<Vec<_>>());
-    if units.next().is_some() {
-        label.push_str("...");
-    }
-    label
-        .split([' ', '\t', '\n'])
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
