@@ -21,6 +21,7 @@ mod javadoc_tags;
 mod loops;
 mod nullability;
 mod parameter_flow;
+mod registration;
 mod spring_reflection;
 mod strings;
 mod style;
