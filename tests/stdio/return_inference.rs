@@ -244,3 +244,72 @@ fn signature_respects_light_tree_field_classification_before_call_resolution() -
         ],
     )
 }
+
+const DELEGATES: &str = include_str!("../fixtures/navigation/returns/Delegates.java");
+
+#[test]
+fn delegation_uses_the_resolved_declaration_and_the_selected_overload() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = "src/reference/Delegates.java";
+    fs::create_dir_all(dir.path().join("src/reference"))?;
+    fs::write(dir.path().join(path), DELEGATES)?;
+    let mut mcp = Client::new(dir.path(), &[])?;
+    for (i, name) in [
+        "reflective",
+        "direct",
+        "viaArgs",
+        "sameName",
+        "maybeNull",
+        "identity",
+        "identityWithMessage",
+        "lazyMessage",
+        "custom",
+        "viaLeft",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (row, col) = DELEGATES
+            .lines()
+            .enumerate()
+            .find_map(|(n, line)| {
+                line.find(&format!(" {name}("))
+                    .map(|offset| (n + 1, offset + 2))
+            })
+            .unwrap();
+        let reply = mcp.call(
+            i as i32 + 2,
+            "get_symbol_info",
+            json!({"filePath":path,"line":row,"column":col}),
+        )?;
+        assert_ne!(reply["isError"], true, "{reply}");
+        let doc = reply["structuredContent"]["documentation"]
+            .as_str()
+            .unwrap();
+        let (head, _) = doc.split_once(&format!("{name}(")).expect(doc);
+        assert_eq!(head.contains("_@NotNull_"), i < 3, "{doc}");
+        assert!(!head.contains("_@Nullable_"), "{doc}");
+    }
+    Ok(())
+}
+
+#[test]
+fn require_non_null_distinguishes_the_supplier_and_custom_overloads() -> Result<()> {
+    let checked = Some("value = \"null -> fail; !null -> param1\", pure = true");
+    contracts(
+        "Delegates",
+        DELEGATES,
+        &[
+            ("reflective", None),
+            ("direct", None),
+            ("viaArgs", None),
+            ("sameName", None),
+            ("maybeNull", Some("\"_, true -> null; _, false -> !null\"")),
+            ("identity", checked),
+            ("identityWithMessage", checked),
+            ("lazyMessage", Some("\"null -> fail; !null -> param1\"")),
+            ("custom", PURE),
+            ("viaLeft", Some("\"true, _, _ -> !null\"")),
+        ],
+    )
+}
