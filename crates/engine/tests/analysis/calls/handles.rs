@@ -87,17 +87,44 @@ async fn handle_factories_resolve_by_declaring_class_staticness_and_method_type(
 #[tokio::test]
 async fn private_reflective_searches_cover_the_top_level_type_only() -> Result<()> {
     let root = tempfile::tempdir()?;
-    fs::write(root.path().join("Owner.java"), include_str!("../../../../../tests/fixtures/navigation/call-handles/Owner.java"))?;
+    fs::write(
+        root.path().join("Owner.java"),
+        include_str!("../../../../../tests/fixtures/navigation/call-handles/Owner.java"),
+    )?;
     let e = Engine::new(&[root.path().to_owned()], Config::default())?;
     for (target, sources) in [
-        ("value", &["Inner.declared()", "declared()", "local()", "Inner.nested()", "Inner.pub()", "pub()"][..]),
+        (
+            "value",
+            &[
+                "Inner.declared()",
+                "declared()",
+                "local()",
+                "Inner.nested()",
+                "Inner.pub()",
+                "pub()",
+            ][..],
+        ),
         ("Inner.value", &["nested()"]),
         ("mode", &["local()", "Inner.nested()"]),
     ] {
-        let tree = calls(&e, &format!("checked.Owner.{target}"), IN, json!({"depth":1})).await?;
-        let paths = tree.lines().skip(1).map(|line|line.split_once("treePath=[\"checked.Owner.").and_then(|(_, tail)|tail.strip_suffix("\"]]")).unwrap_or(line)).collect::<Vec<_>>();
-        assert_eq!(paths,sources,"{tree}");
-        assert!(!tree.contains("Other.external"),"{tree}");
+        let tree = calls(
+            &e,
+            &format!("checked.Owner.{target}"),
+            IN,
+            json!({"depth":1}),
+        )
+        .await?;
+        let paths = tree
+            .lines()
+            .skip(1)
+            .map(|line| {
+                line.split_once("treePath=[\"checked.Owner.")
+                    .and_then(|(_, tail)| tail.strip_suffix("\"]]"))
+                    .unwrap_or(line)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(paths, sources, "{tree}");
+        assert!(!tree.contains("Other.external"), "{tree}");
     }
     Ok(())
 }

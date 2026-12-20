@@ -121,6 +121,30 @@ impl Snapshot {
                 local: index as u32,
             })
     }
+    /// Private Java members can be referenced from another nested type in
+    /// their top-level class, but not from a sibling top-level declaration.
+    pub(super) fn in_private_scope(
+        &self,
+        file: u32,
+        context: Option<u32>,
+        member: SymbolId,
+    ) -> bool {
+        if member.file != file {
+            return false;
+        }
+        let unit = self.unit(file);
+        let outermost = |mut id: u32| {
+            while let Some(parent) =
+                unit.enclosing_type(self.symbol(SymbolId { file, local: id }).owner)
+                && (parent as u32) < id
+            {
+                id = parent as u32;
+            }
+            id
+        };
+        unit.enclosing_type(context)
+            .is_some_and(|class| outermost(class as u32) == outermost(member.local))
+    }
     pub fn target(&self, file: u32, byte: u32) -> Result<Definition> {
         let unit = self.unit(file);
         unit.symbols

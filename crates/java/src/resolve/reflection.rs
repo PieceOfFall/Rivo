@@ -136,7 +136,9 @@ impl Resolver<'_> {
                 continue;
             }
             let interface = matches!(db.symbol(owner).kind, Kind::Interface | Kind::Annotation);
-            if (strict && method.has_flag("private"))
+            if (strict
+                && method.has_flag("private")
+                && !db.in_private_scope(site.file, db.reference(site).owner(), id))
                 || (!strict && !declared && !method.has_flag("public") && !interface)
                 || (*rank > 0 && interface && method.has_flag("static"))
             {

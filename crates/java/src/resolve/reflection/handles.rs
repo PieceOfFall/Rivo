@@ -83,7 +83,9 @@ impl Resolver<'_> {
             let method = db.symbol(id);
             if method.kind != Kind::Method
                 || method.has_flag("static") != is_static
-                || (strict && method.has_flag("private"))
+                || (strict
+                    && method.has_flag("private")
+                    && !db.in_private_scope(site.file, db.reference(site).owner(), id))
             {
                 continue;
             }

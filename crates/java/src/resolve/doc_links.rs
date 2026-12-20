@@ -91,12 +91,10 @@ impl Resolver<'_> {
             }
             None
         });
-        let place = self.doc_class(file, context, "");
         if target.has_flag("private") {
-            let outermost =
-                |class| std::iter::successors(Some(class), |&current| enclosing(current)).last();
-            return place.is_some_and(|class| outermost(class) == outermost(id));
+            return db.in_private_scope(file, context, id);
         }
+        let place = self.doc_class(file, context, "");
         if db.unit(file).package == package
             || owner.is_some_and(|class| {
                 matches!(db.symbol(class).kind, Kind::Interface | Kind::Annotation)

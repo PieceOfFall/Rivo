@@ -61,3 +61,9 @@ Temurin 21.0.13.1 的 ObjectMethods.java 第 92 至 97 行对应类初始化器�
 ## 私有方法的搜索范围
 
 第三组方法句柄请求的唯一差异是声明类内的私有方法。REA 核对 PsiMethodImpl.getUseScope 和 PsiImplUtil.getMemberUseScope。私有成员一般以顶层类建立 LocalSearchScope，无顶层类时使用所在文件。局部类和匿名类有提前返回的作用域分支。对 [两个顶层类、一个嵌套类](../../tests/fixtures/navigation/call-handles/Owner.java) 的三个请求，IDEA 分别返回 6、1、2 个调用方。包含外类与内类之间的相互引用，排除同文件另一顶层类。Class.getDeclaredMethod 和 getMethod 的字符串引用在该只读视图中均可出现。旧逻辑对私有成员一律排除，0/3 一致。
+
+顶层类比较与文档可见性复用同一实现。反射查询继续区分只读搜索和真实运行时匹配。四个工程共 29 个调用树请求（10、8、8、3）均逐字一致。反射、重命名及文档访问回归共 36 项通过。
+
+## SDK 调用方归属
+
+另建仅含一个类的工程，声明 hashCode()、hashCode(int)、equals(Object)、toString() 四个方法，分别取完整一层。IDEA 返回 128、0、351、630 个子节点。恢复 SDK 句柄后，Rivo 分别为 131、0、355、618。各自的缺失与多余节点和 Commons Lang、Guava、PetClinic 同类。SDK 句柄本身已经三项均出现，hashCode(int) 不含该项。需要分别核对接收者、声明位置和示例代码，不能把计数相同当作验证通过。
