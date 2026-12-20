@@ -193,6 +193,11 @@
 * [注入诊断回到宿主](injected-highlighting.md)区分宿主搜集与视图去重、访客和注解器两种范围来源、行末处理、修复映射、背景和语法的数值门槛。
 * [宿主提交与注入重解析](injection-reparse.md)从提交线程跟踪旧窗口选取、两次宿主定位、差量生成、指针替换和缓存发布时间。
 * [智能指针的事件重放](marker-updates.md)核对全量替换、严格行映射、贪心端点、零长范围、移动插入及差量失败后的坐标计算。
+* [Java 与通用注入规则](injection-performers.md)从语言和元语言的合并顺序追首个配置、临时位置、注释、主执行器和回退，区分声明已处理和注册成功。
+* [Java 拼接和注入注册](concatenation-registration.md)跟踪表达式锚点、正负缓存、JPA 与 Groovy 条件、语言 ID 查找及文件与引用结果的分流。
+* [Java 注入的声明与方法](injection-java-context.md)从短名索引追到变量引用队列、参数绑定、继承注解和 XML 的停止顺序，区分候选与真正命中。
+* [注入文本、占位和范围](injection-operands.md)从操作数展开、表达式替换和四种数据流选项追到值模式、文本块的缩进、忽略条件和分段注册。
+* [格式字符串注入](injection-format.md)核对 format 和 formatted 的签名与位置、参数递增和复用、空片段、替代文本及异常分支。
 
 ## 复核顺序
 
