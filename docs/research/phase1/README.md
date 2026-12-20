@@ -260,6 +260,7 @@
 * [外部检查队列](external-queue.md)沿同一文件的替换、延迟、拒绝、取消、重排与完成回调核对。
 * [外部检查的收集与发布](external-execution.md)含 19 条注册、14 个实现、无编辑器重载、异常与等待。
 * [外部注解转诊断](external-highlights.md)区分修复键、工具归属、显示列表、原列表和 MCP 的位置字段。
+* [Javadoc HTML 外部诊断](javadoc-lint.md)从 JDK 选择和命令输入到输出解析、位置恢复、修复键与缺失 ID。
 
 ## 复核顺序
 
