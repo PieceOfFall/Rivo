@@ -93,7 +93,7 @@ impl Doc<'_> {
             });
         }
         if let Some((api, mutability)) = resolver.api_method_with(site, Mutability::platform) {
-            let mut info = platform_info(&api);
+            let mut info = platform_info(&api, self.db.release(id.file));
             if mutability != Mutability::Unknown {
                 info.mutability = mutability;
             }
@@ -129,7 +129,7 @@ fn call_name(expr: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
-fn platform_info(api: &ApiMethod) -> CallInfo {
+fn platform_info(api: &ApiMethod, release: Option<u16>) -> CallInfo {
     let mut info = CallInfo::default();
     for annotation in
         rivo_java_se::annotations::lookup(&api.annotation_key()).filter(|a| a.slot == "-")
@@ -175,6 +175,17 @@ fn platform_info(api: &ApiMethod) -> CallInfo {
         } else {
             Mutation::Pure
         };
+    }
+    if !api.is_static
+        && api.params.is_empty()
+        && api.name == "size"
+        && ["java.util.Collection", "java.util.Map"]
+            .iter()
+            .any(|parent| {
+                rivo_java_se::reference_assignable(&api.owner, parent, release) == Some(true)
+            })
+    {
+        info.mutation = Mutation::Pure;
     }
     // SpecialField.STRING_LENGTH, including inherited CharSequence contracts.
     if !api.is_static

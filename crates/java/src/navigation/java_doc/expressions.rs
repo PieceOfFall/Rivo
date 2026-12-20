@@ -2,12 +2,14 @@
 //! (`JavaSourceInference`, `ParameterNullityInference`, `MethodReturnInferenceVisitor`,
 //! `ContractInferenceInterpreter`, `DelegationContract`) for quick documentation.
 mod calls;
+mod effects;
 mod guards;
 mod mutability;
 mod mutation;
 mod returns;
 
 use calls::Inference;
+use effects::Pending;
 use mutability::Mutability;
 use mutation::Mutation;
 
@@ -624,7 +626,9 @@ impl Doc<'_> {
         }
 
         let initial_states = vec![vec![Constraint::Any; params.len()]];
-        let mut contracts = visit_statements(
+        let mut pending = Pending::default();
+        visit_statements(
+            &mut pending,
             &|call| visited.nonnull(id, call),
             text,
             &params,
@@ -633,16 +637,16 @@ impl Doc<'_> {
             initial_states,
             &statements,
         );
-        if contracts.is_empty()
+        if pending.clauses.is_empty()
             && let Some(default_ret) = default_return_value(text, &params, &statements)
             && !matches!(default_ret, RetVal::Fail | RetVal::Any)
         {
-            contracts.push(Contract {
+            pending.clauses.push(Contract {
                 constraints: vec![Constraint::Any; params.len()],
                 ret: default_ret,
             });
         }
-        Ok(contracts)
+        self.filter_contracts(id, text, tree, pending, visited)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1124,16 +1128,18 @@ fn antecedents_returning(contracts: &[Contract], ret: RetVal) -> Vec<Vec<Constra
         .collect()
 }
 
-fn visit_statements(
+#[allow(clippy::too_many_arguments)]
+fn visit_statements<'t>(
+    out: &mut Pending<'t>,
     known: &impl Fn(Node<'_>) -> bool,
     text: &str,
     params: &[&str],
     prim_params: &[bool],
     bool_params: &[bool],
     mut states: Vec<Vec<Constraint>>,
-    statements: &[Node<'_>],
-) -> Vec<Contract> {
-    let mut out = Vec::new();
+    statements: &[Node<'t>],
+) {
+    let mut initializers = Vec::new();
     for &stmt in statements {
         if states.is_empty() {
             break;
@@ -1141,7 +1147,8 @@ fn visit_statements(
         match stmt.kind() {
             "block" => {
                 let inner = block_statements(stmt);
-                out.extend(visit_statements(
+                visit_statements(
+                    out,
                     known,
                     text,
                     params,
@@ -1149,7 +1156,7 @@ fn visit_statements(
                     bool_params,
                     states,
                     &inner,
-                ));
+                );
                 break;
             }
             "if_statement" => {
@@ -1161,7 +1168,8 @@ fn visit_statements(
                 let true_states = antecedents_returning(&cond_contracts, RetVal::True);
                 let false_states = antecedents_returning(&cond_contracts, RetVal::False);
                 if let Some(then_s) = stmt.child_by_field_name("consequence") {
-                    out.extend(visit_statements(
+                    visit_statements(
+                        out,
                         known,
                         text,
                         params,
@@ -1169,10 +1177,11 @@ fn visit_statements(
                         bool_params,
                         true_states,
                         &[then_s],
-                    ));
+                    );
                 }
                 if let Some(else_s) = stmt.child_by_field_name("alternative") {
-                    out.extend(visit_statements(
+                    visit_statements(
+                        out,
                         known,
                         text,
                         params,
@@ -1180,14 +1189,14 @@ fn visit_statements(
                         bool_params,
                         false_states,
                         &[else_s],
-                    ));
+                    );
                     break;
                 }
                 states = false_states;
             }
             "throw_statement" => {
                 for s in states {
-                    out.push(Contract {
+                    out.clauses.push(Contract {
                         constraints: s,
                         ret: RetVal::Fail,
                     });
@@ -1196,7 +1205,7 @@ fn visit_statements(
             }
             "return_statement" => {
                 if let Some(expr) = first_non_comment_child(stmt) {
-                    out.extend(visit_expr(
+                    out.clauses.extend(visit_expr(
                         known,
                         text,
                         params,
@@ -1208,11 +1217,25 @@ fn visit_statements(
                 }
                 break;
             }
-            "local_variable_declaration" => {}
+            "local_variable_declaration" => {
+                for var in named_children_vec(stmt) {
+                    if var.kind() == "variable_declarator"
+                        && let Some(init) = var.child_by_field_name("value")
+                    {
+                        initializers.push((out.clauses.len(), init));
+                    }
+                }
+            }
             _ => break,
         }
     }
-    out
+    let end = out.clauses.len();
+    out.filters.extend(
+        initializers
+            .into_iter()
+            .filter(|(start, _)| *start < end)
+            .map(|(start, expr)| (start..end, expr)),
+    );
 }
 
 fn visit_expr(
