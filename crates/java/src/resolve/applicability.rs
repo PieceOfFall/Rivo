@@ -174,26 +174,11 @@ impl Resolver<'_> {
             let Some(actual) = map.get(var) else { continue };
             for text in unit.upper_bounds(s, var) {
                 let bound = self.ty(id.file, Some(id.local), text, &map);
-                if self.conversion_at(actual, &bound, release).is_some() {
-                    continue;
+                match self.satisfies_bound(actual, &bound, release) {
+                    Some(true) => {}
+                    Some(false) => return None,
+                    None => uncertain = true,
                 }
-                // GenericsUtil checks the substituted bound by assignability.
-                // TypeConversionUtil does not treat an unresolved class on
-                // just one side as a possible match for a known declaration.
-                // SDK types can be known without a navigable source unit.
-                let resolved = |ty: &Ty| {
-                    self.class(ty).is_some()
-                        || rivo_java_se::reference_assignable(&ty.name, "Object", release)
-                            == Some(true)
-                };
-                if actual.dims > 0
-                    || bound.dims > 0
-                    || ((resolved(actual) || resolved(&bound))
-                        && !self.undecided_platform(actual, &bound, release))
-                {
-                    return None;
-                }
-                uncertain = true;
             }
         }
         let mut result = self.ty(id.file, Some(id.local), &s.ty, &map);

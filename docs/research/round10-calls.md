@@ -31,3 +31,11 @@ Java 类型转换已失败、且至少一侧有可识别声明时按上界不满
 同版 TypeConversionUtil.isClassAssignable 先获取从派生类到目标类的类型替换，再由 typeParametersAgree 核对替换后的每个参数。typesAgree 对普通实参使用相等关系，对 extends 沿上界、super 沿下界判断可赋值性。原始类型能否通过另受未检查转换约束。以 Comparable&lt;? super T&gt; 为例，Comparable&lt;Object&gt; 可以满足上界；Comparable&lt;String&gt; 对一个无关的自定义类型则不成立。正反例含递归上界、父接口转发、类型参数相反的同一接口、Java SDK 类型和原始类型。
 
 [Bridge](../../tests/fixtures/navigation/call-attachments/local/Bridge.java) 进一步固定了类型变量的归属。完整实录中，调用者与被调用者声明了同名或不同名的类型变量、类型变量有依赖或交叉上界、上界递归引用原变量的 10 项均解析到接口方法。两个具体类型对照也解析成功。0334aa1 只保留了两个具体类型，需要按调用方声明查上界，同时保留内层类型变量的身份。
+
+实参验证按调用点的 Java 版本解析。有界变量按自己的声明展开，交叉类型逐项验证。比较参数化上界时，将继承链上的实参投影到目标父类型，再按实参的变型验证。递归深度和访问总量均有限制。再次逐字比对，上界与缺依赖 38/38、委托 12/12、泛型实参 17/17、导入顺序 16/16。六项目的出向请求为 71/71，其中双方都返回相同错误的有两项。引擎分析集仍有一个已有方法引用用例失败，需单独处理调用点目标接口。
+
+## 目标类型依赖
+
+引擎公开接口测试 `dependency_checks::hierarchy::method_references_load_the_nested_target_interface_even_without_an_invocation` 用只有二进制的 Storage 暴露了另一个分歧。按操作数收集时，`storage::fetch` 有接收者而没有实参列表，`Storage.Reader` 没进入绑定视图。调用树缺失 fetch(String)，decode(int) 的计数也从三个降为两个。
+
+用 REA 和同一安装的反编译器核对 MethodReferenceResolver、PsiMethodReferenceExpressionImpl 和 LambdaUtil。解析器先取目标函数式接口，解析泛型替换、接口方法的签名和结果类型，再按限定符种类处理接收者和候选。LambdaUtil 从声明、赋值左侧、强制转换、实参位置、返回语句和上层 lambda 等位置推导这个接口。接口自身可以来自编译依赖，绑定前不能要求已经能读到它的单抽象方法。
