@@ -1,6 +1,8 @@
 //! File content, not timestamps, is the cache identity. A new snapshot becomes
 //! visible only after all changed syntax units and lookup tables are ready.
 mod cache;
+mod fragments;
+pub use fragments::FragmentMatches;
 mod postings;
 mod releases;
 mod search;

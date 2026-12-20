@@ -341,6 +341,8 @@ pub struct Unit {
     /// declaration id. The source index never persists library signatures.
     #[serde(skip)]
     pub binary_methods: Vec<BinaryMethod>,
+    /// Structural method-body signatures in a project source file.
+    pub java_fragments: Box<[crate::JavaFragment]>,
     pub doc_references: Vec<crate::javadoc::DocReference>,
     // Sparse call metadata keyed by identifier offsets in traversal order.
     pub(crate) result_contexts: Vec<(u32, crate::ResultContext)>,
@@ -462,6 +464,7 @@ impl Unit {
             binary_source: None,
             binary_version: None,
             binary_methods: Vec::new(),
+            java_fragments: Box::default(),
             doc_references: Vec::new(),
             result_contexts: Vec::new(),
             method_arguments: Vec::new(),

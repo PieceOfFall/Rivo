@@ -25,6 +25,7 @@ impl Snapshot {
             files: self.files.clone(),
             stats: self.stats.clone(),
             resolution: Default::default(),
+            fragments: Default::default(),
             releases: self.releases.clone(),
             containers: self.containers.clone(),
             paths: self.paths.clone(),
@@ -122,6 +123,11 @@ impl Snapshot {
         let mut next = Self {
             files,
             stats,
+            fragments: if changed.is_empty() {
+                self.fragments.clone()
+            } else {
+                Default::default()
+            },
             resolution: if changed.is_empty() {
                 self.resolution.clone()
             } else {

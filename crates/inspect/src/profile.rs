@@ -27,6 +27,7 @@ pub struct Profile {
     pub(crate) entry_annotations: BTreeSet<String>,
     pub(crate) entry_prefixes: BTreeSet<String>,
     pub(crate) ignore_module_entries: bool,
+    pub(crate) duplicates: crate::duplicates::Settings,
     pub(crate) visibility: VisibilityOptions,
     pub(crate) evaluate_bitwise_constants: bool,
 }
@@ -120,6 +121,9 @@ impl Profile {
                                 == Some("ADD_EXPORTED_PACKAGES_AND_SERVICES_TO_ENTRIES")
                                 && n.attribute("value") == Some("false")
                         });
+                    }
+                    if id == "DuplicatedCode" {
+                        profile.duplicates.read(tool);
                     }
                     if id == "PointlessBitwiseExpression" {
                         profile.evaluate_bitwise_constants = tool.children().any(|n| {

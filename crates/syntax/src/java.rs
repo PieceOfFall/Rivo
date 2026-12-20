@@ -1,4 +1,5 @@
 pub(crate) mod anonymous;
+pub(crate) mod duplicates;
 mod effects;
 mod functional;
 pub(crate) mod patterns;

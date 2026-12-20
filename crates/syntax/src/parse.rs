@@ -212,6 +212,7 @@ fn extract_tree(
         binary_source: None,
         binary_version: None,
         binary_methods: Vec::new(),
+        java_fragments: Box::default(),
         doc_references: Vec::new(),
         result_contexts: Vec::new(),
         method_arguments: Vec::new(),
@@ -254,6 +255,9 @@ fn extract_tree(
     let mut stack = Vec::<Scope<'_>>::new();
     let mut patterns = crate::java::patterns::Flow::default();
     let mut cursor = tree.walk();
+    let mut fragments =
+        (lang == Lang::Java && matches!(view, View::Complete) && source.len() < 102_400)
+            .then(crate::java::duplicates::Collector::default);
     let mut steps = 0;
     'walk: loop {
         let node = cursor.node();
@@ -297,6 +301,13 @@ fn extract_tree(
                 owner,
                 stack.iter().rev().skip(1).map(|ancestor| ancestor.node),
             );
+        }
+        if let Some(fragments) = &mut fragments
+            && node.kind() == "method_declaration"
+            && let Some(class) = owner.and_then(|id| extract.unit.symbols.get(id as usize))
+            && class.kind.is_type()
+        {
+            fragments.method(node, &class.name, source, budget)?;
         }
         let before = extract.unit.symbols.len();
         let next = match lang {
@@ -355,6 +366,9 @@ fn extract_tree(
     extract.unit.method_arguments.shrink_to_fit();
     if lang == Lang::Java && source.contains("\\u") {
         crate::java_identifiers::normalize(&mut extract.unit, budget)?;
+    }
+    if let Some(fragments) = fragments {
+        extract.unit.java_fragments = fragments.finish();
     }
     Ok(extract.unit)
 }

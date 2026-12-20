@@ -6,6 +6,7 @@ mod calls;
 mod console;
 mod containers;
 mod declarations;
+mod duplicates;
 mod exceptions;
 mod flow;
 mod imports;
@@ -219,6 +220,7 @@ impl<'a> Analyzer<'a> {
                 .as_mut()
                 .context("Missing compile classpath")?;
             let project_files = db.files.len();
+            let source_db = db;
             let db = classpath.for_file(self.project, db, file, budget)?;
             let level = classpath
                 .model()
@@ -227,6 +229,7 @@ impl<'a> Analyzer<'a> {
                 .and_then(rivo_toolchain::jdk::version)
                 .or(self.sdk);
             report.source(&db, file, &text, level, project_files, classpath)?;
+            report.duplicates(source_db, file, classpath)?;
             if let Some(v @ 8..=24) = level {
                 report.platform(&db, file, v, &self.libraries.platform)?;
             }

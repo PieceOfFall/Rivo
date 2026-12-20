@@ -6,8 +6,8 @@ mod literal;
 pub use literal::java_string_literal;
 pub mod lombok;
 pub use index::{
-    CallPattern, Index, IndexStats, LocalRank, RefId, Snapshot, Source, SymbolId, SymbolPage,
-    SymbolRank, SymbolSearch, WordIndex,
+    CallPattern, FragmentMatches, Index, IndexStats, LocalRank, RefId, Snapshot, Source, SymbolId,
+    SymbolPage, SymbolRank, SymbolSearch, WordIndex,
 };
 
 mod navigation;
