@@ -81,3 +81,106 @@ async fn links_resolve_in_the_declaration_source_set_with_project_and_sdk_fallba
         ("{@link java.lang}","[`java.lang`](psi_element://java.lang)",""),
     ]).await
 }
+
+#[tokio::test]
+async fn html_links_require_a_visible_class_and_preserve_unresolved_fragments() -> Result<()> {
+    compare(&[
+        (
+            r#"<a href="../extra/Target.html#use()">uses</a>"#,
+            "[uses](../extra/Target.html#use())",
+            "[uses](psi_element://extra.Target#use())",
+        ),
+        (
+            r#"<a href="../ext/Storage.html#fetch(java.lang.String)">external</a>"#,
+            "[external](../ext/Storage.html#fetch(java.lang.String))",
+            "[external](psi_element://ext.Storage#fetch(java.lang.String))",
+        ),
+        (
+            r#"<a href="../java/lang/String.html#isEmpty()">SDK</a>"#,
+            "[SDK](psi_element://java.lang.String#isEmpty())",
+            "",
+        ),
+        (
+            r##"<a href="#call0()">Here</a>"##,
+            "[Here](psi_element://$pkg.Main#call0())",
+            "",
+        ),
+        (
+            r##"<a href="#call0--">Here</a>"##,
+            "[Here](psi_element://$pkg.Main#call0())",
+            "",
+        ),
+        (
+            r#"<a href="Main.html#missing">There</a>"#,
+            "[There](psi_element://$pkg.Main###missing)",
+            "",
+        ),
+        (
+            r#"<a href="Main.html#call0()">There</a>"#,
+            "[There](psi_element://$pkg.Main#call0())",
+            "",
+        ),
+        (
+            r#"<a href="Main.htm">Here</a>"#,
+            "[Here](psi_element://$pkg.Main)",
+            "",
+        ),
+        (
+            r#"<a href="Main.HTML">Here</a>"#,
+            "[Here](psi_element://$pkg.Main)",
+            "",
+        ),
+        (
+            "<a href='Main.html'>Single</a>",
+            "[Single](psi_element://$pkg.Main)",
+            "",
+        ),
+        (
+            r#"<a href="package-summary.html">A</a> <a href='Main.html'>B</a>"#,
+            "[A](psi_element://$pkg) [B](psi_element://$pkg.Main)",
+            "",
+        ),
+        (
+            r##"<a href="#field">field</a>"##,
+            "[field](psi_element://$pkg.Main#field)",
+            "",
+        ),
+        (r#"<a href="">empty</a>"#, "[empty]()", ""),
+        (
+            r##"<a href="#section">section</a>"##,
+            "[section](psi_element://$pkg.Main###section)",
+            "",
+        ),
+        (
+            r#"<a href="../java/lang/String.html#substring-int-int-">sdk</a>"#,
+            "[sdk](psi_element://java.lang.String#substring(int, int))",
+            "",
+        ),
+        (
+            r#"<a href="package-summary.html#fragment">package</a>"#,
+            "[package](psi_element://$pkg###fragment)",
+            "",
+        ),
+        (
+            r#"<a href="./package-summary.html">here</a>"#,
+            "[here](./package-summary.html)",
+            "",
+        ),
+        (
+            r#"<a href="../../demo/package-summary.html">here</a>"#,
+            "[here](../../demo/package-summary.html)",
+            "",
+        ),
+        (
+            r#"<a href="bad/package-summary.html">here</a>"#,
+            "[here](bad/package-summary.html)",
+            "",
+        ),
+        (
+            r#"<a href="https://example.org/path">here</a>"#,
+            "[here](https://example.org/path)",
+            "",
+        ),
+    ])
+    .await
+}

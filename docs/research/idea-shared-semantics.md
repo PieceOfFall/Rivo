@@ -26,3 +26,9 @@ JavaResolveScopeProvider.getResolveScope 和 ResolveScopeManagerImpl 使用 Test
 用已有依赖测试的 ext.Storage 和 extra.Target 构建生产、测试两个源码根，库仅以 TEST 引入。先查生产，再查测试，最后切回生产。58 次 get_symbol_info 中原版完全一致 22 次。生产源码里的 ext.Storage、fetch(String)、嵌套 Sender.send() 和 configure(String) 为普通文本，测试文件有链接。fetch(long) 始终无链接。两个源码根都能通过内联 link 导航到测试源码 extra.Target.use()，相对 HTML 链接则仅在测试根可达。两个根均能引用包 extra、ext 及 JDK。另取 45 项相对路径与真实第三方库对照，完整一致 32 项。首个分歧出在快速文档复用全库目录解析候选，既忽略了编译范围，也漏查了项目源码构成的包。
 
 首轮收窄路径后，成员链接正确，类名本身仍被当作包。JavaPsiFacadeImpl.findPackage 调用 finder，JavaFileManagerImpl.findPackage 通过 PackageIndex 查目录与包文件。Rivo 的类名索引把目录分隔符和嵌套分隔符都写成点。ext/Storage$Sender.class 只能证明包 ext 存在，不能证明 ext.Storage 存在。包查询还需要查看原始归档路径中的目录边界。诊断与文档共用这个判断。
+
+## 相对 HTML 链接的转换
+
+JavaDocInfoHtmlPrinter.sanitizeHtml 对解析出的锚点调用 JavaDocInfoGenerator.createReferenceForRelativeLink。getElementForRelativeLink 先分离第一个井号，缺少路径时采用当前声明类，其他路径只接受大小写不敏感的 htm 与 html。只剥离开头的 ../，每层对应一个包。package-summary 查包，其他路径查类。字段和方法只从目标类声明中选择。找不到类时保留输入，类存在但无匹配成员时用三个井号保留片段。
+
+JavaDocumentationProvider.getHtmlMethodSignatures 依次尝试 JDK 10、8、5 的格式。对应的 PsiFormatUtil 参数标记为显示类型、全限定类名及非顶层原始类型。JDK 10 去掉空格，构造器使用 &lt;init&gt;。JDK 8 把括号和逗号空格转成连字符，数组后缀转为 :A。JDK 5 保留参数分隔空格。匹配后 JavaDocUtil.getReferenceText 决定 PSI 导航文本。已用源码方法、JDK 数组以外的重载、源码字段、未解析片段、跨包、越界路径、测试依赖、单双引号和外部地址作为对照。初次公开回归在 java.lang.String 的相对链接处失败。
