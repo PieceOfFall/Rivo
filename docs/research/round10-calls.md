@@ -23,3 +23,11 @@ REA 核对同版 JavaMethodsConflictResolver.checkApplicability、MethodCandidat
 对照 [Checks](../../tests/fixtures/navigation/call-attachments/compiled/types/Checks.java) 的无界、接口、Comparable 和 Throwable 重载，16ab9d6 的公开测试 10 个方法中 7 个失败。附加 4 个移除中间父接口的请求、12 个含装箱与 SDK 类型的请求和 12 个移除上界声明的请求。包括缺失依赖的项目在内，IDEA 仍可选择唯一适用的方法，合计 38 项均有返回。Rivo 仅 3/38 与 IDEA 完全一致。
 
 Java 类型转换已失败、且至少一侧有可识别声明时按上界不满足处理。SDK 查询使用调用处的版本，平台继承表本身不完整时保留不确定结果。复测 38/38 完全一致，公开的 10 个方法全部通过，PetClinic 第 76 项也已恢复。
+
+## 替换后的上界与委托调用
+
+0334aa1 的六项目出向回放仍为 70/71。PetClinic 第 76 项恢复，Jackson 的 `MapProperty.getContextAnnotation(Class<A>)` 却丢失了 `BeanProperty.getContextAnnotation`。形参中同名的 A 分属两个不同方法。调用点传入的是带有自身上界的类型变量，不能把它当作未解析的类。另录的 [Variance](../../tests/fixtures/navigation/call-attachments/local/Variance.java) 有 7/17 选错重载，原因是当前转换检查只走到 Comparable 就返回了，忽略了它的实参。
+
+同版 TypeConversionUtil.isClassAssignable 先获取从派生类到目标类的类型替换，再由 typeParametersAgree 核对替换后的每个参数。typesAgree 对普通实参使用相等关系，对 extends 沿上界、super 沿下界判断可赋值性。原始类型能否通过另受未检查转换约束。以 Comparable&lt;? super T&gt; 为例，Comparable&lt;Object&gt; 可以满足上界；Comparable&lt;String&gt; 对一个无关的自定义类型则不成立。正反例含递归上界、父接口转发、类型参数相反的同一接口、Java SDK 类型和原始类型。
+
+[Bridge](../../tests/fixtures/navigation/call-attachments/local/Bridge.java) 进一步固定了类型变量的归属。完整实录中，调用者与被调用者声明了同名或不同名的类型变量、类型变量有依赖或交叉上界、上界递归引用原变量的 10 项均解析到接口方法。两个具体类型对照也解析成功。0334aa1 只保留了两个具体类型，需要按调用方声明查上界，同时保留内层类型变量的身份。

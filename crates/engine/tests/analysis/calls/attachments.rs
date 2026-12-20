@@ -6,6 +6,8 @@ use std::{path::Path, process::Command};
 enum Library {
     Scoped,
     Bounds,
+    AbsentBound,
+    AbsentParent,
     Collisions,
     Detached,
     Attached,
@@ -17,6 +19,8 @@ fn setup(home: &Path, library: Library) -> Result<(tempfile::TempDir, Arc<Engine
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/navigation/call-attachments");
     let (package, client, compiled, sources) = match library {
+        Library::AbsentBound => ("types", "More.java", fixture.join("compiled"), None),
+        Library::AbsentParent => ("types", "PartialUse.java", fixture.join("compiled"), None),
         Library::Bounds => ("types", "App.java", fixture.join("compiled"), None),
         Library::Scoped => ("vendor", "Lean.java", fixture.join("compiled"), None),
         Library::Collisions => (
@@ -41,7 +45,10 @@ fn setup(home: &Path, library: Library) -> Result<(tempfile::TempDir, Arc<Engine
     };
     let project = tempfile::tempdir()?;
     let root = project.path();
-    let client_dir = if matches!(library, Library::Scoped | Library::Bounds) {
+    let client_dir = if matches!(
+        library,
+        Library::Scoped | Library::Bounds | Library::AbsentBound | Library::AbsentParent
+    ) {
         "src/consumer"
     } else {
         "src/local"
@@ -61,6 +68,14 @@ fn setup(home: &Path, library: Library) -> Result<(tempfile::TempDir, Arc<Engine
         fixture.join("local").join(client),
         root.join(client_dir).join(client),
     )?;
+    if matches!(library, Library::Bounds) {
+        for source in ["Variance.java", "More.java", "Bridge.java"] {
+            fs::copy(
+                fixture.join("local").join(source),
+                root.join(client_dir).join(source),
+            )?;
+        }
+    }
     let classes = tempfile::tempdir()?;
     let mut compiler = Command::new(home.join("bin/javac"));
     compiler.args(["-proc:none", "-d"]).arg(classes.path());
@@ -108,6 +123,19 @@ fn setup(home: &Path, library: Library) -> Result<(tempfile::TempDir, Arc<Engine
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
+    // Compile valid signatures first. Omit one declaration when packing
+    // the jar, independently of the consumer's source and class path.
+    let omit = match library {
+        Library::AbsentBound => Some("types/Special.class"),
+        Library::AbsentParent => Some("types/Other.class"),
+        _ => None,
+    };
+    if let Some(file) = omit {
+        fs::rename(
+            classes.path().join(file),
+            classes.path().join("omitted.class"),
+        )?;
+    }
     let pack = |name: &str, dir: &Path| -> Result<()> {
         let run = Command::new(home.join("bin/jar"))
             .arg("cf")
@@ -536,5 +564,98 @@ async fn applicable_generic_overloads_use_complete_sdk_and_dependency_bounds() -
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn partial_classpaths_and_boxing_still_select_applicable_returns() -> Result<()> {
+    let Some(home) = rivo_toolchain::jdk::java_home() else {
+        return Ok(());
+    };
+    for library in [Library::Bounds, Library::AbsentBound] {
+        let (_project, engine) = setup(&home, library)?;
+        for (arg, expected) in [
+            ("string", "OrderedBox"),
+            ("exception", "FailureBox"),
+            ("plain", "Box"),
+            ("number", "OrderedBox"),
+            ("bool", "OrderedBox"),
+            ("object", "Box"),
+        ] {
+            for (name, owner) in [("expect", expected), ("user", "Box")] {
+                let query = format!("consumer.More.{arg}{name}");
+                let tree = calls(&engine, &query, OUT, json!({"depth":1})).await?;
+                assert_eq!(tree.lines().count(), 3, "{query} {tree}");
+                assert!(
+                    tree.contains(&format!("types.{owner}.equalTo(Object)")),
+                    "{query} {tree}"
+                );
+            }
+        }
+    }
+    let (_project, engine) = setup(&home, Library::AbsentParent)?;
+    for name in ["expect", "user", "sdk", "fails"] {
+        let query = format!("consumer.PartialUse.test{name}");
+        let tree = calls(&engine, &query, OUT, json!({"depth":1})).await?;
+        assert_eq!(tree.lines().count(), 3, "{query} {tree}");
+        assert!(tree.contains("types.Box.equalTo(Object)"), "{query} {tree}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn inferred_bounds_compare_the_actual_inherited_type_arguments() -> Result<()> {
+    let Some(home) = rivo_toolchain::jdk::java_home() else {
+        return Ok(());
+    };
+    let (_project, engine) = setup(&home, Library::Bounds)?;
+    let mut failures = Vec::new();
+    let ordered = [
+        true, true, false, false, true, true, false, true, true, false, false, false, true, true,
+        false, false, true,
+    ];
+    for (i, matches) in ordered.into_iter().enumerate() {
+        let query = format!("consumer.Variance.probe{i}");
+        let tree = calls(&engine, &query, OUT, json!({"depth":1})).await?;
+        let owner = if matches { "OrderedBox" } else { "Box" };
+        if tree.lines().count() != 3
+            || !tree.contains(&format!("types.{owner}.equalTo(Object)"))
+            || !tree.contains("types.Checks.sdk(T)")
+        {
+            failures.push(format!("{query} expected {owner} {tree}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn method_type_variables_retain_their_own_upper_bounds_when_forwarded() -> Result<()> {
+    let Some(home) = rivo_toolchain::jdk::java_home() else {
+        return Ok(());
+    };
+    let (_project, engine) = setup(&home, Library::Bounds)?;
+    for (name, target) in [
+        ("same", "read(Class<A>)"),
+        ("other", "read(Class<A>)"),
+        ("fromClass", "read(Class<A>)"),
+        ("chain", "read(Class<A>)"),
+        ("both", "read(Class<A>)"),
+        ("second", "read(Class<A>)"),
+        ("direct", "value(T)"),
+        ("recursive", "compare(K)"),
+        ("self", "compare(K)"),
+        ("wide", "compare(K)"),
+        ("plain", "value(T)"),
+        ("concrete", "read(Class<A>)"),
+    ] {
+        let query = format!("consumer.Bridge.{name}");
+        let tree = calls(&engine, &query, OUT, json!({"depth":1})).await?;
+        assert_eq!(tree.lines().count(), 2, "{query} {tree}");
+        assert!(
+            tree.contains(&format!(r#"treePath=["consumer.Provider.{target}"]"#)),
+            "{query} {tree}"
+        );
+    }
     Ok(())
 }

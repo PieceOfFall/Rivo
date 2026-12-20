@@ -1,2 +1,3 @@
 package types;
-public interface Other extends Plain {}
+
+public interface Other extends Special {}
