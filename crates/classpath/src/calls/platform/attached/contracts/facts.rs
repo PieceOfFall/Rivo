@@ -139,7 +139,8 @@ impl Facts {
                 added.entry((key, name)).or_default().push(entry);
             }
             Ok(())
-        });
+        })
+        .qualifiers_for(graph.text(name));
         for loc in files.into_values() {
             budget.check()?;
             let data = session.catalog.archives.content(loc, budget)?;

@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use memchr::memmem::Finder;
 use rivo_core::{Budget, Project};
 use rivo_java::{Resolver, Snapshot, Source, SymbolId};
-use rivo_syntax::{Kind, parse_call_source};
+use rivo_syntax::{Kind, parse_call_source, parse_qualifier_source};
 use std::sync::Arc;
 
 // The SDK graph has at most 850,000 methods. Reserve a disjoint range
@@ -27,7 +27,14 @@ impl Document {
     }
 
     pub(super) fn parse(&self, budget: &Budget) -> Result<Source> {
-        let unit = parse_call_source(&self.text, budget)?;
+        self.parse_for(None, budget)
+    }
+
+    pub(super) fn parse_for(&self, qualifier: Option<&str>, budget: &Budget) -> Result<Source> {
+        let unit = match qualifier {
+            Some(name) => parse_qualifier_source(&self.text, name, budget)?,
+            None => parse_call_source(&self.text, budget)?,
+        };
         ensure!(
             unit.symbols.len() <= MAX_SYMBOLS,
             "SDK source symbol limit exceeded"

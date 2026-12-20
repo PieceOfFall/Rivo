@@ -1,3 +1,4 @@
+mod qualifiers;
 use crate::{Diagnostic, Kind, Lang, Span, Symbol, Unit};
 use anyhow::{Context, Result, ensure};
 use rivo_core::{Budget, MAX_FILE_BYTES};
@@ -169,7 +170,13 @@ pub fn parse_call_source(source: &str, budget: &Budget) -> Result<Unit> {
 }
 
 /// Transient SDK qualifier view for a single method name.
-pub fn parse_qualifier_source(source: &str, _name: &str, budget: &Budget) -> Result<Unit> {
+pub fn parse_qualifier_source(source: &str, name: &str, budget: &Budget) -> Result<Unit> {
+    budget.check()?;
+    if source.len() as u64 <= MAX_FILE_BYTES
+        && let Some(tree) = qualifiers::tree(source, name, budget)?
+    {
+        return extract_tree(Lang::Java, source, budget, View::Callers, &tree);
+    }
     parse_call_source(source, budget)
 }
 
@@ -182,6 +189,16 @@ pub fn parse_library(lang: Lang, source: &str, budget: &Budget) -> Result<Unit> 
 
 fn extract_unit(lang: Lang, source: &str, budget: &Budget, view: View) -> Result<Unit> {
     let tree = syntax_tree(lang, source, budget)?;
+    extract_tree(lang, source, budget, view, &tree)
+}
+
+fn extract_tree(
+    lang: Lang,
+    source: &str,
+    budget: &Budget,
+    view: View,
+    tree: &Tree,
+) -> Result<Unit> {
     let references = !matches!(view, View::Declarations);
     let unit = Unit {
         lang,

@@ -48,3 +48,54 @@ fn qualifier_view_preserves_headers_nested_types_and_reference_locations() -> Re
     assert!(narrow.diagnostics.is_empty());
     Ok(())
 }
+
+#[test]
+fn qualifier_view_keeps_fully_bound_candidate_bodies_and_original_byte_offsets() -> Result<()> {
+    let budget = Budget::seconds(20);
+    let source = r#"record Data(String label) {
+    Data { if (label == null) throw new IllegalArgumentException(); }
+    static void skip() throws java.io.IOException {
+        String s = "é💡\"}"; char c='\''; // a }
+        if (s.length()>1) { ignored(s); }
+    }
+    int read() {
+        String k = label.substring(1);
+        return k.hashCode();
+    }
+    static void ignored(String text) {}
+}"#;
+    let all = parse_call_source(source, &budget)?;
+    let narrow = parse_qualifier_source(source, "hashCode", &budget)?;
+    assert!(all.diagnostics.is_empty(), "{:?}", all.diagnostics);
+    assert!(narrow.diagnostics.is_empty());
+    assert!(all.refs.iter().any(|r| r.name == "ignored"));
+    assert!(!narrow.refs.iter().any(|r| r.name == "ignored"));
+    for name in ["substring", "hashCode"] {
+        let site = |unit: &rivo_syntax::Unit| unit.refs.iter().find(|r| r.name == name).unwrap().at;
+        assert_eq!(site(&all), site(&narrow));
+        let at = site(&narrow);
+        assert_eq!(&source[at.start as usize..at.end as usize], name);
+    }
+    assert!(narrow.symbols.iter().any(|s| s.name == "k"));
+    assert_eq!(all.hash, narrow.hash);
+    Ok(())
+}
+
+#[test]
+fn uncertain_qualifier_ranges_fall_back_to_the_complete_caller_view() -> Result<()> {
+    let budget = Budget::seconds(20);
+    for extra in [
+        "String s = \"\"\"\n } text\n\"\"\";",
+        r"int \u0061 = 1;",
+        "void open() {",
+        "/* unclosed",
+        "String s = \"invalid;",
+        "void broken(} {}",
+    ] {
+        let source = format!("class A {{ void first() {{ unrelated(42); }} {extra} }}");
+        let all = parse_call_source(&source, &budget)?;
+        let narrow = parse_qualifier_source(&source, "abc", &budget)?;
+        assert_eq!(format!("{narrow:?}"), format!("{all:?}"), "{extra}");
+    }
+    Ok(())
+}
