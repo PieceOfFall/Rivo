@@ -33,6 +33,7 @@ fn missing(line: u64, target: &str) -> (u64, String) {
 }
 
 mod hierarchy;
+mod quick;
 mod signatures;
 mod values;
 

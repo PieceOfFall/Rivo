@@ -18,3 +18,9 @@
 ## 起点验证
 
 沿用 5a6320a 的[六项目原始对照](round10-six.md)。阶段开始时在工作区重跑了 Sample 方法契约与索引快照的两项失败用例。原 Sample.java 另查一次重载，5 个 IDEA 响应完整相同。快照按项目数据逐字节检查，并与普通视图独立对照。另存了尚未验收的 SDK 搜索优化以隔离行为对照。工具清单测试在空表时失败，补齐 89 项后与原有两项协议测试一并通过。
+
+## 文件作用域、项目回退与库身份
+
+JavaResolveScopeProvider.getResolveScope 和 ResolveScopeManagerImpl 使用 TestSourcesFilter.isTestSources 与 moduleWithDependenciesAndLibrariesScope，随后叠加平台模块与语言级别。JavaDocUtil.findClassFromRef 先调用 resolveReferencedClass，失败时在 projectScope 找项目类，短名还会查当前目录的包。findClassOrPackage 的 findPackage 可看到项目和库包。JavaDocInfoGenerator.getElementForRelativeLink 则在原上下文的 resolveScope 查类，未采用上述项目类回退。检查入口中用于判断“不可访问”的扩展候选仍要保留。
+
+用已有依赖测试的 ext.Storage 和 extra.Target 构建生产、测试两个源码根，库仅以 TEST 引入。先查生产，再查测试，最后切回生产。58 次 get_symbol_info 中原版完全一致 22 次。生产源码里的 ext.Storage、fetch(String)、嵌套 Sender.send() 和 configure(String) 为普通文本，测试文件有链接。fetch(long) 始终无链接。两个源码根都能通过内联 link 导航到测试源码 extra.Target.use()，相对 HTML 链接则仅在测试根可达。两个根均能引用包 extra、ext 及 JDK。另取 45 项相对路径与真实第三方库对照，完整一致 32 项。首个分歧出在快速文档复用全库目录解析候选，既忽略了编译范围，也漏查了项目源码构成的包。
