@@ -92,7 +92,7 @@ async fn unbound_method_references_search_the_resolved_declaration_without_a_val
     let root = tempfile::tempdir()?;
     fs::write(
         root.path().join("Calls.java"),
-        include_str!("../../../../../tests/fixtures/navigation/call-receivers/Calls.java"),
+        include_str!("../../../../../tests/fixtures/navigation/call-qualified/Calls.java"),
     )?;
     let e = Engine::new(&[root.path().to_owned()], Config::default())?;
     for (target, count) in [
