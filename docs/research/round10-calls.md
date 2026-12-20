@@ -127,3 +127,9 @@ e2da17e 的 Guava 调用组冷启动 CPU 采样共 3,292 个样本，其中 1,52
 REA 核对 PsiManagerImpl.areElementsEquivalent、ClsMethodImpl.isEquivalentTo、PsiClassImplUtil.isClassEquivalentTo、isMethodEquivalentTo、compareParamTypes 和 MethodTextOccurrenceProcessor。归档 SHA-256 前缀分别为 178a9422569c、894950f4c796 和 b104b8fb2650。索引内同限定名的源类和库类可等价。方法还要比较名称、参数个数、数组层数和类身份，类型变量需比较名字、位置及上界。返回值和普通类型实参不参与。方法引用先做直接匹配，非静态方法再做覆盖检查。声明自身的继承链和方法体仍来自选中位置。用有重载、静态方法和 Object 覆盖的独立工程验证，并保留原先签名选择、候选歧义和只读隔离断言。
 
 在仅源码含额外重载的对照中，IDEA 和原版 Rivo 均对 `amount()` 给出两条相同的歧义提示。一边的 JavaQualifiedNameProvider 标识带参数而另一边不带，不能在候选收集时按显示名称合并。静态 `read(int)`、覆盖方法 `hashCode` 的 JAR 根都缺少调用者。两处重载相同的公开接口测试也在 JAR 根 `fee(long)` 没有调用者处失败。
+
+### 可见性取决于引用实际绑定的声明
+
+7310d4c 的普通 lib 目录对照通过，但将 JAR 仅加入模块 TEST 依赖后，Commons 的 Fraction.hashCode 恢复为 137/140。三个缺口都来自项目生产源码。增加独立模块测试，两个类放在测试 JAR，仅一个也有生产源码。现场回放四个入向请求。IDEA 对同名类的方法同时返回生产和测试源码，对仅有编译类的普通方法只返回测试源码。两类的 hashCode 均列出两处通过 Object 调用的方法，专用接收者只计入对应类。
+
+REA 复核 CallerMethodsTreeStructure、JavaCallReferenceProcessor 和 MethodReferencesSearch.SearchParameters.getEffectiveSearchScope。所选声明与各最深父声明分别发起引用搜索，搜索范围与被搜索声明自己的使用范围取交集。原有模块校验只发生在按调用者合并之后，一律要求调用方能在编译路径找到根 JAR，丢失了合法的源码等价声明和父声明引用。检查实际绑定的声明应发生在按调用者汇总之前。不能对生产代码整体开放测试依赖。

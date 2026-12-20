@@ -622,3 +622,117 @@ class Shop {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn an_incoming_reference_uses_the_callers_binding_in_each_source_set() -> Result<()> {
+    let Some(home) = java_home() else {
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let both = r#"
+final class Both {
+    private int amount, hashCode;
+    public int amount() {return 1;}
+    public int hashCode() {return 2;}
+}"#;
+    compile_library(
+        &home,
+        root,
+        &format!("package ledger;{both}{}", both.replace("Both", "Jar")),
+        "Both",
+    )?;
+    for path in [".idea", "src/ledger", "test/ledger"] {
+        fs::create_dir_all(root.join(path))?;
+    }
+    fs::write(
+        root.join(".idea/modules.xml"),
+        r#"<project><modules>
+    <module filepath="$PROJECT_DIR$/sample.iml"/>
+    </modules></project>"#,
+    )?;
+    fs::write(
+        root.join("sample.iml"),
+        r#"<module type="JAVA_MODULE" version="4">
+  <component name="NewModuleRootManager" LANGUAGE_LEVEL="JDK_17">
+    <content url="file://$MODULE_DIR$">
+      <sourceFolder url="file://$MODULE_DIR$/src" isTestSource="false"/>
+      <sourceFolder url="file://$MODULE_DIR$/test" isTestSource="true"/>
+    </content>
+    <orderEntry type="inheritedJdk"/>
+    <orderEntry type="sourceFolder" forTests="false"/>
+    <orderEntry type="module-library" scope="TEST">
+      <library name="report"><CLASSES><root url="jar://$MODULE_DIR$/lib/report.jar!/"/></CLASSES></library>
+    </orderEntry>
+  </component>
+</module>"#,
+    )?;
+    fs::write(
+        root.join("src/ledger/Both.java"),
+        format!("package ledger;{both}"),
+    )?;
+    fs::write(
+        root.join("src/ledger/Prod.java"),
+        r#"package ledger;
+class Prod {
+    int balance(Both b) {return b.amount();}
+    int digest(Object x) {return x.hashCode();}
+    int specific(Both x) {return x.hashCode();}
+    int invalid(Jar j) {return j.amount();}
+}"#,
+    )?;
+    fs::write(
+        root.join("test/ledger/Spec.java"),
+        r#"package ledger;
+class Spec {
+    int balance(Both b) {return b.amount();}
+    int amountFromTest(Jar b) {return b.amount();}
+    int digest(Object x) {return x.hashCode();}
+}"#,
+    )?;
+    let engine = Engine::new(&[root.to_owned()], Config::default())?;
+    for owner in ["Both", "Jar"] {
+        let amount = calls(
+            &engine,
+            &format!("ledger.{owner}.amount"),
+            super::IN,
+            json!({"depth":1}),
+        )
+        .await?;
+        assert!(
+            amount.contains(&format!("lib/report.jar!/ledger/{owner}.class")),
+            "{amount}"
+        );
+        assert_eq!(
+            amount.contains("ledger.Prod.balance(Both)"),
+            owner == "Both",
+            "{amount}"
+        );
+        assert_eq!(
+            amount.contains("ledger.Spec.balance(Both)"),
+            owner == "Both",
+            "{amount}"
+        );
+        assert_eq!(
+            amount.contains("ledger.Spec.amountFromTest(Jar)"),
+            owner == "Jar",
+            "{amount}"
+        );
+        assert!(!amount.contains("ledger.Prod.invalid"), "{amount}");
+        let hash = calls(
+            &engine,
+            &format!("ledger.{owner}.hashCode"),
+            super::IN,
+            json!({"depth":1,"maxChildren":1000}),
+        )
+        .await?;
+        assert!(hash.contains("ledger.Prod.digest(Object)"), "{owner}");
+        assert!(hash.contains("ledger.Spec.digest(Object)"), "{owner}");
+        assert_eq!(
+            hash.contains("ledger.Prod.specific(Both)"),
+            owner == "Both",
+            "{owner}"
+        );
+    }
+    Ok(())
+}
