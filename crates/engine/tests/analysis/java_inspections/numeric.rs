@@ -175,6 +175,30 @@ async fn final_initializers_retain_literal_origin_across_edits() -> Result<()> {
 }
 
 #[tokio::test]
+async fn unrelated_final_fields_preserve_binding_and_multiplicity() -> Result<()> {
+    for extra in [0, 256] {
+        let mut members = String::from("package tester; interface Extra {\n");
+        for i in 0..extra {
+            members.push_str(&format!("int MASK{i} = 0xffffffff, ALIAS{i} = MASK{i};\n"));
+        }
+        members.push_str("}\n");
+        let (_dir, engine) = workspace(&[
+            ("Bindings.java", source!("Bindings.java")),
+            ("Masks.java", source!("Masks.java")),
+            ("Extra.java", &members),
+        ])?;
+        let rows = findings(&engine, "Bindings", "warning").await?;
+        assert!(!rows.iter().any(|p| p["severity"] == "ERROR"), "{rows:?}");
+        assert_eq!(
+            at(&rows, HEX),
+            [(3, 34), (7, 16), (15, 16), (17, 48)],
+            "{extra} extra fields: {rows:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn literal_identity_complement_and_side_effect_rules() -> Result<()> {
     let (_dir, engine) = workspace(&[("Bitwise.java", source!("Bitwise.java"))])?;
     let rows = findings(&engine, "Bitwise", "warning").await?;
