@@ -287,6 +287,7 @@ impl Collector<'_> {
             {
                 crate::style::unicode::check_file(self, text)?;
             }
+            crate::spring::inspect(self, &resolver, classpath, file, text)?;
             self.unused_declarations(
                 &mut resolver,
                 classpath,

@@ -155,7 +155,19 @@ fn parameter_candidate(
     same_name.len() <= REFERENCE_LIMIT && !same_name.iter().any(|&other| r.overrides(other, id))
 }
 
-fn label(r: &Resolver<'_>, id: SymbolId, s: &Symbol) -> String {
+fn label(r: &Resolver<'_>, id: SymbolId, s: &Symbol, role: entry::Role) -> String {
+    if role.written() && matches!(s.kind, Kind::Field | Kind::Constant) {
+        let access = if s.has_flag("private") {
+            "Private"
+        } else if s.has_flag("public") {
+            "Public"
+        } else if s.has_flag("protected") {
+            "Protected"
+        } else {
+            "Package-private"
+        };
+        return format!("{access} field '{}' is assigned but never accessed", s.name);
+    }
     let mut category = match s.kind {
         Kind::Method => "Method",
         Kind::Constructor => "Constructor",
@@ -454,7 +466,7 @@ impl Collector<'_> {
                         },
                         Severity::Warning,
                         Some("unused"),
-                        label(r, id, s),
+                        label(r, id, s, role),
                     );
                 }
             }
@@ -511,7 +523,7 @@ fn is_deprecated_symbol(r: &Resolver<'_>, id: SymbolId) -> bool {
     let s = r.db.symbol(id);
     s.doc_deprecated
         || s.annotated("Deprecated")
-            .is_some_and(|a| entry::qualified(r, id, a) == "java.lang.Deprecated")
+            .is_some_and(|a| crate::annotations::qualified(r, id, a) == "java.lang.Deprecated")
 }
 
 /// Mirrors IDEA's `DeprecationInspectionBase.isElementInsideDeprecated`:

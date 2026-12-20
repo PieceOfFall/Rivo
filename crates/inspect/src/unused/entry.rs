@@ -1,9 +1,12 @@
 //! Editor usage checks distinguish registered entry points (which keep
 //! their containing types reachable) from implicit use by one provider.
 use super::{Collector, Resolver, SymbolId, is_deprecated_symbol, possibly_invoked_by_framework};
-use crate::profile::Profile;
+use crate::{
+    annotations::{meta_matches, qualified},
+    profile::Profile,
+};
 use anyhow::Result;
-use rivo_syntax::{Annotation, Kind, Symbol, is_main};
+use rivo_syntax::{Kind, Symbol, is_main};
 use std::collections::HashSet;
 mod module;
 mod results;
@@ -32,6 +35,10 @@ impl Role {
             || self.entry && !(s.kind.callable() && s.has_flag("private"))
     }
 
+    pub fn written(self) -> bool {
+        self.spring.written
+    }
+
     pub fn check_return(self) -> bool {
         !self.entry && !self.can_ignore && !self.marked_override
     }
@@ -55,7 +62,7 @@ impl Entries {
         if !report.profile.ignore_module_entries && level.is_none_or(|level| level >= 9) {
             module::mark(r, classpath, file, &mut roles, report.budget)?;
         }
-        let spring = spring::Support::for_file(report, classpath)?;
+        let spring = spring::Support::for_file(report, classpath, r)?;
         let mut parameters = HashSet::new();
         for (index, s) in unit.symbols.iter().enumerate() {
             if index.is_multiple_of(128) {
@@ -134,16 +141,6 @@ impl Entries {
     }
 }
 
-pub(super) fn qualified(r: &Resolver<'_>, id: SymbolId, annotation: &Annotation) -> String {
-    let unit = r.db.unit(id.file);
-    let name = rivo_java::annotations::imported(unit, &annotation.name);
-    if name.contains('.') {
-        name.to_owned()
-    } else {
-        r.canonical_type(id, name)
-    }
-}
-
 // EntryPointsManagerBase.getAdditionalAnnotations includes ignore
 // annotations contributed by the JUnit and TestNG dead-code extensions.
 fn registered(profile: &Profile, name: &str) -> bool {
@@ -183,41 +180,6 @@ fn injected(profile: &Profile, r: &Resolver<'_>, name: &str) -> bool {
     // Pattern matching is on the direct annotation. MetaAnnotationUtil
     // follows the declarations for concrete qualified names only.
     meta_matches(r, name, |name| registered(profile, name))
-}
-
-fn meta_matches(r: &Resolver<'_>, name: &str, matches: impl Fn(&str) -> bool) -> bool {
-    if matches(name) {
-        return true;
-    }
-    let [start] = r.db.types_named(name) else {
-        return false;
-    };
-    let mut pending = vec![*start];
-    let mut seen = HashSet::new();
-    while let Some(id) = pending.pop() {
-        if !seen.insert(id) {
-            continue;
-        }
-        if seen.len() > 128 {
-            break;
-        }
-        let declaration = r.db.symbol(id);
-        if declaration.kind != Kind::Annotation {
-            continue;
-        }
-        for a in declaration.annotations.iter().take(128) {
-            let meta = qualified(r, id, a);
-            if matches(&meta) {
-                return true;
-            }
-            if let [next] = r.db.types_named(&meta)
-                && pending.len() < 128
-            {
-                pending.push(*next);
-            }
-        }
-    }
-    false
 }
 
 // The Java EE and microservices providers check methods, not every

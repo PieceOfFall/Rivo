@@ -48,3 +48,5 @@ REA 复核 junit.jar（SHA-256 前缀 f8a26ef748d8）的 JUnitEntryPoint、JUnit
 * UnusedSymbolLocalInspection.visitField（intellij.java.analysis.impl.jar，fd11dec28f82）先判断私有字段是否有使用，再区分读写。其他可见性对未使用字段单独检查隐式写。SpringImplicitUsageProviderBase.hasWriteAnnotation 检查项目里的 Spring 标记，支持组合注解。Resource 对私有字段没有隐式使用。
 * SpringAutowiredFieldsWarningInspection 需要至少 4.3，排除测试源码。它在组件类内逐字段检查 SpringAutowireUtil.getAutowiredAnnotations，包含 Autowired 元注解，排除 Resource。它报告整个注解的起点。ContextJavaBean 另有排除条件。
 * SpringStaticMembersAutowiringInspection 报在字段或方法名。SpringUastAutowiredMembersChecker 处理不在有效 Bean 中的直接 Autowired，报在注解名称上。要区分可用组件、检测到的 Bean、可作为基类的组件、测试上下文和额外支持的父类型。两者都没有上一个检查的测试目录和 4.3 条件。上述三个 JVM 检查来自 intellij.spring.core.analysis.jvm.jar（de7a497b6e4f），第一项字段注入建议另见对应类的取证记录。
+
+对应[公开回归](../../crates/engine/tests/analysis/dependency_checks/annotations/spring.rs)在 4.2.9 生产源码上先得到空的 Spring 结果，分离模块、源码类型和字段读写后，4.2.9、4.3.0 测试和 4.3.0 生产三组的提示位置、ID、严重性、消息和六个字段文案均通过。Bean 映射只对可解析的注解、继承关系和 Java 工厂声明收集证据，未实现完整 XML 应用上下文和自定义后处理器。

@@ -1,5 +1,6 @@
 //! Project-aware, read-only diagnostics. Compilers are intentionally invoked
 //! only by the trusted build path, never by the live editor checks.
+mod annotations;
 mod api_usage;
 mod calls;
 mod console;
@@ -13,6 +14,7 @@ mod nullability;
 mod profile;
 mod sdk;
 mod source;
+mod spring;
 mod style;
 mod suppression;
 mod unused;

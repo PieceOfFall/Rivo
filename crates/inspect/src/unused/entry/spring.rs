@@ -1,22 +1,22 @@
 //! ImplicitUsageProvider decisions. A lifecycle callback does not mark
 //! its owner as a general Java entry point or consume all its parameters.
 use super::{Collector, Resolver, Role, SymbolId, meta_matches};
+use crate::{
+    annotations::resolved as annotation,
+    spring::{self, COMPONENT},
+};
 use anyhow::Result;
 use rivo_classpath::CheckClasspath;
 use rivo_syntax::{Kind, Symbol};
 
 const MAPPING: &str = "org.springframework.web.bind.annotation.RequestMapping";
-const COMPONENT: &str = "org.springframework.stereotype.Component";
 const EVENT: &str = "org.springframework.context.event.EventListener";
 
 #[derive(Default)]
 pub(super) struct Support {
     module: bool,
+    project: bool,
     mappings: bool,
-}
-
-fn annotation(r: &Resolver<'_>, name: &str) -> bool {
-    matches!(r.db.types_named(name), [id] if r.db.symbol(*id).kind == Kind::Annotation)
 }
 
 pub(super) fn mvc(r: &Resolver<'_>, name: &str) -> bool {
@@ -30,31 +30,51 @@ pub(super) fn mvc(r: &Resolver<'_>, name: &str) -> bool {
 }
 
 impl Support {
-    pub fn for_file(report: &Collector<'_>, classpath: &CheckClasspath) -> Result<Self> {
+    pub fn for_file(
+        report: &Collector<'_>,
+        classpath: &CheckClasspath,
+        r: &Resolver<'_>,
+    ) -> Result<Self> {
         if report.enhanced {
             return Ok(Self::default());
         }
-        let module = classpath.spring_version(report.budget)?.is_some_and(|v| {
-            v.split(['.', '-'])
-                .next()
-                .and_then(|s| s.parse::<u32>().ok())
-                .is_some_and(|major| major >= 1)
-        });
+        let module = spring::version(classpath, report.budget)?.is_some();
+        let project = module
+            || spring::write_annotations_present(r)
+                && classpath.has_project_library(
+                    report.project,
+                    &["spring-core"],
+                    report.budget,
+                )?;
         let mappings = module
             && classpath.has_project_library(
                 report.project,
                 &["spring-web", "spring-webmvc", "spring-webflux"],
                 report.budget,
             )?;
-        Ok(Self { module, mappings })
+        Ok(Self {
+            module,
+            project,
+            mappings,
+        })
     }
 
     pub fn observe(&self, r: &Resolver<'_>, s: &Symbol, name: &str, role: &mut Role) {
-        if !matches!(
-            s.kind,
-            Kind::Class | Kind::Record | Kind::Enum | Kind::Method | Kind::Constructor
-        ) || !annotation(r, name)
+        if matches!(s.kind, Kind::Local | Kind::Interface | Kind::Annotation)
+            || !annotation(r, name)
         {
+            return;
+        }
+        if !s.kind.is_type() && self.project && spring::write_annotation(r, name) {
+            if s.kind.callable() {
+                role.implicit = true;
+            } else {
+                // An implicit write suppresses "never assigned". It does
+                // not imply that anyone has ever read a field.
+                role.spring.written = true;
+            }
+        }
+        if matches!(s.kind, Kind::Field | Kind::Constant) {
             return;
         }
         if s.kind.is_type() {
@@ -110,6 +130,7 @@ pub(super) struct Hooks {
     stereotype: bool,
     lifecycle: bool,
     pub pointcut: bool,
+    pub written: bool,
 }
 
 pub(super) fn finish(r: &Resolver<'_>, file: u32, roles: &mut [Role]) {
