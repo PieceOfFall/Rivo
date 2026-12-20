@@ -18,7 +18,10 @@ macro_rules! source {
 }
 
 async fn check(engine: &Arc<Engine>, file: &str, expected: &[(u64, u64, u64)]) -> Result<()> {
-    let path = format!("src/tester/{file}.java");
+    check_path(engine, &format!("src/tester/{file}.java"), expected).await
+}
+
+async fn check_path(engine: &Arc<Engine>, path: &str, expected: &[(u64, u64, u64)]) -> Result<()> {
     for (tool, args) in [
         (
             "get_file_problems",
@@ -71,7 +74,7 @@ async fn check(engine: &Arc<Engine>, file: &str, expected: &[(u64, u64, u64)]) -
                 ])
             })
             .collect();
-        assert_eq!(actual, expected, "{file} {tool}: {response}");
+        assert_eq!(actual, expected, "{path} {tool}: {response}");
     }
     Ok(())
 }
@@ -146,4 +149,126 @@ async fn operators_receivers_and_suppression_keep_java_semantics() -> Result<()>
     check(&e, "Suppress", &[(17, 9, 10)]).await?;
     check(&e, "Exact", &[(4, 9, 8), (14, 9, 8)]).await?;
     check(&e, "Flat", &[(4, 9, 1), (7, 9, 1)]).await
+}
+
+#[tokio::test]
+async fn jps_dependencies_test_roots_and_profile_thresholds() -> Result<()> {
+    let (root, engine) = workspace(&[])?;
+    let dir = root.path();
+    let mut modules = String::new();
+    for (name, dependency) in [
+        ("common", None),
+        ("mid", Some("common")),
+        ("app", Some("mid")),
+        ("other", None),
+    ] {
+        fs::create_dir_all(dir.join(name))?;
+        modules.push_str(&format!(
+            r#"<module filepath="$PROJECT_DIR$/{name}/{name}.iml"/>"#
+        ));
+        let edge = dependency
+            .map(|d| format!(r#"<orderEntry type="module" module-name="{d}"/>"#))
+            .unwrap_or_default();
+        fs::write(
+            dir.join(format!("{name}/{name}.iml")),
+            format!(
+                r#"<module type="JAVA_MODULE" version="4">
+            <component name="NewModuleRootManager" LANGUAGE_LEVEL="JDK_17">
+            <content url="file://$MODULE_DIR$">
+              <sourceFolder url="file://$MODULE_DIR$/src" isTestSource="false" />
+              <sourceFolder url="file://$MODULE_DIR$/tests" isTestSource="true" />
+            </content><orderEntry type="sourceFolder" forTests="false"/>{edge}</component></module>"#
+            ),
+        )?;
+    }
+    fs::write(
+        dir.join(".idea/modules.xml"),
+        format!(
+            r#"<project><component name="ProjectModuleManager"><modules>{modules}</modules></component></project>"#
+        ),
+    )?;
+    let mut cases = Vec::new();
+    for (i, (name, peers)) in [
+        ("Direct", &["common/src", "mid/src"][..]),
+        ("Transitive", &["common/src", "app/src"]),
+        ("Unrelated", &["other/src", "app/src"]),
+        ("Same", &["common/src", "common/src"]),
+        ("Tests", &["common/src", "common/tests"]),
+        ("Generated", &["common/src", "common/src/generated"]),
+        ("Three", &["common/src", "common/src", "common/src"]),
+        ("Small", &["common/src", "common/src"]),
+    ]
+    .iter()
+    .enumerate()
+    {
+        for (j, folder) in peers.iter().enumerate() {
+            let module = folder.split('/').next().unwrap();
+            let path = format!("{folder}/{module}");
+            fs::create_dir_all(dir.join(&path))?;
+            let class = format!("{name}{}", j + 1);
+            let path = format!("{path}/{class}.java");
+            let package = if *name == "Generated" && j == 1 {
+                "generated.common"
+            } else {
+                module
+            };
+            let count = if *name == "Small" { 3 } else { 8 };
+            let statements = (0..count)
+                .map(|n| format!("        x = Math.max(x,{});\n", (i + 1) * 100 + n))
+                .collect::<String>();
+            fs::write(
+                dir.join(&path),
+                format!(
+                    "package {package};\npublic class {class} {{\n    public int go(int x) {{\n{statements}        return x;\n    }}\n}}\n"
+                ),
+            )?;
+            cases.push((*name, path, count + 1));
+        }
+    }
+    let profiles = dir.join(".idea/inspectionProfiles");
+    fs::create_dir(&profiles)?;
+    for (options, accepted) in [
+        ("", &["Direct", "Same", "Three"][..]),
+        (
+            r#"<GlobalSettings restrictedDuplicateScope="EVERYWHERE"/><Languages><language name="Java" minSize="20"/></Languages>"#,
+            &[
+                "Direct",
+                "Transitive",
+                "Unrelated",
+                "Same",
+                "Three",
+                "Small",
+            ],
+        ),
+        (
+            r#"<Languages><language name="Java" minimumOccurrences="3"/></Languages>"#,
+            &["Three"],
+        ),
+    ] {
+        if !options.is_empty() {
+            fs::write(
+                profiles.join("Project_Default.xml"),
+                format!(
+                    r#"<component name="InspectionProjectProfileManager"><profile version="1.0">
+              <option name="myName" value="Project Default"/>
+              <inspection_tool class="DuplicatedCode" enabled="true" level="WEAK WARNING" enabled_by_default="true">{options}</inspection_tool>
+            </profile></component>"#
+                ),
+            )?;
+        }
+        for (name, path, lines) in &cases {
+            let expected = [(4, 9, *lines as u64)];
+            check_path(
+                &engine,
+                path,
+                if accepted.contains(name) {
+                    &expected
+                } else {
+                    &[]
+                },
+            )
+            .await?;
+        }
+    }
+    Ok(())
 }
