@@ -2,6 +2,7 @@
 //! (`JavaSourceInference`, `ParameterNullityInference`, `MethodReturnInferenceVisitor`,
 //! `ContractInferenceInterpreter`, `DelegationContract`) for quick documentation.
 mod calls;
+mod creation;
 mod effects;
 mod guards;
 mod mutability;

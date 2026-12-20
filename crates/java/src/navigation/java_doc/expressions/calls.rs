@@ -44,7 +44,12 @@ impl Doc<'_> {
             return Ok(cached.clone());
         }
         self.budget.check()?;
-        let info = self.resolve_call_info(id, text, tree, expr, inference)?;
+        let mut info = self.resolve_call_info(id, text, tree, expr, inference)?;
+        if info.mutation == Mutation::Unknown
+            && self.pure_default_construction(id, text, tree, expr)?
+        {
+            info.mutation = Mutation::Pure;
+        }
         inference.calls.insert(key, info.clone());
         Ok(info)
     }

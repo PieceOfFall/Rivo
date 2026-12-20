@@ -17,10 +17,14 @@ pub(crate) fn proves_pure(
     budget: &Budget,
     mut read: impl FnMut(&str) -> Result<Option<Vec<u8>>>,
 ) -> Result<bool> {
-    let mut owner = api.owner.clone();
-    let mut descriptor = None;
+    // Each proof concerns a precise constructor overload. Include nested
+    // fresh allocations in the same class and instruction budgets as super.
+    let mut pending: Vec<(String, Option<String>)> = vec![(api.owner.clone(), None)];
     let mut remaining = MAX_INSTRUCTIONS;
     for _ in 0..MAX_CLASSES {
+        let Some((owner, descriptor)) = pending.pop() else {
+            return Ok(true);
+        };
         budget.check()?;
         let Some(bytes) = read(&owner)? else {
             return Ok(false);
@@ -37,7 +41,10 @@ pub(crate) fn proves_pure(
                 && (m.flags & 0x0008 != 0) == api.is_static
                 && match &descriptor {
                     Some(d) => m.descriptor == d,
-                    None => parameters_match(m, &api.params),
+                    None => {
+                        (api.name != "<init>" || m.flags & 0x0005 != 0)
+                            && parameters_match(m, &api.params)
+                    }
                 }
         });
         let Some((index, _)) = matches.next() else {
@@ -49,26 +56,29 @@ pub(crate) fn proves_pure(
         let Some(code) = details.members.get(index).and_then(|m| m.linear_code()) else {
             return Ok(false);
         };
-        match effects(
+        let Some(calls) = effects(
             code,
             header.name,
             &members,
             &details,
             api.name == "<init>",
             &mut remaining,
-        ) {
-            Some(Effect::Pure) => return Ok(true),
-            Some(Effect::Delegate(parent, desc)) => {
-                if parent != header.name && header.parents.first().copied() != Some(parent) {
-                    return Ok(false);
-                }
-                owner = parent.replace(['/', '$'], ".");
-                descriptor = Some(desc.to_owned());
+        ) else {
+            return Ok(false);
+        };
+        if calls.parent.is_some_and(|(parent, _)| {
+            parent != header.name && header.parents.first().copied() != Some(parent)
+        }) {
+            return Ok(false);
+        }
+        for (class, desc) in calls.parent.into_iter().chain(calls.local) {
+            if pending.len() >= MAX_CLASSES {
+                return Ok(false);
             }
-            None => return Ok(false),
+            pending.push((class.replace(['/', '$'], "."), Some(desc.to_owned())));
         }
     }
-    Ok(false)
+    Ok(pending.is_empty())
 }
 
 fn parameters_match(method: &Member<'_>, params: &[String]) -> bool {
@@ -87,14 +97,22 @@ fn parameters_match(method: &Member<'_>, params: &[String]) -> bool {
     input.is_empty()
 }
 
-enum Effect<'a> {
-    Pure,
-    Delegate(&'a str, &'a str),
+#[derive(Default)]
+struct Calls<'a> {
+    parent: Option<(&'a str, &'a str)>,
+    local: Vec<(&'a str, &'a str)>,
 }
 
-// A value is either the original receiver (aload_0), or untracked. Only
-// straight-line paths can use receiver identity. For ordinary arithmetic
-// methods all paths must be free of instructions with observable effects.
+#[derive(Clone, Copy)]
+enum Receiver<'a> {
+    This,
+    Local(&'a str),
+    Unknown,
+}
+
+// Only straight-line paths can use receiver identity. An invokespecial
+// on a NEW value must target that exact class, and its own effects must
+// still be checked. This follows DataInterpreter and PuritySolver.
 fn effects<'a>(
     code: &[u8],
     owner: &str,
@@ -102,8 +120,8 @@ fn effects<'a>(
     details: &view::Details<'a>,
     constructor: bool,
     remaining: &mut usize,
-) -> Option<Effect<'a>> {
-    let mut delegate = None;
+) -> Option<Calls<'a>> {
+    let mut calls = Calls::default();
     let mut stack = Vec::new();
     let mut last = None;
     for (pc, op, index) in Instructions::new(code).raw() {
@@ -121,46 +139,51 @@ fn effects<'a>(
                 }
                 if op == 0xb5 {
                     stack.pop()?;
-                    if !constructor || !stack.pop()? {
+                    if !constructor || !matches!(stack.pop()?, Receiver::This) {
                         return None;
                     }
                 } else if constructor {
                     if op == 0xb4 {
                         stack.pop()?;
                     }
-                    stack.push(false);
+                    stack.push(Receiver::Unknown);
                 }
             }
             0xb6 | 0xb7 if constructor => {
                 let (class, name, desc) = details.method(index)?;
                 let arity = descriptor::arity(desc)?;
                 stack.truncate(stack.len().checked_sub(arity)?);
-                if !stack.pop()? {
-                    return None;
-                }
-                match (op, class, name, desc) {
-                    (0xb7, _, "<init>", _) if delegate.is_none() => {
-                        delegate = Some(Effect::Delegate(class, desc))
+                match (stack.pop()?, op, class, name, desc) {
+                    (Receiver::This, 0xb7, _, "<init>", _) if calls.parent.is_none() => {
+                        calls.parent = Some((class, desc));
+                    }
+                    (Receiver::Local(allocated), 0xb7, _, "<init>", _)
+                        if allocated == class && calls.local.len() < MAX_CLASSES =>
+                    {
+                        calls.local.push((class, desc));
                     }
                     // HardCodedPurity.thisChangingMethods
                     (
+                        Receiver::This,
                         0xb6,
                         "java/lang/Throwable",
                         "fillInStackTrace",
                         "()Ljava/lang/Throwable;",
-                    ) => stack.push(false),
+                    ) => stack.push(Receiver::Unknown),
                     _ => return None,
                 }
             }
+            0xbb if constructor => stack.push(Receiver::Local(details.class(index)?)),
+            0x59 if constructor => stack.push(*stack.last()?),
             // Do not accept stores through an array, static writes, unknown
             // calls, monitor operations, jsr/ret or unmodelled wide operations.
             0x4f..=0x56 | 0xa8..=0xa9 | 0xb3 | 0xb6..=0xbb | 0xc2..=0xc5 | 0xc9 => return None,
             _ if constructor => match op {
                 0x00 => {}
-                0x2a => stack.push(true),
-                0x01..=0x11 | 0x15..=0x29 | 0x2b..=0x2d => stack.push(false),
+                0x2a => stack.push(Receiver::This),
+                0x01..=0x11 | 0x15..=0x29 | 0x2b..=0x2d => stack.push(Receiver::Unknown),
                 0x12..=0x14 if details.is_string(index) || details.numeric(index, op == 0x14) => {
-                    stack.push(false)
+                    stack.push(Receiver::Unknown)
                 }
                 0x57 => {
                     stack.pop()?;
@@ -178,8 +201,8 @@ fn effects<'a>(
     if pc + 1 != code.len() || !matches!(op, 0xac..=0xb1 | 0xbf) {
         return None;
     }
-    if constructor && delegate.is_none() && owner != "java/lang/Object" {
+    if constructor && calls.parent.is_none() && owner != "java/lang/Object" {
         return None;
     }
-    Some(delegate.unwrap_or(Effect::Pure))
+    Some(calls)
 }

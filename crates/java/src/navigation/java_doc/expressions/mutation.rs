@@ -70,8 +70,22 @@ impl Doc<'_> {
                 | "interface_declaration"
                 | "enum_declaration"
                 | "record_declaration"
-                | "class_body"
                 | "lambda_expression" => continue,
+                "class_body" => {
+                    // InferenceVisitor.walkMethodBody descends into an
+                    // anonymous initializer, but skips its fields and methods.
+                    if node
+                        .parent()
+                        .is_some_and(|p| p.kind() == "object_creation_expression")
+                    {
+                        let mut cursor = node.walk();
+                        stack.extend(
+                            node.named_children(&mut cursor)
+                                .filter(|n| matches!(n.kind(), "block" | "static_initializer")),
+                        );
+                    }
+                    continue;
+                }
                 "variable_declarator" => {
                     if let Some(value) = node.child_by_field_name("value")
                         && value.kind() != "array_creation_expression"
