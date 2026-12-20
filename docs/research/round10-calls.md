@@ -91,3 +91,5 @@ REA 复核 CallHierarchyNodeDescriptor.getEnclosingElement 和 JavaCallReference
 [record 独立工程](../../tests/fixtures/navigation/call-record/Calls.java) 使用带上界的泛型组件。IDEA 的三棵入向与六棵出向树中原先只对上两棵。组件可以通过当前对象、this、同类另一个实例、内部类读取，形参遮蔽仍优先，Box<Child> 实例的成员绑定到 Child。显式访问器调用还会产生单独的 item() 节点。
 
 在成员解析中将私有字段和隐式访问器都关联到对应的 record 组件，保留接收者的类型实参并应用私有成员作用域。三棵入向和五棵字段出向的公共接口断言从 inside() 缺失到全部通过。第九个请求另需处理隐式访问器在树中的表示。
+
+REA 复核 CalleeMethodsTreeStructure 中的方法调用解析与方法体遍历。LightRecordMethod 仍是方法，源组件是它的导航目标。再录五个请求，直接按 chain.Box.item 选择报找不到 callable，按父节点的 treePath 进入 item() 则返回当前文件的叶节点，深度为 2 时也不展开成 record 构造器。Rivo 把所有带参数序号的定义排除在调用树外，五个请求只有两个一致。

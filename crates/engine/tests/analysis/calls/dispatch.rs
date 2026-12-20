@@ -177,3 +177,33 @@ async fn record_component_fields_use_the_receiver_binding_and_preserve_local_sha
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn implicit_record_accessor_is_a_navigable_leaf_not_a_constructor() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fs::write(
+        root.path().join("Calls.java"),
+        include_str!("../../../../../tests/fixtures/navigation/call-record/Calls.java"),
+    )?;
+    let e = Engine::new(&[root.path().to_owned()], Config::default())?;
+    for name in ["chain.Outside.read", "chain.Box.accessor"] {
+        let tree = calls(&e, name, OUT, json!({"depth":2})).await?;
+        assert!(
+            tree.contains(r#"├─ item() [filePath="Calls.java", treePath=["item()"]]"#),
+            "{tree}"
+        );
+        let leaf = calls(&e, name, OUT, json!({"depth":1,"treePath":["item()"]})).await?;
+        assert_eq!(
+            leaf,
+            r#"└─ item() [filePath="Calls.java", treePath=["item()"]]"#
+        );
+    }
+    let err = calls(&e, "chain.Box.item", OUT, json!({"depth":1}))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().starts_with("No callable symbol found"),
+        "{err}"
+    );
+    Ok(())
+}
