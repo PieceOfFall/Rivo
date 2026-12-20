@@ -69,6 +69,8 @@
 * [异常处理位置与精确重抛](exception-handling.md)核对 catch、finally、初始化器、SAM、Lombok 和三种异常收集入口。
 * [方法引用的成员和两次搜索](method-reference-search.md)追到精确性缓存、限定符、无构造器、数组和零或一偏移的冲突判断。
 * [方法引用的泛型推断](method-reference-inference.md)区分搜索期间的候选推断、作为实参的化简，以及最终返回兼容检查。
+* [约束化简与错误](inference-reduction.md)对照会话去重、失败位置、严格子类型、通配包含与相等约束。
+* [变量边界的传播](inference-incorporation.md)核对并入顺序、通配捕获的三种方向、交叉变量与终止条件。
 
 ## 复核顺序
 
