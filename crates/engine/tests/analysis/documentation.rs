@@ -567,11 +567,12 @@ public class Round8Doc<T extends Comparable<T>> implements Computable<T, String>
         )
     };
 
-    // 1. Anonymous class member omits owner header line; void empty method is pure.
+    // 1. IU-263.8311.190 disables inference for the unreferenced
+    // anonymous member. The complete response has no owner or annotation.
     let anon = call_doc(11, 27).await?;
     let adoc = anon["documentation"].as_str().unwrap();
     assert!(!adoc.starts_with("[`demo.Round8Doc"), "{adoc}");
-    assert!(adoc.contains("_@Contract(pure = true)_"), "{adoc}");
+    assert_eq!(adoc, "public final\u{a0}void\u{a0}ping()");
 
     // 2. Inner class doc: enclosing `#close()`, `@see` joined with `,\n`, nested `Round8Doc.Inner` link.
     let inner = call_doc(20, 22).await?;
@@ -628,10 +629,12 @@ public class Round8Doc<T extends Comparable<T>> implements Computable<T, String>
         );
     }
 
-    // 6. `Objects.requireNonNull(enumClass, ...); return enumClass;` -> `_@NotNull_` return, NOT on param.
+    // 6. Both direct captures return only the identity contract. Passing
+    // enumClass as an argument does not dereference the parameter.
     let as_enum = call_doc(49, 48).await?;
     let ae_doc = as_enum["documentation"].as_str().unwrap();
-    assert_eq!(ae_doc.matches("_@NotNull_").count(), 1, "{ae_doc}");
+    assert_eq!(ae_doc.matches("_@NotNull_").count(), 0, "{ae_doc}");
+    assert_eq!(ae_doc.matches("_@").count(), 1, "{ae_doc}");
     assert!(
         ae_doc.contains("_@Contract(value = \"_ -> param1\",\u{a0}pure = true)_"),
         "{ae_doc}"
