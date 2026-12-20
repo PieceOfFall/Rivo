@@ -6,12 +6,16 @@
 
 **尚未通过。** 现有的[工具清单](../idea-tool-map.md)列出 89 个非界面工具的 Rust 路由。[共享语义复核](../idea-shared-semantics.md)记录了一批已确认的分支。当前四个入口都有未解释的依赖。此前已有局部移植、回放和性能实验，不能用这些结果代替第一阶段验收。保留已有记录，不据此推进下一阶段。
 
-| 入口 | 已有证据 | 仍需核对的行为 |
+当前只进行同版代码逆向。已有运行结果和输入索引保留为历史记录。下表按入口列出可阅读的主链和仍需展开的依赖，尚无一项通过完整验收。
+
+| 入口 | 已追到的调用链 | 仍需沿代码核对 |
 |---|---|---|
-| get_file_problems | [检查来源](../idea-shared-semantics.md)、[运行时类冲突](../round10-runtime.md)、[重复片段](../round10-duplicates.md) | 检查注册与启用、语法和注入错误、跨模块身份、数据流、并发顺序、部分结果 |
-| lint_files | 共享分析入口，另有独立的[批量首录](../round10-six.md) | 多文件选择、重复、跳过、取消和超时的传播，检查 ID 缺失，严重度、位置与顺序 |
-| get_symbol_info | [符号定位、文档](../round10.md)、[推断](../round10-inference.md)、[相对链接](../idea-shared-semantics.md) | 作用域、SDK 方法事实、注入上下文、文档的生成与缩进变化 |
-| analyze_calls | [调用树与重载](../round10-calls.md)、[链式解析](../idea-shared-semantics.md) | 覆写、调用方向、合成节点身份、JShell 计数、请求次序、分页截断与超时 |
+| get_file_problems | [请求和输出](lint-entry.md) → [主检查](main-passes.md) → [普通高亮](general-highlighting.md) → [Java 分派](java-dispatch.md)及[未使用导入](unused-imports.md) | 局部和外部检查执行、profile、抑制、注入、Java 各检查器的内部判断、控制流和数据流 |
+| lint_files | [批量选择、逐文件失败与合并](lint-entry.md) → 与单文件共用的[主检查](main-passes.md)和[注册来源](inspection-registry.md) | 主检查的内部依赖、跨文件取消及缓存、并发结果顺序、无 ID 和非首录检查的来源 |
+| get_symbol_info | [定位与文档目标](symbol-entry.md) → [引用](reference-resolution.md) → [编译声明与源码](classfile-navigation.md) | 编辑器和注入位置、扩展拦截、重载推断、目标生成、正文与标记转换、失效后的恢复 |
+| analyze_calls | [根、树和渲染](calls-entry.md) → [Java 入向与出向](calls-java.md) → [类成员](class-members.md)与[补充声明](generated-members.md) | 索引候选、引用和覆写搜索扩展、可达作用域、泛型和访问控制、合成身份和跨语言归属 |
+
+共享层从[模块与根](module-order.md)、[上下文](context-selection.md)、[文件视图](file-views.md)分到[Java 源码](java-psi-creation.md)与[二进制](classfile-psi.md)。还要逐层检查源码语法和恢复、索引的读写与有效性、SDK 选择、类型替换与方法候选、控制流与数据流。下面的条目用于复查具体方法，条目数量不能作为完成率。
 
 ## 可追溯的证据
 
@@ -42,6 +46,7 @@
 * [从编译声明回到源码](classfile-navigation.md)核对运行库、SDK、脚本和多版本 JAR 的源码选择，追到类、字段、方法与参数的对应条件。
 * [Java 二进制的成员和模块](binary-stubs.md)从两次 ASM 遍历追到成员筛选、构造器、省略参数、record、类型注解入口和模块声明顺序。
 * [class 参数的下标、名字与覆盖](binary-parameters.md)追踪修改版 ASM 对调试信息的读取顺序，区分参数注解、局部槽、源码名与镜像名。
+* [二进制泛型签名与类型注解](binary-signatures.md)核对缺失上界的占位、内部类的类型路径、声明注解与类型注解的不同下标、持久化和读取。
 
 ## 复核顺序
 
