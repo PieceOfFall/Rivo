@@ -350,3 +350,44 @@ fn anonymous_construction_visits_initializers_and_checks_the_base_constructor() 
         &[("testRunnable(", pure), ("testObject(", pure)],
     )
 }
+
+#[test]
+fn default_construction_checks_initializers_hierarchy_and_fresh_receivers() -> Result<()> {
+    let pure = &[r#"Contract(value = " -> new", pure = true)"#, "NotNull"][..];
+    let unknown = &[r#"Contract(" -> new")"#, "NotNull"][..];
+    let writes = &[
+        r#"Contract(value = " -> new", mutates = "this")"#,
+        "NotNull",
+    ][..];
+    query(
+        include_str!("../../fixtures/navigation/returns/guards/Creation.java"),
+        "Creation",
+        &[
+            ("testInterface(", pure),
+            ("testPlain(", pure),
+            ("testPlainAnon(", pure),
+            ("testLiteral(", pure),
+            ("testComplex(", unknown),
+            ("testInitial(", unknown),
+            ("testHasConstructor(", unknown),
+            ("testHasMethod(", pure),
+            ("testImmutable(", pure),
+            ("testStatic(", pure),
+            ("testThread(", unknown),
+            ("testTimer(", pure),
+            ("testObject(", writes),
+            ("testEmptyBlock(", pure),
+            ("testAssignment(", writes),
+            ("testAnonStatic(", unknown),
+            ("testAnonField(", pure),
+            ("testAnonCall(", unknown),
+            ("testComparator(", pure),
+            ("testUnresolved(", unknown),
+            ("testStaticNew(", pure),
+            ("testStaticData(", pure),
+            ("testFreshLock(", unknown),
+            ("testNewTimer(", unknown),
+            ("testLambda(", &["Contract(pure = true)", "NotNull"]),
+        ],
+    )
+}

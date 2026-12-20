@@ -37,3 +37,5 @@ SideEffectFilter.toContracts 查询 SideEffectChecker.mayHaveSideEffects。赋�
 InferenceVisitor.walkMethodBody 跳过 CLASS、FIELD、METHOD、ANNOTATION_METHOD 和 LAMBDA_EXPRESSION。匿名类本身和它的初始化块不在跳过集合中。对照 Flow 第 32–40 项中，字段初始化的写入与方法体写入不影响外层方法的推断，匿名类的实例初始化块写外层字段则会影响结果。新增 stdio 用例在 4edf9e0 上复现四处差异。
 
 PurityInferenceResult.fromCalls 调用 MutationSignature.fromCall。可解析的非默认构造器按调用处理。默认构造或找不到构造器时，只允许空参数表，按解析后的类和父类检查非静态字段、初始化块与实际构造器。SDK 的受保护构造器也会供子类使用。DataInterpreter.newOperation 将 NEW 记作 LocalDataValue，PuritySolver 在调用方代入被调方的效果时，接收者是新建局部对象的写入不向外传播。仍要证明被调构造器没有其他副作用。例如 JDK 21 的 TimerTask 无参构造器在 super() 后构造锁对象，第二次调用发生在新对象上，与 this 的父类初始化是不同的接收者。
+
+再取 Creation 的 25 个独立对照。4edf9e0 仅有 12 个完整一致，未找到类型、写静态状态的父类、非字面量实例字段初始化和非静态初始化块等反例均需保留。接口的匿名实现使用 Object 作为实际父类。不能用是否写有空的类体来推定构造器纯度。
