@@ -233,6 +233,8 @@
 * [路径和模块匹配](scope-paths.md)追完整正则转换、项目与外部文件、模块组、库、基目录和数据源。
 * [Java 包作用域和根](scope-packages.md)按源码、测试、库、已有问题和普通内容分别追到文件索引、包前缀与多版本根。
 * [已有问题的来源](scope-problems.md)核对 problem 包作用域读取的两张表、Java 编译排除、11 个筛选器和后台复查。
+* [InspectionGadgets 访问器](gadgets-visitors.md)核实 642 条声明到第一个访问器、文件条件和报告方法的分派。
+* [InspectionGadgets 报告锚点](gadgets-reporting.md)核对公共访问器选取位置、生成修复与消息、传递范围和信息级判断。
 
 ## 复核顺序
 
