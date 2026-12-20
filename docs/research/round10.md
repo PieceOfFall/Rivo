@@ -554,3 +554,19 @@ cargo build --release --locked --bin rivo
 [Inspections.xml](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-backend/resources/META-INF/Inspections.xml#L565-L570) 注册的 shortName 是 RawUseOfParameterizedType，suppressId 是 rawtypes，alternativeId 是 RawUseOfParameterized。[检查类本身](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/java/java-impl-inspections/src/com/intellij/codeInspection/miscGenerics/RawUseOfParameterizedTypeInspection.java#L91-L100) 也分别返回后两个值。[LocalInspectionTool](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/platform/analysis-api/src/com/intellij/codeInspection/LocalInspectionTool.java#L64-L84) 将 getID 用作抑制 ID。[InspectionProfileEntry](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/platform/analysis-api/src/com/intellij/codeInspection/InspectionProfileEntry.java#L200-L208) 先查询主 ID，再查询不同的备用 ID。[合并检查](https://github.com/JetBrains/intellij-community/blob/4b617a2f46d20008637576a9ca9a26481d68fd7e/platform/analysis-api/src/com/intellij/codeInspection/InspectionProfileEntry.java#L97-L127) 才会回查旧名称。此检查无对应的合并器。配置项和对外 inspectionId 用 shortName，源码的注解和注释按抑制 ID 匹配。
 
 [公开测试](../../crates/engine/tests/analysis/java_inspections/registration.rs) 保留录制输入，分别检验主 ID、备用 ID、短名、参数化类型和配置开关。既有 Collection 用例的描述不变，ID 期望据上述双方原始输出修正，另断言不会返回抑制 ID。这一组还需原生复测。
+
+### 声明抑制范围的查询成本
+
+[声明范围索引](../../crates/inspect/src/suppression/declarations.rs) 沿用 JavaSuppressionUtil 的声明宿主和 ID。行注释仍按最近的语句查找。小于 32 项时保留旧的前缀扫描。32 是工程成本选择，不是 IDEA 限额。较大的集合按起点排序，每项存一个指向左侧最近的结束位置更晚的条目的下标。若当前项已经结束，被跳过的条目也全部结束。若仍覆盖查询位置而 ID 不匹配，只退一项，同范围多值、嵌套及交叠均可继续命中。排序后的建表工作为线性，每项增加一个 usize，每次查询无需新分配。
+
+在独立模型中比较旧谓词与新算法。原算法按访问的范围计数，新算法计算二分谓词调用及反向访问，每次建表的结束位置比较单计。二分循环参考 [Rust 1.100.1](https://github.com/rust-lang/rust/blob/1.100.1/library/core/src/slice/mod.rs)。三组等距输入均在 2,048 个位置各查一次，另测 240 组任意交叠范围及 10 份仓库输入中的注解宿主范围。总计 488,472 次布尔结果一致。测试范围不涉及常量解析或绑定。
+
+| 输入 | 查询次数 | 原范围访问 | 新查询访问 | 建表比较 |
+|---|---:|---:|---:|---:|
+| 2,048 个相邻声明 | 2,048 | 2,099,540 | 27,988 | 2,047 |
+| 同组加覆盖全体的外层声明 | 2,048 | 1,402,197 | 31,400 | 4,095 |
+| 同组每个范围两个 ID | 2,048 | 4,196,691 | 31,060 | 4,095 |
+| 任意交叠范围 | 466,560 | 9,822,167 | 8,321,359 | 34,506 |
+| 已有小文件的范围 | 15,768 | 26,462 | 26,462 | 0 |
+
+每次访问的代价不同，这些计数不能推导执行时间或 RSS。需用 `cargo test --locked -p rivo-inspect suppression` 和 `cargo test --locked -p rivo-engine --test analysis java_inspections::registration` 运行原生等价测试，并在相同构建条件下复测响应和性能。
