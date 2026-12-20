@@ -54,6 +54,8 @@
 * [Java 模块名查找](java-module-lookup.md)区分显式模块、两类自动模块、JPS 回退、描述符版本和 SDK 候选。
 * [描述符归属与可读图](java-module-graph.md)核对生产和测试来源、库根、依赖方向、传递性、导出、服务发现与环。
 * [JPMS 引用和访问判断](java-module-access.md)按代码区分未命名模块、读权限、定向导出、SDK 根和编译选项。
+* [调用入口和构造器](java-method-lookup.md)核对限定表达式、枚举覆写、交集、this、super、new 以及默认构造器的两种加入方式。
+* [方法候选与层级停止](method-candidates.md)区分声明接收、可见性、静态问题、变长副本、结果缓存和重复消解。
 
 ## 复核顺序
 
