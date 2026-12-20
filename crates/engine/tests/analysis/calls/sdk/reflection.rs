@@ -166,3 +166,45 @@ async fn homonymous_project_interface_does_not_inherit_sdk_readers() -> Result<(
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn sdk_initializer_method_handle_references_follow_object_overrides() -> Result<()> {
+    let Some(home) = rivo_toolchain::jdk::java_home() else {
+        return Ok(());
+    };
+    if rivo_toolchain::jdk::major(&home) != Some(21)
+        || !home.join("lib/src.zip").is_file()
+        || !super::sdk()
+    {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("Key.java"),
+        r#"package sample;
+class Key {
+    public int hashCode() {return 7;}
+    public int hashCode(int n) {return n;}
+}"#,
+    )?;
+    let e = Engine::new(&[dir.path().to_owned()], Config::default())?;
+    for (name, count) in [
+        ("sample.Key.hashCode(int)", 0),
+        ("sample.Key.hashCode()", 1),
+    ] {
+        let tree = calls(
+            &e,
+            name,
+            IN,
+            json!({"depth":1,"maxChildren":1000,"maxNodes":2000,"timeout":90000}),
+        )
+        .await?;
+        assert_eq!(
+            tree.matches(r#"treePath=["java.lang.runtime.ObjectMethods"]"#)
+                .count(),
+            count,
+            "{name}"
+        );
+    }
+    Ok(())
+}
