@@ -13,6 +13,8 @@ mod maven_build;
 mod maven_cache;
 #[path = "stdio/output.rs"]
 mod output;
+#[path = "stdio/return_inference.rs"]
+mod return_inference;
 #[path = "stdio/sdk_calls/mod.rs"]
 mod sdk_calls;
 struct Client {
