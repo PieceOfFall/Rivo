@@ -105,3 +105,5 @@ e2da17e 六项目原始请求从 139/144 到 141/144。独立完整树前三棵 
 REA 复核 JavadocInjector、JShellParser、JShellElementType、PsiJShellRootClassImpl 和 PsiJShellHolderMethodImpl。Java 示例的注入文件按 JShell 语法解析。顶层变量成为字段，语句或表达式进入合成方法，导入不占用方法编号。类与方法的计数器分开，从零起按实例创建顺序分配。原始 IDEA 进程里 Guava graphs 的类号为 39，新进程为 21。PetClinic 的一个方法号从 42 变为 37。同一进程内重查时编号稳定。原始逐字比较保留此差异。
 
 [两个示例](../../tests/fixtures/navigation/call-snippet/Examples.java) 用同名重载、派生类、lambda、单独语句及两个反例核对。首个请求有 7 个调用节点，其中 6 个为示例，重复调用合并到 combined 字段。其他三个方法各出现一次。text 示例和普通 code 标签均不参与。六个请求原先均不一致。
+
+在 MethodHandle 的两段 Java 示例中，以 MethodHandle.invoke 返回值为接收者的十次 toString 分别进入十个语句节点。StringWriter 的三次调用通过具体类型解析，不出现在本次 Object 重写搜索中。初始 Rivo 完整树只有 620 个调用者，十个 JShell 节点均未出现。SDK 中的注释不会生成调用指令，必须在源码扫描环节保留候选并进行同样的语义解析。

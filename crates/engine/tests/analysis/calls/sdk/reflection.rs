@@ -281,6 +281,15 @@ class Key {
             json!({"depth":1,"maxChildren":1000,"maxNodes":2000,"timeout":90000}),
         )
         .await?;
+        if method == "toString()" {
+            let examples = tree
+                .lines()
+                .filter(|row| {
+                    row.contains("/MethodHandle.java") && row.contains("._$$jshell_holder_method$$")
+                })
+                .count();
+            assert_eq!(examples, 10, "SDK Java statement callers");
+        }
         if !tree.contains(expected) {
             mistakes.push(format!("{method} missing {expected}"));
         }
